@@ -127,8 +127,13 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         except subprocess.TimeoutExpired:
             code, timed_out = 124, True
         wall = time.perf_counter() - t0
-        diff = in_container(name, "cd /project && git add -A && git diff --cached --binary baseline", timeout=120)
+        # Against the baseline commit, which is HEAD (--no-auto-commit leaves the work unstaged).
+        diff = in_container(name, "cd /project && git add -A && git diff --cached --binary HEAD", timeout=120)
+        if diff.returncode != 0:
+            return {"error": f"the diff failed: {diff.stderr[-300:]}"}
         log = in_container(name, "tail -c 4000 /root/bwn.err; echo; tail -c 4000 /root/bwn.json", timeout=60)
+        # The whole event log, for what the model did turn by turn.
+        sh(["docker", "cp", f"{name}:/root/bwn.json", str(a.out / f"{rec['instance_id']}.{arm}.events.jsonl")])
         reqs = proxy.requests[before:]
         usage = [r["usage"] for r in reqs if r["usage"]]
         return {
