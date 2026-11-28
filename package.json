@@ -1,6 +1,6 @@
 {
   "name": "buildwithnexus",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "Fast AI coding agent for the terminal, written in Rust. Works with hosted APIs and local models.",
   "main": "index.js",
   "bin": {
