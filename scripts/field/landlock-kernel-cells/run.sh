@@ -63,8 +63,9 @@ while IFS='|' read -r cell url sha; do
   qemu-img create -q -f qcow2 -b "$img" -F qcow2 "$overlay" 20G
   serial="$work/$cell-serial.log"
   : > "$serial"
-  accel=tcg
-  [ -w /dev/kvm ] && accel=kvm
+  # ACCEL=tcg forces software emulation (CI does: see kernel-cells.yml).
+  accel=${ACCEL:-}
+  if [ -z "$accel" ]; then accel=tcg; [ -w /dev/kvm ] && accel=kvm; fi
   echo "booting $cell ($accel)..."
   timeout 3000 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu max -smp 2 -m 3072 \
     -nographic -drive file="$overlay",if=virtio \

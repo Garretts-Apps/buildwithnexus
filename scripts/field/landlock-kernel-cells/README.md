@@ -19,7 +19,9 @@ one job per cell, so an image that rotated upstream fails only its own cell.
 It doesn't run per pull request: a TCG run is about 10 minutes per cell.
 Once the images are cached a cell needs no network, except the 24.04 cell,
 which installs bubblewrap with `apt`. Nested KVM makes a cell fast where
-`/dev/kvm` exists, and the workflow opens `/dev/kvm` on the runner.
+`/dev/kvm` is writable. CI runs the cells under TCG: with KVM on a hosted runner, the 22.04 and
+24.04 guests began an orderly shutdown 15 to 20 seconds after boot, partway through the probe,
+and neither the serial log nor QEMU's log said why. The same cells pass under TCG.
 
 The Ubuntu images are pinned to dated builds. Debian's `latest` rotates: when
 its digest changes, the bookworm cell fails and prints the new digest to
