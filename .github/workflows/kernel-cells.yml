@@ -80,6 +80,20 @@ jobs:
           WORK: ${{ runner.temp }}/cells
         run: scripts/field/landlock-kernel-cells/run.sh
 
+      # The job log shows the probe section only; on a failure, the whole
+      # boot (what started a shutdown, say) is wanted where it can be read.
+      - name: Print the whole serial log
+        if: failure() && steps.want.outputs.run == 'true'
+        env:
+          WORK: ${{ runner.temp }}/cells
+        run: |
+          for f in "$WORK"/*-serial.log "$WORK"/*-qemu.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            cat "$f"
+            echo "::endgroup::"
+          done
+
       - name: Upload the serial log
         if: always() && steps.want.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
