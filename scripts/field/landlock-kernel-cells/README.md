@@ -14,10 +14,16 @@ and `invariant_m2` / `invariant_m5` / `invariant_m8c` tests inside each:
   user-namespace restriction at its default. It reports whether bwn's
   namespace backend, bubblewrap and a joined holder namespace work there.
 
-It is a developer tool, not part of CI (a TCG run is ~10 minutes per cell and
-needs no network once the images are cached, except the 24.04 cell, which
-installs bubblewrap with `apt`). Nested KVM makes it fast where
-`/dev/kvm` exists.
+CI runs each cell weekly, and on demand, in `.github/workflows/kernel-cells.yml`,
+one job per cell, so an image that rotated upstream fails only its own cell.
+It doesn't run per pull request: a TCG run is about 10 minutes per cell.
+Once the images are cached a cell needs no network, except the 24.04 cell,
+which installs bubblewrap with `apt`. Nested KVM makes a cell fast where
+`/dev/kvm` exists, and the workflow opens `/dev/kvm` on the runner.
+
+The Ubuntu images are pinned to dated builds. Debian's `latest` rotates: when
+its digest changes, the bookworm cell fails and prints the new digest to
+verify and record in `images.txt`.
 
 ## Run
 

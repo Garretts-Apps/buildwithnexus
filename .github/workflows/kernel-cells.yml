@@ -1,0 +1,91 @@
+name: Kernel cells
+
+# Roadmap 2.1: the Landlock conformance cells (scripts/field/landlock-kernel-cells)
+# on the kernels whose Landlock ABI changes bwn's guarantees: 5.15 (ABI 1),
+# 6.1 (ABI 2) and 6.8 (ABI 4, with AppArmor's user-namespace restriction).
+# Weekly rather than per pull request: each cell boots a cloud image in
+# QEMU, about ten minutes in software emulation and less with KVM.
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: "Cells to run, separated by spaces (jammy bookworm noble), or all"
+        required: false
+        default: "all"
+        type: string
+  schedule:
+    # Mondays, off the hour.
+    - cron: "23 5 * * 1"
+
+permissions: {}
+
+jobs:
+  cell:
+    name: Kernel cell (${{ matrix.cell }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    strategy:
+      # One cell's failure (an upstream image that rotated, say) leaves the
+      # others' results standing.
+      fail-fast: false
+      matrix:
+        cell: [jammy, bookworm, noble]
+    steps:
+      - name: Skip cells not asked for
+        id: want
+        env:
+          CELLS: ${{ inputs.cells }}
+          CELL: ${{ matrix.cell }}
+        run: |
+          case " ${CELLS:-all} " in
+            *" all "*|*" $CELL "*) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "run=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.want.outputs.run == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        if: steps.want.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable (branch head 2026-09-29)
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install QEMU and the image tools
+        if: steps.want.outputs.run == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils genisoimage musl-tools
+
+      # Hosted runners expose /dev/kvm to root only; a udev rule opens it
+      # to the job's user, so the cells boot with KVM instead of TCG.
+      - name: Enable KVM
+        if: steps.want.outputs.run == 'true'
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          ls -l /dev/kvm || echo "no /dev/kvm: the cell runs under TCG"
+
+      - name: Run the cell
+        if: steps.want.outputs.run == 'true'
+        env:
+          CELLS: ${{ matrix.cell }}
+          WORK: ${{ runner.temp }}/cells
+        run: scripts/field/landlock-kernel-cells/run.sh
+
+      - name: Upload the serial log
+        if: always() && steps.want.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-cell-${{ matrix.cell }}
+          path: |
+            ${{ runner.temp }}/cells/*-serial.log
+            ${{ runner.temp }}/cells/*-qemu.log
+          if-no-files-found: warn
