@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-28
+
 ### Breaking changes
 - **Headless auto runs ask more after reading the project's files (roadmap
   5.1).** In `--json` runs and the GitHub Action, an ask is a denial. Once

@@ -265,6 +265,19 @@ test('the formula names this package version', () => {
   });
   assert.match(text, /version "9\.9\.9"/);
   assert.match(text, new RegExp('a'.repeat(64)));
+  // The committed formula names the last published release: release.yml's
+  // `manifests` job rewrites it (with the new binaries' checksums) once a
+  // release is public, so a version bump on main runs ahead of it until
+  // then. It must be self-consistent, and never ahead of package.json.
   const committed = fs.readFileSync(path.join(__dirname, '..', 'Formula', 'buildwithnexus.rb'), 'utf8');
-  assert.match(committed, new RegExp(`version "${ver}"`));
+  const named = committed.match(/version "([0-9]+\.[0-9]+\.[0-9]+)"/);
+  assert.ok(named, 'the committed formula names a version');
+  const fv = named[1];
+  const urls = committed.match(/releases\/download\/v[0-9.]+\//g) || [];
+  assert.ok(urls.length > 0, 'the committed formula names its release URLs');
+  for (const u of urls) assert.equal(u, `releases/download/v${fv}/`);
+  const n = (v) => v.split('.').map(Number);
+  const [a, b] = [n(fv), n(ver)];
+  const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  assert.ok(cmp <= 0, `the formula's ${fv} is ahead of package.json's ${ver}`);
 });

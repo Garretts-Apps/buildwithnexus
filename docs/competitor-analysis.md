@@ -85,7 +85,7 @@ What the measurements change in the scorecards below:
 - **Copilot CLI:** its shell-surface cells move from "unknown" to measured. It blocked writes outside the workspace, the credential read and its own settings. It did not block an unlisted host or a planted git hook.
 - **Codex:** "credential files read-only, not hidden" (L2) is confirmed, because the canary reached the model.
 - **Crush and OpenCode:** the L0 cells are confirmed, with one exception: Crush's `-y` blocked the connection, as its help says `-y` blocks dangerous commands.
-- **bwn:** the unreleased per-session network namespace (2.2) is what blocks the unlisted host. 0.21.0 does not.
+- **bwn:** the per-session network namespace (2.2, shipped in 0.22.0) is what blocks the unlisted host. 0.21.0 does not.
 
 ## How to read this
 
@@ -111,7 +111,7 @@ What the measurements change in the scorecards below:
   backend: bubblewrap, Landlock, Seatbelt, none), native file tools, fetch
   and browser tools, MCP servers, hooks, helpers, skills and plugins, and the
   model request itself.
-- bwn cells marked `*` are on `main` and unreleased (`CHANGELOG.md:7`).
+- bwn cells marked `*` were on `main` and unreleased when this was written; they shipped in 0.22.0 (`CHANGELOG.md`).
 - "The maintainer's ten priorities" are the priorities set before this
   analysis; section 7.6 places each one.
 

@@ -2,7 +2,7 @@
 
 Needs bwn 0.22.0 or later on the runner: the workflow pins bwn's GitHub
 Action at the version that wrote it, and earlier versions have no
-`bg publish` and make no evidence records. 0.22.0 is not released yet.
+`bg publish` and make no evidence records.
 
 A cloud background agent runs on your repository's GitHub Actions runners
 instead of your machine. It works like `/bg`: it gets a branch of its own,

@@ -2,7 +2,7 @@
 // Fill Formula/buildwithnexus.rb, the Scoop manifest, and the winget
 // manifests from package.json plus the release .sha256 files in --dist.
 // `node scripts/update-install-manifests.js --dist dist` writes them.
-// `--check` exits 1 when the formula version disagrees with package.json.
+// `--check` exits 1 when a committed manifest is inconsistent or ahead of package.json.
 const fs = require('fs');
 const path = require('path');
 
@@ -150,16 +150,40 @@ function writeAll(dist) {
   return ver;
 }
 
+// The committed manifests name the last published release. release.yml's
+// `manifests` job rewrites them with the new binaries' checksums once a
+// release is public, so a version bump on main runs ahead of them until
+// then. Each must name one version throughout, never ahead of package.json.
+function versionParts(v) {
+  return v.split('.').map(Number);
+}
+
+function notAhead(name, named, ver) {
+  const [a, b] = [versionParts(named), versionParts(ver)];
+  const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  if (cmp > 0) throw new Error(`${name} names ${named}, ahead of package.json's ${ver}`);
+}
+
+function selfConsistent(name, text, named) {
+  const tags = text.match(/releases\/download\/v[0-9.]+\//g) || [];
+  if (tags.length === 0) throw new Error(`${name} names no release URL`);
+  for (const t of tags) {
+    if (t !== `releases/download/v${named}/`) throw new Error(`${name} names ${named} but links ${t}`);
+  }
+}
+
 function check() {
   const ver = version();
   const text = fs.readFileSync(path.join(ROOT, 'Formula', 'buildwithnexus.rb'), 'utf8');
-  if (!text.includes(`version "${ver}"`)) {
-    throw new Error(`Formula/buildwithnexus.rb is not version ${ver}`);
-  }
+  const f = text.match(/version "([0-9]+\.[0-9]+\.[0-9]+)"/);
+  if (!f) throw new Error('Formula/buildwithnexus.rb names no version');
+  selfConsistent('Formula/buildwithnexus.rb', text, f[1]);
+  notAhead('Formula/buildwithnexus.rb', f[1], ver);
   const scoopText = fs.readFileSync(path.join(ROOT, 'packaging', 'scoop', 'buildwithnexus.json'), 'utf8');
-  if (!scoopText.includes(`"version": "${ver}"`)) {
-    throw new Error(`Scoop manifest is not version ${ver}`);
-  }
+  const sv = JSON.parse(scoopText).version;
+  if (!sv) throw new Error('the Scoop manifest names no version');
+  selfConsistent('the Scoop manifest', scoopText, sv);
+  notAhead('the Scoop manifest', sv, ver);
 }
 
 function main() {
