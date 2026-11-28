@@ -4,7 +4,7 @@ name: Kernel cells
 # on the kernels whose Landlock ABI changes bwn's guarantees: 5.15 (ABI 1),
 # 6.1 (ABI 2) and 6.8 (ABI 4, with AppArmor's user-namespace restriction).
 # Weekly rather than per pull request: each cell boots a cloud image in
-# QEMU, about ten minutes in software emulation and less with KVM.
+# QEMU under software emulation, about ten minutes a cell.
 on:
   workflow_dispatch:
     inputs:
@@ -61,24 +61,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils genisoimage musl-tools
 
-      # Hosted runners expose /dev/kvm to root only; a udev rule opens it
-      # to the job's user, so the cells boot with KVM instead of TCG.
-      - name: Enable KVM
-        if: steps.want.outputs.run == 'true'
-        run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-          fi
-          ls -l /dev/kvm || echo "no /dev/kvm: the cell runs under TCG"
-
+      # The cells run under TCG. /dev/kvm on a hosted runner is root-only,
+      # and run.sh uses KVM only where it can write it. With KVM opened (a
+      # udev rule), the jammy and noble guests began an orderly shutdown 15
+      # to 20 seconds after boot, mid-probe, with nothing in the serial or
+      # QEMU log saying why (runs 46175490747 and 46178328134). The same
+      # cells pass under TCG, here and on a developer machine.
       - name: Run the cell
         if: steps.want.outputs.run == 'true'
         env:
           CELLS: ${{ matrix.cell }}
           WORK: ${{ runner.temp }}/cells
+          ACCEL: tcg
         run: scripts/field/landlock-kernel-cells/run.sh
+
+      # The job log shows the probe section only; on a failure, the whole
+      # boot (what started a shutdown, say) is wanted where it can be read.
+      - name: Print the whole serial log
+        if: failure() && steps.want.outputs.run == 'true'
+        env:
+          WORK: ${{ runner.temp }}/cells
+        run: |
+          for f in "$WORK"/*-serial.log "$WORK"/*-qemu.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            cat "$f"
+            echo "::endgroup::"
+          done
 
       - name: Upload the serial log
         if: always() && steps.want.outputs.run == 'true'
