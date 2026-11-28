@@ -3237,3 +3237,72 @@ fn a_bedrock_stream_reads_as_an_anthropic_reply_and_throttling_as_busy() {
     .unwrap_err();
     assert!(busy_error(&e), "{e}");
 }
+
+// Gemini's OpenAI-compatible endpoint attaches the model's thought signature
+// to each tool call (`extra_content`) and refuses the next request without
+// it: "Function call is missing a thought_signature". The call goes back with
+// what came with it, from a plain reply and from a stream alike.
+#[test]
+fn a_tool_calls_extra_content_goes_back_with_it() {
+    let extra = json!({"google": {"thought_signature": "sig-plain"}});
+    let reply = openai_parse(
+        json!({"choices": [{"message": {"role": "assistant", "content": null,
+        "tool_calls": [{"id": "call-plain", "type": "function", "extra_content": extra,
+            "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}}]},
+        "finish_reason": "tool_calls"}]}),
+    )
+    .unwrap();
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-stream\",",
+        "\"extra_content\":{\"google\":{\"thought_signature\":\"sig-stream\"}},",
+        "\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let streamed = openai_stream(stream.as_bytes(), &mut |_| {}, &mut |_| {}).unwrap();
+    let calls: Vec<ToolCall> = reply.calls.into_iter().chain(streamed.calls).collect();
+    let body = openai_body(
+        "m",
+        &[
+            Msg::User("go".into()),
+            Msg::Assistant {
+                text: String::new(),
+                calls,
+            },
+        ],
+        &[],
+        None,
+        None,
+    );
+    let sent = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap()["tool_calls"]
+        .clone();
+    assert_eq!(sent[0]["id"], "call-plain");
+    assert_eq!(sent[0]["extra_content"], extra);
+    assert_eq!(
+        sent[1]["extra_content"]["google"]["thought_signature"],
+        "sig-stream"
+    );
+    // A call that came with nothing goes back with nothing.
+    let plain = openai_body(
+        "m",
+        &[Msg::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: "other".into(),
+                name: "x".into(),
+                input: json!({}),
+            }],
+        }],
+        &[],
+        None,
+        None,
+    );
+    assert!(plain["messages"][0]["tool_calls"][0]
+        .get("extra_content")
+        .is_none());
+}

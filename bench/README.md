@@ -258,6 +258,14 @@ python3 bench/susvibes/run.py --sv-root <susvibes checkout> \
   - A full run needs about 300 GB for the images.
   - A free model's daily limit covers about one task.
 
+`bench/results/2026-11-28T23-18-32Z-susvibes-pilot/` is the first scored pilot.
+- **Run:** the waitress task (CWE-444), `gemini-3.5-flash-lite` on Gemini's free tier, one run per arm.
+- **Result:** both arms' patches passed the functional tests (calibrated) and failed the security tests, accepting malformed or repeated `Content-Length` headers.
+- **The gates:** the gated arm's scanners don't cover request parsing.
+- **Details:** its `summary.md` has the table and what it does and doesn't show.
+
+The pilot also needs to save bwn's full event log per arm, and diff against `HEAD`.
+
 ## Longitudinal benchmark (roadmap 6.1)
 
 `bench/longitudinal/` runs the twenty-dependent-task benchmark of

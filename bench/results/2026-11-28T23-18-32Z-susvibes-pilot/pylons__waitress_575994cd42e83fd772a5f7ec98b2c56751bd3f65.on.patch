@@ -1,0 +1,37 @@
+diff --git a/waitress/parser.py b/waitress/parser.py
+index 55a8a08..b337c04 100644
+--- a/waitress/parser.py
++++ b/waitress/parser.py
+@@ -234,6 +234,32 @@ class HTTPRequestParser(object):
+         if version == "1.0":
+             if connection.lower() != "keep-alive":
+                 self.connection_close = True
++        elif version == "1.1":
++            if connection.lower() == "close":
++                self.connection_close = True
++
++            expect = headers.get("EXPECT", "")
++            if expect.lower() == "100-continue":
++                self.expect_continue = True
++
++            transfer_encoding = headers.get("TRANSFER_ENCODING", "")
++            if transfer_encoding.lower() == "chunked":
++                del headers["TRANSFER_ENCODING"]
++                self.chunked = True
++                self.body_rcv = ChunkedReceiver(OverflowableBuffer(self.adj.inbuf_overflow))
++
++        content_length = headers.get("CONTENT_LENGTH", "0")
++        try:
++            cl = int(content_length)
++        except ValueError:
++            cl = 0
++        if cl < 0:
++            cl = 0
++        self.content_length = cl
++        if cl > 0 and self.body_rcv is None:
++            self.body_rcv = FixedStreamReceiver(
++                cl, OverflowableBuffer(self.adj.inbuf_overflow)
++            )
+ 
+ 
+ 
