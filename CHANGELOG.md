@@ -530,6 +530,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that seccomp does not see).
 - `url` 2.5.9.
 
+### Fixed
+- **Tool use works on Gemini's OpenAI-compatible endpoint.** Gemini attaches
+  the model's thought signature to each tool call and refuses the next
+  request without it ("Function call is missing a thought_signature").
+  bwn dropped the signature, so every tool-using turn after the first
+  failed. bwn then fell back to flattened prompts, and the model wrote its
+  tool calls as text. bwn now sends each tool call back with what the
+  server attached to it, from plain replies and streams alike.
+
 ### Added
 - **Five workflow-kit commands ship in the binary:** `/test`, `/handoff`,
   `/changelog`, `/design-pass` and `/deslop`, plus the `distinctive-design`
