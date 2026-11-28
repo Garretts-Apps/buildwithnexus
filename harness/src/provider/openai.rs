@@ -2,6 +2,35 @@
 
 use super::*;
 
+// What an OpenAI-compatible server attached to a tool call besides its
+// name and arguments, by call id, to send back with that call. Gemini's
+// endpoint puts the model's thought signature in `extra_content` and refuses
+// the next request when it is missing ("Function call is missing a
+// thought_signature"). Opaque JSON, kept only for this process: the
+// signature matters for the current turn's calls.
+static CALL_EXTRA: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+const CALL_EXTRA_MAX: usize = 4096;
+
+fn keep_call_extra(id: &str, extra: &Value) {
+    if id.is_empty() || extra.is_null() {
+        return;
+    }
+    let mut m = CALL_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    let m = m.get_or_insert_with(HashMap::new);
+    if m.len() >= CALL_EXTRA_MAX {
+        m.clear();
+    }
+    m.insert(id.to_string(), extra.to_string());
+}
+
+fn call_extra(id: &str) -> Option<String> {
+    CALL_EXTRA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(id).cloned())
+}
+
 /// What shapes an OpenAI-compatible request besides the conversation.
 pub(super) struct OpenAiBody<'a> {
     pub(super) model: &'a str,
@@ -93,7 +122,12 @@ fn native_messages(j: &mut Json, msgs: &[Msg]) {
                         j.str(&c.name);
                         j.raw("},\"id\":");
                         j.str(&c.id);
-                        j.raw(",\"type\":\"function\"}");
+                        j.raw(",\"type\":\"function\"");
+                        if let Some(extra) = call_extra(&c.id) {
+                            j.raw(",\"extra_content\":");
+                            j.raw(&extra);
+                        }
+                        j.raw("}");
                         call_names.insert(&c.id, &c.name);
                     }
                     j.raw("]");
@@ -274,6 +308,7 @@ pub(super) fn openai_parse(v: Value) -> Result<Reply, String> {
     if let Some(tcs) = msg["tool_calls"].as_array() {
         for tc in tcs {
             let args = tc["function"]["arguments"].as_str().unwrap_or("{}");
+            keep_call_extra(tc["id"].as_str().unwrap_or_default(), &tc["extra_content"]);
             calls.push(ToolCall {
                 id: tc["id"].as_str().unwrap_or_default().to_string(),
                 name: tc["function"]["name"]
@@ -444,6 +479,9 @@ struct CallDelta<'a> {
     id: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     function: Obj<FunctionDelta<'a>>,
+    // Gemini's thought signature, sent back with the call (`CALL_EXTRA`).
+    #[serde(default)]
+    extra_content: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -478,6 +516,7 @@ impl<'a> Chunk<'a> {
                     Obj(Some(CallDelta {
                         index: tc["index"].as_u64(),
                         id: value_str(&tc["id"]),
+                        extra_content: Some(tc["extra_content"].clone()).filter(|v| !v.is_null()),
                         function: Obj(Some(FunctionDelta {
                             name: value_str(&tc["function"]["name"]),
                             arguments: value_str(&tc["function"]["arguments"]),
@@ -514,6 +553,7 @@ pub(super) fn openai_stream(
     let mut usage = Usage::default();
     // index → (id, name, accumulated args)
     let mut pending: Vec<(String, String, String)> = Vec::new();
+    let mut extras: HashMap<usize, Value> = HashMap::new();
     let mut stream_err: Option<String> = None;
     let stopped = for_each_sse(reader, |data| {
         if data == "[DONE]" {
@@ -582,6 +622,9 @@ pub(super) fn openai_stream(
             if let Some(id) = tc.id.filter(|id| !id.is_empty()) {
                 e.0 = id.into_owned();
             }
+            if let Some(extra) = &tc.extra_content {
+                extras.insert(idx, extra.clone());
+            }
             let function = tc.function.0.unwrap_or_default();
             if let Some(name) = function.name.filter(|name| !name.is_empty()) {
                 e.1 = name.into_owned();
@@ -599,6 +642,11 @@ pub(super) fn openai_stream(
         return Err(STREAM_TRUNCATED.to_string());
     }
     flush_think_carry(&think_carry, in_think, &mut text, on_text);
+    for (idx, extra) in &extras {
+        if let Some(e) = pending.get(*idx) {
+            keep_call_extra(&e.0, extra);
+        }
+    }
     let calls = pending
         .into_iter()
         .filter(|e| !e.1.is_empty())
