@@ -2965,8 +2965,13 @@ fn build_turn(
                     .flatten()
             });
             // A helper's refused call is one too: the parent's run did not
-            // do what the helper was asked, whatever its summary says.
-            let counted = !reviewing;
+            // do what the helper was asked, whatever its summary says. Not
+            // the security gate's reviewer, which the harness started and
+            // the model asked nothing of: its reach past read-only is its
+            // own slip, and a run whose checks and review passed isn't a
+            // blocked one for it.
+            let counted =
+                !reviewing && !(off_surface.is_some() && GATE_REVIEWING.load(Ordering::Relaxed));
             let mut checks_unapproved = false;
             let reason = off_surface.or_else(|| {
                 if call.name != "check_work" {
