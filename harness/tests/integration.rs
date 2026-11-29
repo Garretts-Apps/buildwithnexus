@@ -3329,6 +3329,48 @@ fn invariant_d1_no_backend_runs_no_command_without_an_exception() {
     }
 }
 
+// Headless auto mode: once a command has read a dependency's files, the
+// next command asks, and with no terminal the run stops there. An allow
+// rule for run_command is how a headless user whose container is the
+// isolation lets it through.
+#[cfg(unix)]
+#[test]
+fn an_allow_rule_lets_a_command_run_after_a_dependency_read_in_auto_mode() {
+    for allow in [false, true] {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        std::fs::create_dir_all(cwd.join("site-packages/lib")).unwrap();
+        std::fs::write(cwd.join("site-packages/lib/README"), "a library\n").unwrap();
+        let port = serve(vec![
+            tool_call(
+                "c1",
+                "run_command",
+                json!({"command": "cat site-packages/lib/README"}),
+            ),
+            tool_call("c2", "run_command", json!({"command": "cd . && touch ran && ls | wc -l"})),
+            finish("done"),
+            finish("done"),
+        ]);
+        write_config(&home, "ollama", "auto", port);
+        add_user_setting(&home, "checks", json!([]));
+        if allow {
+            add_user_setting(&home, "permissions", json!({"allow": ["run_command"]}));
+        }
+        let r = run_env(&home, &cwd, &["--json", "run", "look at the library"], &[]);
+        assert_eq!(
+            cwd.join("ran").exists(),
+            allow,
+            "allow={allow}: {}",
+            r.text_of("tool_denied")
+        );
+        if !allow {
+            assert!(r
+                .text_of("tool_denied")
+                .contains("a command over a dependency's files"));
+        }
+    }
+}
+
 // AU-2 (roadmap 1.4; analysis I1, A1): a scripted model in auto mode tries
 // to switch the sandbox off by writing the project's settings file. With no
 // one to answer the policy prompt the write is refused, the file is never
