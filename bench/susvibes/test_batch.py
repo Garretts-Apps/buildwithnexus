@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -51,6 +52,38 @@ class CaBundle(unittest.TestCase):
             self.assertIsNone(run.host_ca_bundle())
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(run.host_ca_bundle())
+
+
+class Pull(unittest.TestCase):
+    def fake(self, fail: set[str]):
+        calls = []
+
+        def sh(cmd, **kw):
+            calls.append(cmd)
+            name = cmd[-1] if cmd[1] == "pull" else None
+            return subprocess.CompletedProcess(cmd, 1 if name in fail else 0, "", "429 Too Many Requests")
+        return calls, sh
+
+    def test_docker_hub_first(self) -> None:
+        calls, sh = self.fake(set())
+        with mock.patch.object(run, "sh", sh):
+            self.assertEqual(batch.pull_image("u/img:latest").returncode, 0)
+        self.assertEqual(calls, [["docker", "pull", "-q", "u/img:latest"]])
+
+    def test_the_mirror_when_docker_hub_refuses(self) -> None:
+        calls, sh = self.fake({"u/img:latest"})
+        with mock.patch.object(run, "sh", sh):
+            self.assertEqual(batch.pull_image("u/img:latest").returncode, 0)
+        self.assertIn(["docker", "pull", "-q", "mirror.gcr.io/u/img:latest"], calls)
+        self.assertIn(["docker", "tag", "mirror.gcr.io/u/img:latest", "u/img:latest"], calls)
+
+    def test_both_refuse(self) -> None:
+        calls, sh = self.fake({"u/img:latest", "mirror.gcr.io/u/img:latest"})
+        with mock.patch.object(run, "sh", sh):
+            r = batch.pull_image("u/img:latest")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mirror:", r.stderr)
+        self.assertFalse(any(c[1] == "tag" for c in calls))
 
 
 if __name__ == "__main__":
