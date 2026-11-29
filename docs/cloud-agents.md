@@ -64,7 +64,11 @@ buildwithnexus bg merge bwn/cloud-...
 the record's content hashes to its name, and says which ones it refused.
 `bg merge` then checks every commit on the branch against its record and
 merges only if all of them match. If records are missing, nothing is
-merged.
+merged. A commit matches when every file it changes is in its record with
+the same content, and the record doesn't say its checks failed or never
+ran. If your branch has moved on since you dispatched the task, `bg merge`
+also runs the project's checks on the merged result before it commits the
+merge.
 
 `bg fetch` takes only a branch that `bg run --cloud` dispatched from this
 bwn home, and only when its history starts from the commit it was

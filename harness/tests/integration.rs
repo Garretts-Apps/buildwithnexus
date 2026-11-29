@@ -14115,3 +14115,150 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     let (r, _) = run_reviewed(&["- [blocking] other/legacy.py:9 — old issue"]);
     assert!(r.success, "{}", r.text_of("tool_result"));
 }
+
+// Evidence covers the whole commit, and a merge covers the merged result.
+// (1) A commit that changes a file its record doesn't list doesn't verify:
+// the record's files matched, and the extra file rode along unchecked.
+// (2) `bg merge` refuses a commit whose record says checks applied and
+// never ran. (3) When this branch has moved on since the work forked, the
+// project's checks run on the merged tree before the merge is committed:
+// two sides that each pass can break together.
+#[cfg(unix)]
+#[test]
+fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    let g = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let bwn = |args: &[&str]| {
+        let o = Command::new(BIN)
+            .args(args)
+            .current_dir(&cwd)
+            .env("NEXUS_HOME", &home)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    };
+    // A record for the staged `paths`, written where bwn keeps them; its hash.
+    let record = |paths: &[&str], checks: Value, policy_checks: Value| {
+        let files: Vec<Value> = paths
+            .iter()
+            .map(|p| json!({"path": p, "blob": g(&["rev-parse", &format!(":{p}")])}))
+            .collect();
+        let text = json!({"version": 1, "files": files, "checks": {"passed": checks, "report": ""},
+                          "verifier": null, "policy": {"source": "settings", "checks": policy_checks, "digest": "0"}})
+        .to_string();
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg("sha256sum | cut -d' ' -f1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(text.as_bytes())?;
+                c.wait_with_output()
+            })
+            .unwrap();
+        let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        std::fs::create_dir_all(home.join("evidence")).unwrap();
+        std::fs::write(home.join("evidence").join(format!("{hash}.json")), text).unwrap();
+        hash
+    };
+    let commit = |msg: &str, hash: &str| {
+        g(&[
+            "commit",
+            "-q",
+            "-m",
+            &format!("{msg}\n\nBwn-Evidence: {hash}"),
+        ]);
+    };
+    write_config(&home, "ollama", "auto", 9);
+    // The project's check: a.txt and b.txt may not both exist.
+    add_user_setting(
+        &home,
+        "checks",
+        json!(["test ! -f a.txt || test ! -f b.txt"]),
+    );
+    g(&["init", "-q", "-b", "main"]);
+    g(&["config", "user.name", "t"]);
+    g(&["config", "user.email", "t@t"]);
+    std::fs::write(cwd.join("base.txt"), "b").unwrap();
+    g(&["add", "."]);
+    g(&["commit", "-q", "-m", "base"]);
+    let passed = json!([{"name": "c", "kind": "test", "command": "c", "paths": []}]);
+
+    // (1) The record lists one of the two files the commit changes.
+    g(&["checkout", "-q", "-b", "sneak"]);
+    std::fs::write(cwd.join("listed.txt"), "l").unwrap();
+    std::fs::write(cwd.join("extra.txt"), "e").unwrap();
+    g(&["add", "."]);
+    let h = record(&["listed.txt"], json!(true), passed.clone());
+    commit("bwn: one of two", &h);
+    let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("extra.txt"), "{said}");
+    g(&["checkout", "-q", "main"]);
+    let (code, said) = bwn(&["bg", "merge", "sneak"]);
+    assert_eq!(code, Some(1), "{said}");
+
+    // (2) Checks applied and never ran: as recorded, but not merged.
+    g(&["checkout", "-q", "-b", "unchecked"]);
+    std::fs::write(cwd.join("u.txt"), "u").unwrap();
+    g(&["add", "."]);
+    let h = record(&["u.txt"], json!(null), passed.clone());
+    commit("bwn: unchecked", &h);
+    let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("did not run"), "{said}");
+    g(&["checkout", "-q", "main"]);
+    let (code, said) = bwn(&["bg", "merge", "unchecked"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("did not run"), "{said}");
+
+    // (3) The work adds b.txt and passed its checks; main then adds a.txt.
+    g(&["checkout", "-q", "-b", "work"]);
+    std::fs::write(cwd.join("b.txt"), "b").unwrap();
+    g(&["add", "."]);
+    let h = record(&["b.txt"], json!(true), passed.clone());
+    commit("bwn: add b", &h);
+    g(&["checkout", "-q", "main"]);
+    std::fs::write(cwd.join("a.txt"), "a").unwrap();
+    g(&["add", "."]);
+    g(&["commit", "-q", "-m", "add a"]);
+    let before = g(&["rev-parse", "HEAD"]);
+    let (code, said) = bwn(&["bg", "merge", "work"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("fail on the merged result"), "{said}");
+    assert_eq!(g(&["rev-parse", "HEAD"]), before);
+    assert!(
+        !cwd.join("b.txt").exists(),
+        "the failed merge was left in the tree"
+    );
+    assert_eq!(g(&["status", "--porcelain"]), "");
+    // With a.txt gone the merged tree passes, and the merge goes through.
+    g(&["rm", "-q", "a.txt"]);
+    g(&["commit", "-q", "-m", "drop a"]);
+    let (code, said) = bwn(&["bg", "merge", "work"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("checks pass on the merged result"), "{said}");
+    assert!(cwd.join("b.txt").exists());
+}

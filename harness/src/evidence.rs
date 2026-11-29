@@ -172,14 +172,70 @@ fn verify_experiment(cwd: &Path, commit: &str, hash: &str) -> Result<String, Str
     ))
 }
 
+/// What a verified record says about the project's checks.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Checks {
+    /// They ran and passed.
+    Passed,
+    /// None applied to the change: the policy listed no check for it.
+    NoneApplied,
+    /// The policy listed checks for the change, and none ran (nobody could
+    /// approve them, say). The commit is as recorded, but unchecked.
+    NotRun,
+}
+
+// The paths `commit` changes against its first parent (or against nothing,
+// for a root commit), renames as a delete and an add.
+fn changed_paths(cwd: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let has_parent = git(cwd, &["rev-parse", "--verify", "-q", &format!("{commit}^")]).is_ok();
+    let out = if has_parent {
+        git(
+            cwd,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &format!("{commit}^"),
+                commit,
+            ],
+        )?
+    } else {
+        git(
+            cwd,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-only",
+                "--no-renames",
+                "-r",
+                "-z",
+                commit,
+            ],
+        )?
+    };
+    Ok(out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Check `commit` against its evidence record. Ok is a one-line summary.
 pub fn verify(cwd: &Path, commit: &str) -> Result<String, String> {
+    verify_detail(cwd, commit).map(|(line, _)| line)
+}
+
+/// `verify`, also saying what the record shows about the checks, for a
+/// caller (a merge) that needs more than "the commit is as recorded".
+pub fn verify_detail(cwd: &Path, commit: &str) -> Result<(String, Checks), String> {
     let body = git(cwd, &["log", "-1", "--format=%B", commit])?;
     if let Some(h) = body
         .lines()
         .find_map(|l| l.strip_prefix(&format!("{EXPERIMENT_TRAILER}:")))
     {
-        return verify_experiment(cwd, commit, h.trim());
+        return verify_experiment(cwd, commit, h.trim()).map(|l| (l, Checks::NoneApplied));
     }
     let hash = body
         .lines()
@@ -213,12 +269,45 @@ pub fn verify(cwd: &Path, commit: &str) -> Result<String, String> {
             ));
         }
     }
+    // Every path the commit changes must be in the record: a file the
+    // record doesn't list was never part of what bwn checked.
+    let listed: std::collections::HashSet<&str> =
+        files.iter().filter_map(|f| f["path"].as_str()).collect();
+    let unlisted: Vec<String> = changed_paths(cwd, commit)?
+        .into_iter()
+        .filter(|p| !listed.contains(p.as_str()))
+        .collect();
+    if !unlisted.is_empty() {
+        return Err(format!(
+            "{commit} changes {} the record doesn't list: {}",
+            if unlisted.len() == 1 {
+                "a file"
+            } else {
+                "files"
+            },
+            unlisted
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if rec["checks"]["passed"].as_bool() == Some(false) {
         return Err("the record says the checks failed".into());
     }
-    let checks = match rec["checks"]["passed"].as_bool() {
-        Some(true) => "checks passed",
-        _ => "no checks ran",
+    let applied = rec["policy"]["checks"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
+    let state = match rec["checks"]["passed"].as_bool() {
+        Some(true) => Checks::Passed,
+        _ if applied => Checks::NotRun,
+        _ => Checks::NoneApplied,
+    };
+    let checks = match state {
+        Checks::Passed => "checks passed",
+        Checks::NotRun => "the checks that applied did not run",
+        Checks::NoneApplied => "no checks ran",
     };
     let policy = match rec["policy"]["digest"].as_str() {
         Some(d) => format!(
@@ -239,12 +328,15 @@ pub fn verify(cwd: &Path, commit: &str) -> Result<String, String> {
         ),
         None => String::new(),
     };
-    Ok(format!(
-        "ok: {commit} matches evidence {} ({} file{}, {checks}, verifier {}{policy})",
-        &hash[..12],
-        files.len(),
-        if files.len() == 1 { "" } else { "s" },
-        rec["verifier"].as_str().unwrap_or("not run"),
+    Ok((
+        format!(
+            "ok: {commit} matches evidence {} ({} file{}, {checks}, verifier {}{policy})",
+            &hash[..12],
+            files.len(),
+            if files.len() == 1 { "" } else { "s" },
+            rec["verifier"].as_str().unwrap_or("not run"),
+        ),
+        state,
     ))
 }
 
