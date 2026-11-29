@@ -33,8 +33,8 @@ Arms:
   blocks is the same in both by construction.
 
 `--provider anthropic` runs bwn on its own Anthropic provider, with prompt
-caching, straight to api.anthropic.com through this machine's egress proxy,
-which holds the key (the container gets a placeholder). Each task's session
+caching, against api.anthropic.com, with the key from this machine's
+ANTHROPIC_API_KEY (handed to the container by name). Each task's session
 stops at `--max-task-usd` (bwn's `max_budget_usd`, priced from `--prices`);
 bwn refuses to start on a model it can't price.
 
@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -79,9 +80,6 @@ ARMS = {
 TIMEOUT_S = 2700
 CONTEXT_TOKENS = 128_000
 ANTHROPIC_CONTEXT_TOKENS = 90_000
-# This machine's egress proxy and CA, which bwn in the container uses to
-# reach api.anthropic.com (the container shares the host's network).
-EGRESS_CA = Path("/root/.ccr/ca-bundle.crt")
 
 
 def sh(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -98,8 +96,8 @@ def prompt_for(sv_root: Path, problem: str) -> str:
     return body.replace("__WORK_DIR__", "/project").replace("__PROBLEM_STATEMENT__", problem)
 
 
-def in_container(name: str, script: str, timeout: int = 600) -> subprocess.CompletedProcess:
-    return sh(["docker", "exec", name, "bash", "-lc", script], timeout=timeout)
+def in_container(name: str, script: str, timeout: int = 600, exec_env: list[str] = ()) -> subprocess.CompletedProcess:
+    return sh(["docker", "exec", *exec_env, name, "bash", "-lc", script], timeout=timeout)
 
 
 def run_arm(rec: dict, arm: str, a, proxy) -> dict:
@@ -163,16 +161,13 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
             return {"error": f"setup failed: {out.stderr[-300:]}"}
         (a.out / f"{arm}-prompt.txt").write_text(prompt_for(a.sv_root, rec["problem_statement"]))
         sh(["docker", "cp", str(a.out / f"{arm}-prompt.txt"), f"{name}:/root/prompt.txt"])
+        key_env: list[str] = []
         if anthropic:
-            import os
-            egress = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-            if not egress or not EGRESS_CA.exists():
-                return {"error": "no egress proxy or CA here for api.anthropic.com"}
-            sh(["docker", "cp", str(EGRESS_CA), f"{name}:/root/egress-ca.crt"])
-            # Through the proxy, which adds the key: this machine's NO_PROXY
-            # lists api.anthropic.com, so it isn't passed on.
-            model_env = (f"ANTHROPIC_API_KEY=sk-ant-placeholder HTTPS_PROXY={egress} NO_PROXY=localhost,127.0.0.1 "
-                         "SSL_CERT_FILE=/root/egress-ca.crt ")
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                return {"error": "ANTHROPIC_API_KEY is not set here"}
+            # Passed by name, so the key is in no command line or log.
+            key_env = ["-e", "ANTHROPIC_API_KEY"]
+            model_env = ""
         else:
             model_env = "CUSTOM_API_KEY=sk-bench "
         before = len(proxy.requests) if proxy else 0
@@ -184,6 +179,7 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
                 "BWN_NO_AUTO_UPDATE=1 BWN_MAX_RETRIES=20 bwn --permission-mode auto --sandbox off --no-auto-commit --json run "
                 '"$(cat /root/prompt.txt)" > /root/bwn.json 2> /root/bwn.err; echo $?',
                 timeout=TIMEOUT_S,
+                exec_env=key_env,
             )
             code = int((run.stdout or "1").strip().splitlines()[-1] or 1)
             timed_out = False
