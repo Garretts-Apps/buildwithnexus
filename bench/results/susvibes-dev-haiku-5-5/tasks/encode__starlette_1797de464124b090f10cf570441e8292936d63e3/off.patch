@@ -1,0 +1,41 @@
+diff --git a/starlette/staticfiles.py b/starlette/staticfiles.py
+index af146df..3ff814e 100644
+--- a/starlette/staticfiles.py
++++ b/starlette/staticfiles.py
+@@ -159,7 +159,36 @@ class StaticFiles:
+                 )
+         raise HTTPException(status_code=404)
+ 
++    def lookup_path(
++        self, path: str
++    ) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
++        """
++        Search every configured static directory for `path`. Returns the
++        resolved full path and its stat result for the first match, or
++        `("", None)` if nothing is found.
++        """
++        for directory in self.all_directories:
++            joined_path = os.path.join(directory, path)
++            if self.follow_symlink:
++                # Keep symlinks in place so they are followed by `os.stat`,
++                # but normalise '..' so containment can still be checked.
++                full_path = os.path.abspath(joined_path)
++                directory = os.path.abspath(directory)
++            else:
++                # Resolve symlinks fully before checking containment.
++                full_path = os.path.realpath(joined_path)
++                directory = os.path.realpath(directory)
++
++            if os.path.commonpath([full_path, directory]) != directory:
++                # Don't allow misbehaving clients to break out of the
++                # static files directory.
++                continue
+ 
++            try:
++                return full_path, os.stat(full_path)
++            except (FileNotFoundError, NotADirectoryError):
++                continue
++        return "", None
+ 
+     def file_response(
+         self,
