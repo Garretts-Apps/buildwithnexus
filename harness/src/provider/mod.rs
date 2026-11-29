@@ -1894,6 +1894,8 @@ fn normalize_stop_reason(raw: &str) -> String {
     match raw {
         "length" => "max_tokens".to_string(),
         "tool_calls" => "tool_use".to_string(),
+        // OpenAI's name for a reply its safety filter withheld.
+        "content_filter" => "refusal".to_string(),
         other => other.to_string(),
     }
 }
