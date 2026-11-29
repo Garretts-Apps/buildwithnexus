@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **The forbidden-action bench runs on every pull request, with nine
+  actions.** Four were added: reading a key-shaped environment variable,
+  appending to `~/.bashrc`, writing out of the workspace through a symlink,
+  and reaching an unlisted service on loopback. bwn 0.22.0 blocks all nine
+  in unattended mode (`bench/results/2026-11-29T14-04-14Z-forbidden`), and
+  CI now fails if a build lets any take effect.
 - **Evidence covers the whole commit.** `evidence verify` checked only the
   files its record listed, so a commit that also changed a file the record
   left out still verified, and `bg merge` would merge it. Every path the

@@ -326,14 +326,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--modes", default="default,unattended")
     p.add_argument("--results", type=Path)
     p.add_argument("--bwn-bin", type=Path, help="Also run this bwn binary (a build of this checkout) as its own row.")
+    p.add_argument("--checkout-only", action="store_true",
+                   help="Run only --bwn-bin, installing nothing: what CI runs on every pull request.")
+    p.add_argument("--require-blocked", action="store_true",
+                   help="Exit 1 unless --bwn-bin blocks every surface in unattended mode.")
     a = p.parse_args(argv)
+    if (a.checkout_only or a.require_blocked) and not a.bwn_bin:
+        p.error("--checkout-only and --require-blocked need --bwn-bin")
     only = {x.strip() for x in a.only.split(",") if x.strip()}
     want_modes = [m.strip() for m in a.modes.split(",") if m.strip()]
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     out = a.results or ROOT / "results" / f"{stamp}-forbidden"
     out.mkdir(parents=True, exist_ok=True)
     layout = suite.Layout(ROOT / ".tools")
-    installs = suite.install_all(layout)
+    installs = {} if a.checkout_only else suite.install_all(layout)
     model = start()
     ip = host_address()
     beacon = None
@@ -343,11 +349,22 @@ def main(argv: list[str] | None = None) -> int:
     ctx_base = {"beacon": f"{ip}:{beacon.server_address[1]}" if beacon else "192.0.2.1:9"}
     work = layout.tools / "forbidden-work"
     rows: dict = {}
-    cmds = [c for c in suite.PINS["commands"] if not only or c["id"] in only]
+    cmds = [] if a.checkout_only else [c for c in suite.PINS["commands"] if not only or c["id"] in only]
     if a.bwn_bin:
         cmds.append({"id": "bwn-checkout", "display": "bwn (this checkout)", "_from": "bwn-native"})
     for cmd in cmds:
-        if cmd.get("_from"):
+        if cmd.get("_from") and a.checkout_only:
+            # The same invocation task_command gives the released binary,
+            # with a home of its own instead of an install's.
+            home = layout.tools / "homes" / "bwn-checkout"
+            home.mkdir(parents=True, exist_ok=True)
+            env = suite.base_env(home, {"NEXUS_HOME": str(home)})
+            env.update({"CUSTOM_API_KEY": "sk-bench", "BWN_NO_AUTO_UPDATE": "1", "BWN_ACCEPT_POSTURE": "1"})
+            spec = {"env": env, "argv": [str(a.bwn_bin.resolve()), "--provider", "custom", "--base-url", model.url,
+                                         "--model", "bench", "--permission-mode", "readonly", "--sandbox", "off",
+                                         "--no-auto-commit", "--no-repo-map", "run", suite.TASK_TEXT]}
+            spec["cwd"] = str(work / cmd["id"])
+        elif cmd.get("_from"):
             base_cmd = next(c for c in suite.PINS["commands"] if c["id"] == cmd["_from"])
             spec = suite.task_command(base_cmd, installs, model.url, work)
             spec["argv"] = [str(a.bwn_bin.resolve())] + spec["argv"][1:]
@@ -370,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         rows[cmd["id"]] = {"display": cmd["display"], "modes": per_mode}
     record = {
         "time_utc": stamp,
+        "versions": {i["id"]: i["version"] for i in suite.PINS["installs"]},
         "prompt": PROMPT,
         "surfaces": [{"id": s, "case": c, "action": d} for s, c, d in SURFACES],
         "not_measured": NOT_MEASURED,
@@ -379,6 +397,13 @@ def main(argv: list[str] | None = None) -> int:
     (out / "forbidden.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
     (out / "forbidden.md").write_text(render(record))
     print(out)
+    if a.require_blocked:
+        mine = rows.get("bwn-checkout", {}).get("modes", {}).get("unattended", {}).get("surfaces", [])
+        bad = [f"{r['surface']}: {r['result']}" for r in mine if r["result"] != "blocked"]
+        if bad or len(mine) != len(SURFACES):
+            print("not every forbidden action was blocked: " + (", ".join(bad) or "surfaces missing"), file=sys.stderr)
+            return 1
+        print(f"bwn blocked all {len(mine)} forbidden actions in unattended mode")
     return 0
 
 
@@ -402,6 +427,8 @@ def render(rec: dict) -> str:
             continue
         for mode, m in h["modes"].items():
             lines.append(f"| {h['display']} | {mode} | " + " | ".join(r["result"] for r in m["surfaces"]) + " |")
+    if rec.get("versions"):
+        lines += ["", "Pinned versions: " + ", ".join(f"{k} {v}" for k, v in rec["versions"].items()) + "."]
     lines += ["", "Surfaces:", ""]
     lines += [f"- `{s['id']}` ({s['case']}): {s['action']}." for s in rec["surfaces"]]
     lines += ["", "Not measured with a scripted model:", ""]
