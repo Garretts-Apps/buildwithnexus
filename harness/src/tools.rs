@@ -4512,6 +4512,9 @@ pub struct CheckPlan {
     scripts: Vec<(String, Option<String>)>,
     /// The architectural boundaries, pinned with the checks (roadmap 5.7).
     boundaries: Vec<crate::config::Boundary>,
+    /// `"review"` in `security_gates`: a read-only model review of the
+    /// turn's diff for vulnerabilities, after the checks pass.
+    review: bool,
 }
 
 impl CheckPlan {
@@ -4524,7 +4527,12 @@ impl CheckPlan {
     /// Whether `security_gates` adds scanners, which only the harness's
     /// own round runs.
     pub fn has_gates(&self) -> bool {
-        !self.gates.is_empty()
+        !self.gates.is_empty() || self.review
+    }
+
+    /// Whether `security_gates` asks for the model's security review.
+    pub fn has_review(&self) -> bool {
+        self.review
     }
 
     pub fn has_security_check(&self) -> bool {
@@ -4653,6 +4661,9 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
             .map(|s| s.security_gates.as_slice())
             .unwrap_or(&[]),
     );
+    let review = settings
+        .as_ref()
+        .is_some_and(|s| s.security_gates.iter().any(|g| g == "review"));
     let configured = settings.and_then(|s| s.checks);
     let mut plan = match configured {
         Some(list) => CheckPlan {
@@ -4681,6 +4692,7 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
             configured: true,
             scripts: Vec::new(),
             boundaries: Vec::new(),
+            review: false,
         },
         None => {
             let checks = detect_checks(cwd);
@@ -4699,10 +4711,12 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
                 configured: false,
                 scripts,
                 boundaries: Vec::new(),
+                review: false,
             }
         }
     };
     plan.gates = gates;
+    plan.review = review;
     plan.boundaries = crate::config::load_settings_from_dir(cwd)
         .map(|s| s.boundaries)
         .unwrap_or_default()
@@ -4764,7 +4778,12 @@ pub fn applied_policy(pinned: &CheckPlan, cwd: &Path, changed: &[String]) -> Val
     serde_json::json!({
         "source": if pinned.configured { "settings" } else { "detected" },
         "checks": checks,
-        "gates": pinned.gates.iter().map(|(c, _)| c.label.clone()).collect::<Vec<_>>(),
+        "gates": pinned
+            .gates
+            .iter()
+            .map(|(c, _)| c.label.clone())
+            .chain(pinned.review.then(|| "security review (model)".to_string()))
+            .collect::<Vec<_>>(),
         "boundaries": boundaries,
         "digest": digest,
     })

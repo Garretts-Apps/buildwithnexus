@@ -539,8 +539,10 @@ pub struct Settings {
     pub checks: Option<Vec<CheckSpec>>,
     /// Scanners every change must pass (roadmap 3.5): `"secrets"`
     /// (gitleaks, on every change) and `"dependencies"` (osv-scanner, when
-    /// a manifest or lockfile changed). A listed scanner that isn't
-    /// installed blocks too.
+    /// a manifest or lockfile changed), among others. A listed scanner
+    /// that isn't installed blocks too. `"review"` is a read-only model
+    /// review of the turn's diff for vulnerabilities, run after the checks
+    /// pass; a review that can't run or gives no verdict blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub security_gates: Vec<String>,
     /// Architectural boundaries checked on every mandatory round (roadmap

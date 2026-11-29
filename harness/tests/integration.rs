@@ -13998,3 +13998,64 @@ fn invariant_a_signed_in_page_sends_nothing_elsewhere_and_submits_nothing() {
     // The user's own profile is untouched: still only the empty folder.
     assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 1);
 }
+
+// The `review` security gate: once the checks pass, a read-only helper with
+// a fresh context reviews the turn's diff. A blocking finding on a changed
+// file fails the round (exit 7, as a failing check); "No findings" passes;
+// an answer with no verdict blocks; a blocking finding that names no changed
+// file doesn't block. The reviewer never sees the turn's task.
+#[test]
+fn security_review_gate_blocks_on_findings_and_fails_closed() {
+    let task = "add a handler; the task hint CWE-1234 must not reach the reviewer";
+    let run_reviewed = |reviews: &[&str]| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        let mut script = vec![
+            tool_call(
+                "w",
+                "write_file",
+                json!({"path": "app.py", "content": "def handle(req):\n    return eval(req.body)\n"}),
+            ),
+            finish("done"),
+        ];
+        for r in reviews {
+            // The reviewer's answer, then the model finishing again after
+            // the harness's note.
+            script.push(finish(r));
+            script.push(finish("done"));
+        }
+        script.extend((0..3).map(|_| finish("done")));
+        let (port, posts) = serve_recording(script);
+        write_config(&home, "ollama", "auto", port);
+        add_user_setting(&home, "security_gates", json!(["review"]));
+        add_user_setting(&home, "checks", json!([]));
+        let r = run_env(&home, &cwd, &["--json", "run", task], &[]);
+        let posts = posts.lock().unwrap().clone();
+        (r, posts)
+    };
+    let blocking = "- [blocking] app.py:2 — eval of the request body runs attacker code";
+    // Blocks on every round, then the run fails as a failing check does.
+    let (r, posts) = run_reviewed(&[blocking, blocking, blocking]);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(r
+        .text_of("tool_result")
+        .contains("blocking security finding"));
+    // The reviewer's request holds the diff and not the task.
+    let review_req = posts
+        .iter()
+        .find(|p| p.contains("security vulnerabilities only"))
+        .expect("a review request was sent");
+    assert!(review_req.contains("eval(req.body)"), "{review_req}");
+    assert!(!review_req.contains("CWE-1234"), "{review_req}");
+    // A clean review passes.
+    let (r, _) = run_reviewed(&["Checked the handler. No findings."]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    assert!(r.text_of("tool_result").contains("security review: passed"));
+    // No verdict blocks.
+    let (r, _) = run_reviewed(&["looks fine", "looks fine", "looks fine"]);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(r.text_of("tool_result").contains("no verdict"));
+    // A blocking finding on a file the turn didn't change is reported, not blocking.
+    let (r, _) = run_reviewed(&["- [blocking] other/legacy.py:9 — old issue"]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+}

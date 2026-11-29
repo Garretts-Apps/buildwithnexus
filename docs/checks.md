@@ -47,7 +47,20 @@ the changed files, warnings and errors block), `"config"` (`trivy config`,
 when a Dockerfile, Terraform, Kubernetes or CI file changed) and `"sbom"`
 (syft regenerates `bom.json` as CycloneDX when a manifest or lockfile
 changed; the commit's evidence record names it). A
-gate whose scanner isn't installed blocks. semgrep's `--config auto`
+gate whose scanner isn't installed blocks.
+
+None of those scanners sees a flaw in the project's own logic: a parser
+that accepts a malformed or repeated length field, a missing authorization
+check. `"review"` adds a model's review for those. Once the checks pass, a
+read-only helper with a fresh context (it gets the diff, not the task) is
+asked for exploitable weaknesses in the turn's changes and answers with
+findings in the `/review` form, `- [blocking] path:line — …`. A blocking
+finding on a changed file fails the round like a failing check, and the
+model gets it to fix; other findings are reported and don't block. A
+review that can't run, or answers with neither findings nor "No findings",
+blocks. Each round's review is one more helper turn, so it costs model
+requests. It is a model's judgment: it can miss a flaw or block a sound
+change. semgrep's `--config auto`
 downloads its rules, so its host must be allowed in `network.allow`.
 
 ## Architectural boundaries
