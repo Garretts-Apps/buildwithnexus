@@ -482,7 +482,12 @@ roadmap 5.2) is such a child, never a daemon:
 - **Merging:** the work comes back only through
   `buildwithnexus bg merge <branch>`, a command you run. It merges only
   when every commit the branch adds verifies against its record, and
-  otherwise names each commit that doesn't.
+  otherwise names each commit that doesn't. A commit verifies when every
+  file it changes is in its record with the same content; one whose record
+  says the checks failed, or applied and never ran, isn't merged. When
+  your branch has moved on since the work forked, the project's checks run
+  on the merged tree before the merge is committed. The record's hash shows
+  it wasn't changed, not who made it: records are not signed.
 - **Experiments:** `buildwithnexus bg try <n> <task>` (roadmap 5.8) runs
   the task as n such agents and scores each one: whether every commit
   verifies, whether the run succeeded, and how much it changed. The

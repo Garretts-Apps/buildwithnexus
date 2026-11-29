@@ -179,12 +179,19 @@ pub fn merge(cwd: &Path, branch: &str) -> Result<String, String> {
     if commits.is_empty() {
         return Err(format!("`{branch}` has nothing this branch doesn't"));
     }
+    // A commit whose record says the checks that applied never ran is as
+    // recorded, but unchecked: not something to merge unattended.
     let failed: Vec<String> = commits
         .iter()
         .filter_map(|c| {
-            crate::evidence::verify(cwd, c)
-                .err()
-                .map(|why| format!("  {}: {why}", &c[..12.min(c.len())]))
+            let why = match crate::evidence::verify_detail(cwd, c) {
+                Err(why) => why,
+                Ok((_, crate::evidence::Checks::NotRun)) => {
+                    "its record says the project's checks applied and did not run".into()
+                }
+                Ok(_) => return None,
+            };
+            Some(format!("  {}: {why}", &c[..12.min(c.len())]))
         })
         .collect();
     if !failed.is_empty() {
@@ -203,18 +210,57 @@ pub fn merge(cwd: &Path, branch: &str) -> Result<String, String> {
         ),
         None => format!("Merge background work from {branch}\n"),
     };
+    // When this branch has moved on since the work forked, the merged tree
+    // is one nobody checked: each side can pass alone and break together.
+    // Merge without committing, run the project's checks on the result, and
+    // commit only if they pass.
+    let diverged = git(
+        cwd,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            "HEAD",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_err();
     git(
         cwd,
         &[
             "merge",
             "--no-ff",
-            "-m",
-            &message,
+            "--no-commit",
             &format!("refs/heads/{branch}"),
         ],
-    )?;
+    )
+    .inspect_err(|_| {
+        let _ = git(cwd, &["merge", "--abort"]);
+    })?;
+    let mut checked = "";
+    if diverged {
+        let plan = crate::tools::check_plan(cwd);
+        if !plan.is_empty() || plan.has_gates() {
+            let changed: Vec<String> = git(cwd, &["diff", "--name-only", "--cached", "HEAD"])
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let out = crate::tools::run_check_plan(&plan, cwd, &changed);
+            if out.is_error {
+                let _ = git(cwd, &["merge", "--abort"]);
+                return Err(format!(
+                    "not merged: every commit on {branch} verifies, but the project's checks fail on the merged result:\n{}",
+                    out.content.chars().take(2000).collect::<String>()
+                ));
+            }
+            checked = ", and the project's checks pass on the merged result";
+        }
+    }
+    git(cwd, &["commit", "--no-verify", "-m", &message]).inspect_err(|_| {
+        let _ = git(cwd, &["merge", "--abort"]);
+    })?;
     Ok(format!(
-        "merged {branch}: {} commit(s), each verified against its evidence record",
+        "merged {branch}: {} commit(s), each verified against its evidence record{checked}",
         commits.len()
     ))
 }

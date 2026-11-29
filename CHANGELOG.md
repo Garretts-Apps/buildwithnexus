@@ -6,6 +6,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+- **Evidence covers the whole commit.** `evidence verify` checked only the
+  files its record listed, so a commit that also changed a file the record
+  left out still verified, and `bg merge` would merge it. Every path the
+  commit changes must now be in the record.
+- **`bg merge` refuses unchecked work.** A commit whose record says the
+  project's checks applied and never ran no longer merges; `evidence
+  verify` reports it as "the checks that applied did not run".
+- **A merge is checked as merged.** When your branch has moved on since
+  the background work forked, `bg merge` runs the project's checks on the
+  merged tree before committing the merge, and leaves nothing behind if
+  they fail. Each side could pass alone and break together.
+
 ### Added
 - **A model security review as a gate.** `"security_gates": ["review"]`
   has a read-only helper review each turn's diff for exploitable
