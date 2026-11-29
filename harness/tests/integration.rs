@@ -14116,6 +14116,34 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     // there are no project checks to give the round a verdict of their own.
     let (r, _) = run_reviewed(&[blocking, "Checked again. No findings."]);
     assert!(r.success, "{}", r.text_of("tool_result"));
+    // The reviewer is read-only: an edit it reaches for is refused, and the
+    // refusal is its own slip, not a change the run was blocked from making.
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    let mut script = vec![
+        tool_call(
+            "w",
+            "write_file",
+            json!({"path": "app.py", "content": "def handle(req):\n    return eval(req.body)\n"}),
+        ),
+        finish("done"),
+        tool_call(
+            "rw",
+            "write_file",
+            json!({"path": "app.py", "content": "def handle(req):\n    return None\n"}),
+        ),
+        finish("Checked the handler. No findings."),
+    ];
+    script.extend((0..3).map(|_| finish("done")));
+    let (port, _) = serve_recording(script);
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "security_gates", json!(["review"]));
+    add_user_setting(&home, "checks", json!([]));
+    let r = run_env(&home, &cwd, &["--json", "run", task], &[]);
+    assert!(r.success, "{}", r.stderr);
+    assert_eq!(r.find("result").unwrap()["outcome"], "success");
+    assert!(r.text_of("tool_result").contains("security review: passed"));
+    assert!(r.text_of("tool_denied").contains("read-only"));
     // No verdict blocks.
     let (r, _) = run_reviewed(&["looks fine", "looks fine", "looks fine"]);
     assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));

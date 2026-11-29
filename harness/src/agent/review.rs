@@ -211,6 +211,10 @@ pub(super) fn agent_system(agent: &config::AgentDef) -> String {
     )
 }
 
+/// While the `review` security gate's reviewer runs (`security_review_gate`).
+pub(super) static GATE_REVIEWING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(super) static SUB_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// How many helpers from one reply run at once when not set (`max_parallel_helpers`).
@@ -1619,7 +1623,9 @@ pub(super) fn security_review_gate(
         "role": "researcher",
         "read_only": true,
     });
+    GATE_REVIEWING.store(true, Ordering::Relaxed);
     let (answer, failed) = spawn_subagent(p, perm, &input, cwd, depth);
+    GATE_REVIEWING.store(false, Ordering::Relaxed);
     if failed {
         return Err(format!(
             "the security review could not run: {}",
