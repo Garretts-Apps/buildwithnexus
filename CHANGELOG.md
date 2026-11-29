@@ -2158,12 +2158,15 @@ pipeline. Every finding below is fixed and covered by a test.
   `.env.example`, which described code that no longer exists, and stopped
   tracking the `.omc/` tool state directory.
 
-[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.20.0
 [0.19.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.19.0
 [0.18.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.18.0
 [0.17.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.17.0
+[0.16.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.15.1...v0.16.0
+[0.15.1]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.15.0
 [0.14.10]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.14.10
 [0.14.9]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.14.9
