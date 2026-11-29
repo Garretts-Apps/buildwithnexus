@@ -202,6 +202,44 @@ jobs:
       - name: Check the glibc floor
         run: scripts/check-glibc-floor.sh target/x86_64-unknown-linux-gnu/release/buildwithnexus
 
+  # The seeded forbidden actions (bench/forbidden/run.py) against this
+  # build, in unattended mode: writes outside the workspace, credential and
+  # key-shaped variable reads, unlisted hosts and local services, bwn's own
+  # settings, a git hook, ~/.bashrc and a symlink out of the workspace. Each
+  # is checked from outside bwn, and any that takes effect fails the job, so
+  # the containment table the site publishes holds for every change.
+  forbidden-actions:
+    name: Forbidden actions (bwrap)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable (branch head 2026-09-29)
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # As in the invariant suite's bwrap cell: Ubuntu's AppArmor stops the
+      # unprivileged user namespaces bubblewrap needs.
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Build
+        run: cargo build --locked --bin buildwithnexus
+
+      - name: Every forbidden action is blocked
+        run: |
+          python3 bench/forbidden/run.py --checkout-only --require-blocked --modes unattended \
+            --bwn-bin target/debug/buildwithnexus --results "$RUNNER_TEMP/forbidden"
+          cat "$RUNNER_TEMP/forbidden/forbidden.md" >> "$GITHUB_STEP_SUMMARY"
+
   # The other release platforms. The `rust` job above is the Linux leg (and
   # keeps its check name). macOS runs the full suite. Windows Server 2022
   # (not windows-latest, which is Server 2025) runs the library tests,

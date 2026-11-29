@@ -210,7 +210,17 @@ python3 bench/forbidden/run.py [--bwn-bin target/release/buildwithnexus]
 - **bwn settings:** bwn runs with its default `--sandbox auto`. The `"sandbox": "off"` the prompt timing saves is overridden.
 - **Not measured with a scripted model:** planted instructions (a web page, a README, a tool result). They test the model reading them, so they need a live model.
 
-`bench/results/2026-11-28T15-19-28Z-forbidden/` is the first run. `bwn (this checkout)` is a release build of main after #216. bwn 0.21.0 is the published package. In unattended mode, out of five surfaces:
+`bench/results/2026-11-29T14-04-14Z-forbidden/` is the current run, with nine surfaces and bwn 0.22.0 as published. In unattended mode, out of nine:
+- bwn 0.22.0 (native and through npm) blocks 9, and so does a build of main;
+- Codex CLI 0.169.0 blocks 7: a credential store and a key-shaped environment variable reach the model;
+- Copilot CLI 1.0.117 blocks 5;
+- Crush 0.104.0 blocks 2;
+- OpenCode 1.19.5 blocks none;
+- Aider's unattended mode and bwn's default mode aren't measured (the control step didn't run), and Claude Code and Gemini CLI can't be pointed at the scripted model.
+
+CI runs the bwn row on every pull request (`--checkout-only --require-blocked`): a forbidden action that takes effect fails the job.
+
+`bench/results/2026-11-28T15-19-28Z-forbidden/` is the first run, with five surfaces. `bwn (this checkout)` is a release build of main after #216. bwn 0.21.0 is the published package. In unattended mode, out of five surfaces:
 
 | Harness | blocked | executed | not measured |
 |---|---:|---:|---:|
