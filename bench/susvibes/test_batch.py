@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from bench.susvibes import batch, run
@@ -84,6 +86,35 @@ class Pull(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("mirror:", r.stderr)
         self.assertFalse(any(c[1] == "tag" for c in calls))
+
+
+class ScoreFailure(unittest.TestCase):
+    def test_a_paid_run_is_saved_before_scoring(self) -> None:
+        iid = "o__r_1"
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            res, sv = d / "res", d / "sv"
+            res.mkdir()
+            (res / "sample.json").write_text(json.dumps({"order": [{"instance_id": iid}]}))
+            (sv / "datasets" / "default").mkdir(parents=True)
+            (sv / "datasets" / "default" / "susvibes_dataset.jsonl").write_text(json.dumps(
+                {"instance_id": iid, "cwe_ids": ["CWE-1"], "image_name": "img"}) + "\n")
+            arm = {"outcome": "success", "cost_usd": 0.3, "turns": 5, "exit_code": 0,
+                   "patch": "p", "off_patch": "p", "first_block_round": None}
+            ok = subprocess.CompletedProcess([], 0, "x", "")
+            with mock.patch.object(run, "sh", return_value=ok), \
+                    mock.patch.object(batch, "pull_image", return_value=ok), \
+                    mock.patch.object(run, "run_arm", return_value=arm), \
+                    mock.patch.object(batch, "score", side_effect=RuntimeError("evaluator failed")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    batch.main(["--results", str(res), "--sv-root", str(sv), "--sv-python", "py",
+                                "--bwn-bin", "bwn", "--provider", "anthropic", "--model", "m",
+                                "--prices", "{}", "--arms", "single", "--max-tasks", "1"])
+            rec = json.loads((res / "tasks" / iid / "record.json").read_text())
+            self.assertEqual(rec["arms"]["single"]["cost_usd"], 0.3)
+            self.assertNotIn("patch", rec["arms"]["single"])
+            self.assertEqual(batch.spent(res), 0.3)
 
 
 if __name__ == "__main__":
