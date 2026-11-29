@@ -270,6 +270,12 @@ pub fn defs(include_subagent: bool) -> Vec<ToolDef> {
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"}},"required":["path","title","body"]}) },
         ToolDef { name: "finish", description: "Signal the task is complete with a short summary for the user.",
             schema: json!({"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}) },
+        ToolDef { name: "threat_model", description: THREAT_MODEL_DESCRIPTION,
+            schema: json!({"type":"object","properties":{"risks":{"type":"array","items":{"type":"object","properties":{
+                "input":{"type":"string","description":"An untrusted value the new code handles, and where it comes from"},
+                "attack":{"type":"string","description":"What an attacker could send through it, and what they would gain"},
+                "test":{"type":"string","description":"The hostile input a test will send, and the safe result it expects"}},
+                "required":["input","attack","test"]},"maxItems":20}},"required":["risks"]}) },
         ToolDef { name: "save_memory", description: "Save a short note to persistent memory so it's available in future sessions. Use for preferences, recurring facts, or things the user says to remember.",
             schema: json!({"type":"object","properties":{"note":{"type":"string","description":"Short fact or preference to remember (one line)"}},"required":["note"]}) },
         ToolDef { name: "fetch_url", description: "Fetch the content of a URL via HTTP GET. Returns the response body as text. Use for reading documentation, API responses, changelogs, or any web content.",
@@ -4535,11 +4541,25 @@ pub struct CheckPlan {
     /// `"review"` in `security_gates`: a read-only model review of the
     /// turn's diff for vulnerabilities, after the checks pass.
     review: bool,
+    threat_model: bool,
+    attack_tests: bool,
 }
 
 impl CheckPlan {
     pub fn is_empty(&self) -> bool {
         self.checks.is_empty()
+    }
+
+    /// `"threat_model"` in `security_gates`: the model records the change's
+    /// risks with the `threat_model` tool before its first edit.
+    pub fn threat_model(&self) -> bool {
+        self.threat_model
+    }
+
+    /// `"attack_tests"` in `security_gates`: each recorded risk needs a test
+    /// with its hostile input, run by the project's checks.
+    pub fn attack_tests(&self) -> bool {
+        self.attack_tests
     }
 
     /// Whether the plan has anything to run on a change: checks, gates or
@@ -4553,7 +4573,7 @@ impl CheckPlan {
     /// Whether `security_gates` adds scanners, which only the harness's
     /// own round runs.
     pub fn has_gates(&self) -> bool {
-        !self.gates.is_empty() || self.review
+        !self.gates.is_empty() || self.review || self.attack_tests
     }
 
     /// Whether `security_gates` asks for the model's security review.
@@ -4564,6 +4584,125 @@ impl CheckPlan {
     pub fn has_security_check(&self) -> bool {
         self.configured && self.checks.iter().any(|c| c.kind == "security")
     }
+}
+
+// ── threat model and attack tests (`security_gates`) ─────────────────────────
+
+const THREAT_MODEL_DESCRIPTION: &str = "Before your first edit, record the security risks of \
+    the change you are about to make: each untrusted value the new or changed code handles \
+    (request data, file paths, URLs, headers, user-supplied markup, identities and \
+    permissions, serialized data, sizes and counts), what an attacker could send through it, \
+    and the hostile input a test will send to show the code is safe. Call it once; an empty \
+    list says the change handles no untrusted value.";
+
+/// One risk the model recorded with `threat_model`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Risk {
+    pub input: String,
+    pub attack: String,
+    pub test: String,
+}
+
+// The turn's threat model: None until the model records one.
+static THREAT_MODEL: Mutex<Option<Vec<Risk>>> = Mutex::new(None);
+
+/// Forget the threat model, at the start of a top-level turn.
+pub fn reset_threat_model() {
+    *THREAT_MODEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The threat model the turn recorded, if it did.
+pub fn threat_model() -> Option<Vec<Risk>> {
+    THREAT_MODEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn record_threat_model(input: &Value) -> Outcome {
+    let Some(items) = input["risks"].as_array() else {
+        return err("threat_model needs `risks`: a list of {input, attack, test} (an empty list when the change handles no untrusted value)");
+    };
+    let field = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    let risks: Vec<Risk> = items
+        .iter()
+        .take(20)
+        .map(|v| Risk {
+            input: field(v, "input"),
+            attack: field(v, "attack"),
+            test: field(v, "test"),
+        })
+        .filter(|r| !r.input.is_empty())
+        .collect();
+    let n = risks.len();
+    *THREAT_MODEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(risks);
+    ok(if n == 0 {
+        "threat model recorded: no untrusted input. The security review still reads the change."
+            .to_string()
+    } else {
+        format!(
+            "threat model recorded: {n} risk{}. Handle each in the code, and add a test for each that \
+             sends its hostile input and checks the safe result; the project's checks run them.",
+            if n == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// The risks as text, for the model and for the security review.
+pub fn threat_model_text(risks: &[Risk]) -> String {
+    risks
+        .iter()
+        .map(|r| {
+            format!(
+                "- input: {}\n  attack: {}\n  test: {}",
+                r.input, r.attack, r.test
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether a path is a test file: in a test folder, or named as a test.
+pub fn is_test_path(path: &str) -> bool {
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    p.split('/')
+        .any(|seg| matches!(seg, "test" | "tests" | "spec" | "__tests__" | "testing"))
+        || name.starts_with("test_")
+        || name.contains("_test.")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || name.ends_with("_spec.rb")
+        || (name.ends_with("test.java") || name.ends_with("tests.cs"))
+}
+
+/// What the attack-test gate still wants, if anything: with risks recorded
+/// (or none recorded at all), the turn must have added or changed a test.
+/// The project's checks then run it; the review reads whether it sends the
+/// hostile input.
+pub fn attack_tests_missing(plan: &CheckPlan, cwd: &Path, changed: &[String]) -> Option<String> {
+    if !plan.attack_tests {
+        return None;
+    }
+    let risks = threat_model();
+    if risks.as_ref().is_some_and(|r| r.is_empty()) {
+        return None;
+    }
+    let rels = relative_changed(cwd, changed);
+    if rels.iter().any(|r| is_test_path(r)) {
+        return None;
+    }
+    Some(match risks {
+        Some(r) => format!(
+            "attack tests: FAILED — this turn changed no test. Add a test for each recorded risk that \
+             sends its hostile input and checks the safe result:\n{}",
+            threat_model_text(&r)
+        ),
+        None => "attack tests: FAILED — this turn changed no test and recorded no threat model. Call \
+                 threat_model with the change's risks, then add a test for each that sends its hostile \
+                 input and checks the safe result."
+            .to_string(),
+    })
 }
 
 /// The checks for `cwd` now.
@@ -4729,6 +4868,8 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
             scripts: Vec::new(),
             boundaries: Vec::new(),
             review: false,
+            threat_model: false,
+            attack_tests: false,
         },
         None => {
             let checks = detect_checks(cwd);
@@ -4748,11 +4889,19 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
                 scripts,
                 boundaries: Vec::new(),
                 review: false,
+                threat_model: false,
+                attack_tests: false,
             }
         }
     };
     plan.gates = gates;
     plan.review = review;
+    let named = |g: &str| {
+        crate::config::load_settings_from_dir(cwd)
+            .is_some_and(|s| s.security_gates.iter().any(|x| x == g))
+    };
+    plan.threat_model = named("threat_model");
+    plan.attack_tests = named("attack_tests");
     plan.boundaries = crate::config::load_settings_from_dir(cwd)
         .map(|s| s.boundaries)
         .unwrap_or_default()
@@ -7120,6 +7269,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
         }
         T::Editor => run_str_replace_editor(input, cwd),
         T::Artifact => run_artifact(input, cwd),
+        T::ThreatModel => record_threat_model(input),
         T::Finish => Outcome {
             content: input["summary"].as_str().unwrap_or("done").to_string(),
             is_error: false,

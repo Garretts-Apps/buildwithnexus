@@ -335,6 +335,11 @@ finish: mut=false canon=finish cmd=None
   view: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="finish" al="finish"
   create: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="finish" al="finish"
   noread: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="finish" al="finish"
+threat_model: mut=false canon=threat_model cmd=None
+  empty: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="threat_model" al="threat_model"
+  view: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="threat_model" al="threat_model"
+  create: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="threat_model" al="threat_model"
+  noread: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="threat_model" al="threat_model"
 save_memory: mut=false canon=save_memory cmd=None
   empty: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="save_memory" al="save_memory"
   view: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="save_memory" al="save_memory"

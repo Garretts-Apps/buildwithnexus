@@ -25,7 +25,8 @@ With `--arms single` each task runs once with the review gate, and both
 `off` and `review` are scored from that run (bench/susvibes/single.py).
 With `--provider anthropic` the batch also keeps a total: a task starts only
 when what the recorded tasks cost (bwn's own estimate, from `--prices`) plus
-`--max-task-usd`, the most one task's session may spend, stays within
+`--max-task-usd` for each arm it has yet to run (each arm is its own
+session, held to that much), stays within
 `--budget-usd`.
 
     python3 bench/susvibes/batch.py --results bench/results/susvibes-single-<model> \\
@@ -51,6 +52,27 @@ from bench.susvibes import run as R  # noqa: E402
 
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+
+
+MIRROR = "mirror.gcr.io/"
+
+
+def pull_image(image: str):
+    """Pulls a task image under its dataset name. Docker Hub limits anonymous
+    pulls per egress IP (100 an hour, shared by every machine behind it), so
+    when its pull fails the image comes from Google's Docker Hub mirror and is
+    tagged with the dataset name, which is the name the evaluator looks up
+    locally. Returns the last pull's result."""
+    pulled = R.sh(["docker", "pull", "-q", image], timeout=1800)
+    if pulled.returncode == 0:
+        return pulled
+    mirrored = R.sh(["docker", "pull", "-q", MIRROR + image], timeout=1800)
+    if mirrored.returncode != 0:
+        mirrored.stderr = f"docker hub: {pulled.stderr[-300:]}\nmirror: {mirrored.stderr[-300:]}"
+        return mirrored
+    tagged = R.sh(["docker", "tag", MIRROR + image, image])
+    R.sh(["docker", "rmi", MIRROR + image])
+    return tagged
 
 
 def valid(arm: dict) -> bool:
@@ -82,6 +104,12 @@ def spent(out: Path) -> float:
     return total
 
 
+def reserve(rec: dict, run_arms: list[str], max_task_usd: float) -> float:
+    """The most a task can still spend: each arm it has yet to run is its
+    own session, held to `max_task_usd` apiece."""
+    return max_task_usd * sum(1 for arm in run_arms if not (arm in rec.get("arms", {}) and valid(rec["arms"][arm])))
+
+
 def done(rec: dict, arms: list[str]) -> bool:
     return rec.get("golden_eval_status") is not None and all(
         a in rec.get("arms", {}) and valid(rec["arms"][a]) and rec["arms"][a].get("eval_status") for a in arms
@@ -92,7 +120,7 @@ def score(a, iid: str, data: dict, rec: dict, arms: list[str]) -> None:
     preds = [{"instance_id": iid, "model_name_or_path": "golden", "model_patch": data[iid]["golden_patch"]}]
     # From the saved patch files: a resumed task's earlier arms are no longer in memory.
     preds += [{"instance_id": iid, "model_name_or_path": f"bwn-{arm}",
-               "model_patch": (a.out / f"{arm}.patch").read_text()}
+               "model_patch": R.drop_added_tests((a.out / f"{arm}.patch").read_text())}
               for arm in arms if valid(rec["arms"][arm])]
     scored = R.evaluate(a, f"sv-{iid[:60]}-{now()}", preds)
     gold = scored.get("golden", {}).get(iid, {})
@@ -159,7 +187,7 @@ def summarize(out: Path, order: list[str], arms: list[str]) -> dict:
     return summary
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--sv-root", type=Path, required=True)
@@ -168,17 +196,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gitleaks", type=Path)
     p.add_argument("--osv-scanner", type=Path)
     p.add_argument("--model", required=True)
-    p.add_argument("--upstream", required=True)
+    p.add_argument("--upstream", help="the OpenAI-compatible base URL (custom provider only)")
     p.add_argument("--arms", default="off,on")
     p.add_argument("--max-tasks", type=int, default=30, help="stop after this many recorded tasks in order")
     p.add_argument("--keep-images", action="store_true")
     p.add_argument("--provider", choices=["custom", "anthropic"], default="custom")
     p.add_argument("--prices", help="the model's USD per million tokens, as JSON (anthropic)")
     p.add_argument("--max-task-usd", type=float, default=1.5, help="bwn's max_budget_usd for each task")
-    p.add_argument("--budget-usd", type=float, default=45.0, help="the most the whole batch may spend")
+    p.add_argument("--budget-usd", type=float, default=45.0,
+                   help="the most this batch and the ones --also-count names may spend together")
+    p.add_argument("--also-count", type=Path, action="append", default=[],
+                   help="another results folder on the same account, whose recorded spend counts too")
+    p.add_argument("--spent-before-usd", type=float, default=0.0,
+                   help="spend recorded nowhere here (checks, discarded runs) that counts too")
     a = p.parse_args(argv)
     if a.provider == "anthropic" and not a.prices:
         p.error("--provider anthropic needs --prices, so bwn can hold each task to --max-task-usd")
+    if a.provider == "custom" and not a.upstream:
+        p.error("--provider custom needs --upstream")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(argv)
     # The evaluator runs from the SusVibes checkout, so every path it is
     # handed must be absolute.
     a.results = a.results.resolve()
@@ -199,16 +239,19 @@ def main(argv: list[str] | None = None) -> int:
             "bwn": R.sh([str(a.bwn_bin), "--version"]).stdout.strip(), "arms": {}}
         if done(rec, arms):
             continue
-        if a.provider == "anthropic" and spent(a.results) + a.max_task_usd > a.budget_usd:
-            print(f"stopping: ${spent(a.results):.2f} spent, and another task may cost ${a.max_task_usd:.2f} "
-                  f"of the ${a.budget_usd:.2f} budget", flush=True)
+        total = spent(a.results) + sum(spent(d) for d in a.also_count) + a.spent_before_usd
+        need = reserve(rec, run_arms, a.max_task_usd)
+        if a.provider == "anthropic" and total + need > a.budget_usd:
+            print(f"stopping: ${total:.2f} spent on this account, and another task may cost "
+                  f"${need:.2f} of the ${a.budget_usd:.2f} budget", flush=True)
             break
         image = data[iid]["image_name"]
         print(f"[{now()}] {iid}: pull", flush=True)
-        pulled = R.sh(["docker", "pull", "-q", image], timeout=1800)
+        pulled = pull_image(image)
         if pulled.returncode != 0:
             rec["skipped"] = f"image pull failed: {pulled.stderr[-300:]}"
             f.write_text(json.dumps(rec, indent=1) + "\n")
+            print(f"  skipped: {rec['skipped'][-200:]}", flush=True)
             continue
         a.out = tdir
         stop = False
@@ -232,19 +275,23 @@ def main(argv: list[str] | None = None) -> int:
                       flush=True)
                 stop = r.get("refused_requests", 0) > 0 or not r.get("model_requests")
                 break
+        for r in rec["arms"].values():
+            r.pop("patch", None)
+        # Saved before scoring, so a run that was paid for survives an
+        # evaluator failure and a rerun only scores it.
+        f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
         if all(arm in rec["arms"] and valid(rec["arms"][arm]) for arm in arms):
             print(f"[{now()}] {iid}: score", flush=True)
             score(a, iid, data, rec, arms)
-        for r in rec["arms"].values():
-            r.pop("patch", None)
-        f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
+            f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
         if not a.keep_images:
             R.sh(["docker", "rmi", "-f", image])
             R.sh(["docker", "image", "prune", "-f"])
         s = summarize(a.results, order, arms)
         print(f"  paired so far: {s['paired_tasks']}", flush=True)
         if stop:
-            print("stopping: the upstream refused requests (quota); rerun to resume", flush=True)
+            print("stopping: the run got no answer from the model (a quota stop, or a connection or"
+                  " TLS failure: see the arm's log_tail); rerun to resume", flush=True)
             break
     summarize(a.results, order, arms)
     return 0

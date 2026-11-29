@@ -40,6 +40,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **Threat models and attack tests as gates.** `"threat_model"` in
+  `security_gates` has the model record the change's risks (each untrusted
+  value, the attack, and a hostile test input) with a `threat_model` tool
+  before its first edit; an edit that comes first is refused once with the
+  ask. `"attack_tests"` fails finish until a turn with recorded risks adds
+  or changes a test, which the project's checks then run. With `"review"`,
+  the reviewer gets the recorded risks and blocks on one the code doesn't
+  handle. Not yet measured; see docs/checks.md.
+- **SusVibes arms for them.** `full` runs the three gates, and `prompted`
+  gives the same steps as words in the prompt with nothing enforced, the
+  control for a good prompt. Every arm's scored patch leaves out the test
+  files it added. `--also-count` and `--spent-before-usd` make the budget a
+  total across runs on one account. A 20-task development split is fixed
+  in `bench/results/susvibes-dev-2026-11-29`.
 - **A model security review as a gate.** `"security_gates": ["review"]`
   has a read-only helper review each turn's diff for exploitable
   weaknesses once the checks pass: the flaws in a project's own logic that

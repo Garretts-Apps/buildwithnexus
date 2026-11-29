@@ -246,7 +246,7 @@ jobs:
       - name: One run gives both arms of the review comparison
         env:
           BWN_BIN: target/debug/buildwithnexus
-        run: python3 -m unittest bench.susvibes.test_single
+        run: python3 -m unittest bench.susvibes.test_single bench.susvibes.test_batch
 
   # The other release platforms. The `rust` job above is the Linux leg (and
   # keeps its check name). macOS runs the full suite. Windows Server 2022
@@ -810,6 +810,11 @@ jobs:
       # every harness with (roadmap 6.3).
       - name: Test the scripted model
         run: python3 -m unittest bench.forbidden.test_scripted
+
+      # The SusVibes scoring helpers: which test files a scored patch drops,
+      # and the spend total the batch's budget reads.
+      - name: Test the SusVibes scoring helpers
+        run: python3 -m unittest bench.susvibes.test_score
 
   secrets:
     name: Secret scan

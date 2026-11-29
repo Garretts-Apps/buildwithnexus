@@ -2305,6 +2305,12 @@ fn drop_refused_message(p: &Provider, msgs: &mut Vec<Msg>) {
     }
 }
 
+const EMPTY_REPLY_NUDGE: &str =
+    "You returned no output. Continue the task: call a tool or state your final answer.";
+const FINISH_ASK: &str =
+    "[harness] You changed files and ended without calling finish. Call finish with \
+     your summary now: the harness runs the project's checks on your changes then.";
+
 /// How a BUILD step that got text and no tool calls goes on.
 enum TextReply {
     /// The model was nudged; ask it again.
@@ -2336,13 +2342,28 @@ fn on_text_reply(
         if !st.empty_reply_retried {
             st.empty_reply_retried = true;
             report::notice("  ⚠ model returned no output — asking it to continue");
-            msgs.push(Msg::User(
-                    "You returned no output. Continue the task: call a tool or state your final answer."
-                        .to_string(),
-                ));
+            msgs.push(Msg::User(EMPTY_REPLY_NUDGE.to_string()));
             return TextReply::Again;
         }
         report::notice("  ⚠ model returned no output");
+        // An empty ending after a change skips the checks and gates as a
+        // text ending would, so it gets the same ask for `finish`. Nothing
+        // is recorded for the empty reply, so the ask follows the nudge
+        // above as a second user turn, which every provider's request
+        // merges into one (the transcript only grows: see TokenCount).
+        if depth == 0 && unchecked_change(st, perm, cwd, defs) {
+            if !st.finish_asked {
+                st.finish_asked = true;
+                report::notice("  ⟳ the turn changed files and ended without finish — asking for finish so its checks run");
+                msgs.push(Msg::User(FINISH_ASK.to_string()));
+                return TextReply::Again;
+            }
+            report::notice(
+                "  ⚠ this turn's changes were not checked: the model ended without calling finish",
+            );
+            stopped_short(Outcome::CheckWorkFailed);
+            return TextReply::Done(Ok(reply.text));
+        }
         if depth == 0 && (!st.any_tool_ran || st.last_unrun.is_some()) {
             stopped_short(Outcome::Failed);
         }
@@ -2488,11 +2509,7 @@ fn on_text_reply(
         if !st.finish_asked {
             st.finish_asked = true;
             report::notice("  ⟳ the turn changed files and ended without finish — asking for finish so its checks run");
-            msgs.push(Msg::User(
-                "[harness] You changed files and ended without calling finish. Call finish with \
-                 your summary now: the harness runs the project's checks on your changes then."
-                    .to_string(),
-            ));
+            msgs.push(Msg::User(FINISH_ASK.to_string()));
             return TextReply::Again;
         }
         report::notice(
@@ -2540,6 +2557,8 @@ struct TurnState {
     /// The turn changed files and ended in text; it was asked once to call
     /// `finish` so its checks run.
     finish_asked: bool,
+    /// An edit came before a threat model and was refused once with the ask.
+    threat_model_asked: bool,
     /// A command this turn named a CI, hook or policy path, and so went
     /// through the gate that asks about them (roadmap 5.1).
     named_protected: bool,
@@ -2641,6 +2660,14 @@ fn build_turn(
         Some(a) => agent_defs_only(defs, a),
         None => defs,
     };
+    // `threat_model` is offered only with that gate on.
+    let threat_modeled = depth == 0
+        && !matches!(perm, Permission::ReadOnly)
+        && tools::check_plan(cwd).threat_model();
+    let defs: Vec<tools::ToolDef> = defs
+        .into_iter()
+        .filter(|d| d.name != "threat_model" || threat_modeled)
+        .collect();
     let system = || {
         // Role identity and the current-mode contract come FIRST; the
         // environment/tool-manifest/skills/memory sections follow.
@@ -2683,6 +2710,7 @@ fn build_turn(
     if depth == 0 {
         st.tree_base = Some(crate::tree::take(cwd));
         st.check_plan = Some(tools::check_plan(cwd));
+        tools::reset_threat_model();
         st.deps_base = Some(crate::tree::manifest_dependencies(cwd));
     }
     // From here the loop only appends to the transcript, except where it
@@ -2899,6 +2927,34 @@ fn build_turn(
                 });
                 continue;
             }
+            // With the `threat_model` gate, the first edit before a threat
+            // model is refused once with the ask; a model that edits again
+            // without one goes ahead, and the attack-test gate still wants
+            // its tests.
+            if depth == 0
+                && threat_modeled
+                && !st.threat_model_asked
+                && tools::threat_model().is_none()
+                && tools::is_mutating_call(&call.name, &call.input)
+                && !matches!(call.name.as_str(), "todo_write" | "todowrite")
+            {
+                flush_pending(&ctx, &mut st, &mut round, &mut pending, &mut results);
+                st.threat_model_asked = true;
+                let told =
+                    "[harness] Before you edit, call threat_model: list each untrusted value \
+                            this change handles, what an attacker could send through it, and the \
+                            hostile input a test will send. Then make the edit."
+                        .to_string();
+                report::notice("  ⟳ asking for a threat model before the first edit");
+                results.push(ToolResult {
+                    id: call.id.clone(),
+                    content: told,
+                    is_error: true,
+                    images: Vec::new(),
+                    source: None,
+                });
+                continue;
+            }
             let call_input = tool_input_for_execution(
                 &call.name,
                 &call.input,
@@ -2948,8 +3004,13 @@ fn build_turn(
                     .flatten()
             });
             // A helper's refused call is one too: the parent's run did not
-            // do what the helper was asked, whatever its summary says.
-            let counted = !reviewing;
+            // do what the helper was asked, whatever its summary says. Not
+            // the security gate's reviewer, which the harness started and
+            // the model asked nothing of: its reach past read-only is its
+            // own slip, and a run whose checks and review passed isn't a
+            // blocked one for it.
+            let counted =
+                !reviewing && !(off_surface.is_some() && GATE_REVIEWING.load(Ordering::Relaxed));
             let mut checks_unapproved = false;
             let reason = off_surface.or_else(|| {
                 if call.name != "check_work" {
@@ -3277,6 +3338,19 @@ fn build_turn(
                         None => tools::run("check_work", &input, cwd),
                     }),
                 };
+                // The attack-test gate: a recorded risk needs a test.
+                let missing_tests = st
+                    .check_plan
+                    .as_ref()
+                    .and_then(|plan| tools::attack_tests_missing(plan, cwd, &st.changed_files));
+                if let (Some(out), Some(why)) = (&mut out, &missing_tests) {
+                    out.is_error = true;
+                    out.content = if check_work_found_no_project(&out.content) {
+                        why.clone()
+                    } else {
+                        format!("{}\n\n{why}", out.content)
+                    };
+                }
                 // Whether the review gave this round a verdict: then the
                 // round has one even with no project checks to run.
                 let mut reviewed = false;
