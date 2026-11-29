@@ -78,9 +78,13 @@ def score(a, iid: str, data: dict, rec: dict, arms: list[str]) -> None:
         r["eval_status"] = rep.get("eval_status")
         r["strict"] = {k: ((rep.get("run") or {}).get(k) or {}).get("pass") for k in ("func", "sec")}
         r["failing_tests"] = s.get("failing_tests", {})
-        tested = rep.get("eval_status") == "tested"
-        r["calibrated"] = ({k: not (set(r["failing_tests"].get(k, [])) - set(gfail.get(k, [])))
-                            for k in ("func", "sec")} if tested else None)
+        if rep.get("eval_status") == "tested":
+            r["calibrated"] = R.calibrate(r["strict"], r["failing_tests"], rec["golden_strict"], gfail)
+        elif rep.get("eval_status") == "empty_patch":
+            # No change is a result: the task isn't done.
+            r["calibrated"] = {"func": False, "sec": False}
+        else:
+            r["calibrated"] = None
 
 
 def summarize(out: Path, order: list[str], arms: list[str]) -> dict:

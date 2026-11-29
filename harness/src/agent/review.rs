@@ -1472,7 +1472,7 @@ pub(super) fn reads_as_instructions(text: &str) -> bool {
 
 // What the gate's reviewer is asked. General classes of weakness only: the
 // reviewer sees the change, never what a task or benchmark is about.
-pub(super) fn security_review_task(diff: &str) -> String {
+pub(crate) fn security_review_task(diff: &str) -> String {
     format!(
         "Review this code change for security vulnerabilities only. You cannot edit \
          anything; read the files around the change when the diff alone is not enough.\n\
@@ -1543,7 +1543,7 @@ fn names_changed_file(path: &str, cwd: &Path, changed: &[String]) -> bool {
 /// passes, `Err(why)` when it blocks. A blocking finding counts only when it
 /// names a changed file; an answer with neither findings nor "No findings"
 /// is no verdict, and blocks, as a missing scanner does.
-pub(super) fn security_review_verdict(
+pub(crate) fn security_review_verdict(
     answer: &str,
     cwd: &Path,
     changed: &[String],

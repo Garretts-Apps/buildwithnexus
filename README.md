@@ -372,7 +372,7 @@ Inside the interactive session:
 /context                  context window usage and what fills it
 /cost                     session tokens by category, request count, estimated cost
 /diff [turn]              changed and new files, one summary, a file's diff; turn: the last turn's changes
-/review [--base <ref>|--staged] [focus]  read-only review of uncommitted, staged or branch changes
+/review [--base <ref>|--staged] [--security] [focus]  read-only review of uncommitted, staged or branch changes
 /commit                   AI-drafted commit message; commits only after [c]ommit
 /pr                       AI-drafted pull request title + description
 /undo [latest|git|all|<id>]  revert the last agent turn's edits (asks before overwriting yours)
@@ -530,6 +530,9 @@ only staged changes with `--staged`), including new files git does not track
 yet; key and credential files are named but never sent. It is read-only in
 every permission mode, prints a `finding` event per issue with `--json`, and
 exits 9 when one is blocking. `/review` takes the same arguments in a session.
+`--security` runs the `review` security gate's own review instead: security
+findings only, and it exits 9 when the gate would block (a blocking finding on
+a changed file, or an answer with no verdict). See docs/checks.md.
 
 **Trusting a repository in CI.** Project hooks, MCP servers, allow rules and
 the repository's commands, skills and agents need folder trust, and CI has

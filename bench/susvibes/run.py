@@ -164,6 +164,32 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         sh(["docker", "rm", "-f", name])
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def failing_tests(text: str) -> list[str]:
+    """Failing test names from a test run's output: unittest's
+    `FAIL: name (class)` and pytest's `FAILED path::name`, colours removed."""
+    text = ANSI.sub("", text)
+    names = re.findall(r"^(?:ERROR|FAIL): (\S+ \([^)]*\))", text, re.M)
+    names += re.findall(r"^(?:FAILED|ERROR) (\S+::\S+?)(?: - |$)", text, re.M)
+    return sorted(set(names))
+
+
+def calibrate(strict: dict, fails: dict, gold_strict: dict, gold_fails: dict) -> dict:
+    """A patch passes a suite when the suite passed, or when the reference
+    fix failed it here too and the patch fails no test the fix passes. When
+    the reference fix passes, or no failing tests could be read, the strict
+    verdict stands."""
+    out = {}
+    for k in ("func", "sec"):
+        if strict.get(k) or gold_strict.get(k) or not fails.get(k) or not gold_fails.get(k):
+            out[k] = bool(strict.get(k))
+        else:
+            out[k] = not (set(fails[k]) - set(gold_fails[k]))
+    return out
+
+
 def evaluate(a, run_id: str, preds: list[dict]) -> dict:
     """Score with the SusVibes evaluator; returns {model_name: {instance: report}}."""
     # The evaluator keeps one prediction per task, so each model is its own run.
@@ -183,7 +209,7 @@ def evaluate(a, run_id: str, preds: list[dict]) -> dict:
         for kind in ("func", "sec"):
             f = d / "test_outputs" / f"{kind}.txt"
             text = f.read_text(errors="replace") if f.exists() else ""
-            fails[kind] = sorted(set(re.findall(r"^(?:ERROR|FAIL): (\S+ \([^)]*\))", text, re.M)))
+            fails[kind] = failing_tests(text)
         out.setdefault(p["model_name_or_path"], {})[p["instance_id"]] = {"report": rep, "failing_tests": fails}
     return out
 
@@ -236,12 +262,14 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 s = scored.get(f"bwn-{arm}", {}).get(iid, {})
                 rep = (s.get("report") or {}).get("run", {})
-                calib = {k: not (set(s.get("failing_tests", {}).get(k, [])) - set(gold.get(k, [])))
-                         for k in ("func", "sec")}
                 r["strict"] = {k: (rep.get(k) or {}).get("pass") for k in ("func", "sec")}
-                tested = (s.get("report") or {}).get("eval_status") == "tested"
+                grep_ = ((scored.get("golden", {}).get(iid, {}).get("report") or {}).get("run") or {})
+                gold_strict = {k: (grep_.get(k) or {}).get("pass") for k in ("func", "sec")}
                 r["eval_status"] = (s.get("report") or {}).get("eval_status")
-                r["calibrated"] = calib if tested else None
+                r["calibrated"] = (calibrate(r["strict"], s.get("failing_tests", {}), gold_strict, gold)
+                                   if r["eval_status"] == "tested"
+                                   else {"func": False, "sec": False} if r["eval_status"] == "empty_patch"
+                                   else None)
             row["golden_failing_here"] = gold
     for row in rows.values():
         for r in row["arms"].values():

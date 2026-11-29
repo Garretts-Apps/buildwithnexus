@@ -20,6 +20,9 @@ pub(super) struct ReviewRequest {
     pub(super) base: Option<String>,
     pub(super) staged: bool,
     pub(super) focus: String,
+    /// `--security`: the `review` gate's own review (security only, its
+    /// verdict rules), so the gate can be run and measured on any diff.
+    pub(super) security: bool,
 }
 
 impl ReviewRequest {
@@ -41,8 +44,12 @@ impl ReviewRequest {
                     req.base = Some(v);
                 }
                 "--staged" => req.staged = true,
+                "--security" => req.security = true,
                 f if looks_like_option(f) => {
-                    return Err(unknown_option_among(f, &["--base", "--staged"]))
+                    return Err(unknown_option_among(
+                        f,
+                        &["--base", "--staged", "--security"],
+                    ))
                 }
                 _ => focus.push(a.clone()),
             }
@@ -91,6 +98,33 @@ pub(super) fn review_diff(req: &ReviewRequest, cwd: &std::path::Path) -> Result<
         out.push_str("\n…(diff cut at 200 KiB — read the files for the rest)\n");
     }
     Ok(out)
+}
+
+// The files the reviewed diff changes, relative to the repository.
+pub(super) fn changed_paths(req: &ReviewRequest, cwd: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, args) in req.diffs() {
+        let mut cmd = vec!["--no-pager", "diff", "--name-only"];
+        cmd.extend(args.iter().map(String::as_str));
+        out.extend(
+            git_in(cwd, &cmd)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string),
+        );
+    }
+    if !req.staged {
+        out.extend(
+            git_in(cwd, &["ls-files", "--others", "--exclude-standard"])
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string),
+        );
+    }
+    out.retain(|l| !l.trim().is_empty());
+    out.sort();
+    out.dedup();
+    out
 }
 
 // `base...HEAD` needs the base and a commit both sides share. A CI
@@ -254,10 +288,28 @@ pub(super) fn headless_review(
     }
     let mut transcript = Vec::new();
     let sid = session::claim_or_new();
-    let text = agent::run_review(p, &review_task(req, &diff), cwd, &mut transcript, &sid)?;
+    let task = if req.security {
+        agent::security_review_task(&diff)
+    } else {
+        review_task(req, &diff)
+    };
+    let text = agent::run_review(p, &task, cwd, &mut transcript, &sid)?;
     let findings = parse_findings(&text);
     for f in &findings {
         report::finding(&f.severity, f.path.as_deref(), f.line, &f.message);
+    }
+    if req.security {
+        // The gate's verdict: only a blocking finding on a changed file
+        // blocks, and an answer with no verdict blocks too.
+        let changed = changed_paths(req, cwd);
+        match agent::security_review_verdict(&text, cwd, &changed) {
+            Ok(note) => report::notice(&format!("  security review: {note}")),
+            Err(why) => {
+                report::notice(&format!("  security review blocks: {why}"));
+                REVIEW_BLOCKING.store(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        return Ok(());
     }
     let blocking = findings.iter().filter(|f| f.severity == "blocking").count();
     REVIEW_BLOCKING.store(blocking, std::sync::atomic::Ordering::Relaxed);
@@ -279,7 +331,7 @@ pub(super) fn handle_review(
         Err(e) => {
             tui::line(&tui::red(&format!("  {}", tui::sanitize_terminal(&e))));
             tui::line(&tui::dim(
-                "  usage: /review [--base <ref> | --staged] [focus]",
+                "  usage: /review [--base <ref> | --staged] [--security] [focus]",
             ));
             return;
         }
@@ -301,7 +353,12 @@ pub(super) fn handle_review(
         what.join(" and ")
     )));
     tui::line("");
-    if let Err(e) = agent::run_review(provider, &review_task(&req, &diff), cwd, transcript, sid) {
+    let task = if req.security {
+        agent::security_review_task(&diff)
+    } else {
+        review_task(&req, &diff)
+    };
+    if let Err(e) = agent::run_review(provider, &task, cwd, transcript, sid) {
         tui::line(&tui::red(&format!("  {}", tui::sanitize_terminal(&e))));
     }
     tui::bell();
@@ -402,9 +459,11 @@ mod review_tests {
             ReviewRequest {
                 base: Some("origin/main".into()),
                 staged: false,
-                focus: "auth paths".into()
+                focus: "auth paths".into(),
+                security: false,
             }
         );
+        assert!(ReviewRequest::parse(&a(&["--security"])).unwrap().security);
         assert!(ReviewRequest::parse(&a(&["--base=main"]))
             .unwrap()
             .base
