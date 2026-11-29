@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "wagtail/admin/rich_text/converters/contentstate.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 6,
+  "refused_requests": 0,
+  "prompt_tokens": 42950,
+  "completion_tokens": 153,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 6,
+  "refused_requests": 3,
+  "prompt_tokens": 41921,
+  "completion_tokens": 169,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "wagtail__wagtail_5c7a60977cba478f6a35390ba98cffc2bd41c8a4",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "ran_utc": "2026-11-29T08-28-11Z"
+}

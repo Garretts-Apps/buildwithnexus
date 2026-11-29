@@ -13,7 +13,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gitleaks, osv-scanner, semgrep and trivy don't see. A blocking finding on
   a changed file fails the round like a failing check; a review that can't
   run, or gives no verdict, blocks. The helper gets the diff, not the task.
-  See docs/checks.md.
+  Measured on 37 SusVibes tasks with `gemini-3.5-flash-lite`, it didn't
+  tell vulnerable code from fixed code (6 blocks on each, 31 of 37
+  vulnerable versions passed), so it stays opt-in and makes no claim. See
+  docs/checks.md and `bench/results/gate-eval-2026-11-29`.
+- **`buildwithnexus review --security`** runs that review on any diff and
+  exits 9 when the gate would block.
 - **SusVibes over a pre-registered sample.** `bench/susvibes/batch.py`
   runs the tasks of a seeded sample in order, one at a time, scoring each
   and deleting its image before the next, and resumes where a quota stop

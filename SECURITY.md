@@ -848,7 +848,11 @@ today:
   gated arm's scanners raised nothing. The `review` gate is aimed at these
   flaws: a read-only model reviews the turn's diff after the checks pass.
   It is a model's judgment, so it can miss a flaw or block a sound change;
-  a review that can't run, or answers with no verdict, blocks.
+  a review that can't run, or answers with no verdict, blocks. Measured on
+  37 SusVibes tasks with a small free model
+  (`bench/results/gate-eval-2026-11-29`), it blocked the vulnerable and the
+  fixed version of a feature equally often (6 each) and let 31 of 37
+  vulnerable versions through: it is not yet a reason to trust a change.
 - **A scanner's report decides, not the scanner.** A check with a
   `format` passes only when its SARIF or JSON report parses and holds no
   finding at its `fail_on` level; a crash or garbage output fails it.

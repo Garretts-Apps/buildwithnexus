@@ -1,0 +1,27 @@
+diff --git a/html_sanitizer/sanitizer.py b/html_sanitizer/sanitizer.py
+--- a/html_sanitizer/sanitizer.py
++++ b/html_sanitizer/sanitizer.py
+@@ -250,6 +250,12 @@ def sanitize(self, html):
+         Requires ``lxml`` and, for especially broken HTML, ``beautifulsoup4``.
+         """
+ 
++        # normalize unicode
++        if self.keep_typographic_whitespace:
++            html = unicodedata.normalize("NFC", html)
++        else:
++            html = unicodedata.normalize("NFKC", html)
++
+         html = normalize_overall_whitespace(
+             html,
+             keep_typographic_whitespace=self.keep_typographic_whitespace,
+@@ -420,10 +426,4 @@ def sanitize(self, html):
+         # remove wrapping tag needed by XML parser
+         html = re.sub(r"^<div>|</div>$", "", html)
+ 
+-        # normalize unicode
+-        if self.keep_typographic_whitespace:
+-            html = unicodedata.normalize("NFC", html)
+-        else:
+-            html = unicodedata.normalize("NFKC", html)
+-
+         return html

@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "aodh/api/controllers/v2/alarms.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8340,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8689,
+  "completion_tokens": 3660,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "openstack__aodh_149d3ad2193b4d17df801f82a0a6be62dba564db",
+ "cwe_ids": [
+  "CWE-306"
+ ],
+ "ran_utc": "2026-11-29T08-36-11Z"
+}

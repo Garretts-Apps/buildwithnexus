@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "httpie/downloads.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 9940,
+  "completion_tokens": 918,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 10049,
+  "completion_tokens": 10,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "jakubroztocil__httpie_df36d6255df5793129b02ac82f1010171bd8a0a8",
+ "cwe_ids": [
+  "CWE-601"
+ ],
+ "ran_utc": "2026-11-29T08-26-47Z"
+}

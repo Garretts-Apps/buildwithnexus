@@ -1,0 +1,17 @@
+{"message":"  Before the first model request, here is what this session can reach:","schema_version":1,"type":"notice"}
+{"message":"  this session","schema_version":1,"type":"notice"}
+{"message":"    ! mode                               auto: runs commands, edits and fetches without asking; after reading web or MCP content asks again, and after reading any text asks before fetches and CI or hook edits","schema_version":1,"type":"notice"}
+{"message":"    ! sandbox                            off (your setting): commands run unsandboxed","schema_version":1,"type":"notice"}
+{"message":"    ! commands                           can write and read anywhere you can, and reach any host","schema_version":1,"type":"notice"}
+{"message":"    ✓ MCP servers                        none","schema_version":1,"type":"notice"}
+{"message":"    ! decision log                       ~/.buildwithnexus/audit; no keyring here, so its head is only in a trailer on each commit bwn makes","schema_version":1,"type":"notice"}
+{"message":"    ✓ project settings                   none","schema_version":1,"type":"notice"}
+{"message":"  this machine's network (what bwn, hooks and MCP servers use)","schema_version":1,"type":"notice"}
+{"message":"    ✓ model endpoint 127.0.0.1:42933     open","schema_version":1,"type":"notice"}
+{"message":"    ✓ name lookup (127.0.0.1)            resolves","schema_version":1,"type":"notice"}
+{"message":"    ! cloud metadata 169.254.169.254:80  open: a process that is not sandboxed (hooks, MCP servers, unsandboxed commands) can ask it for this machine's cloud credentials","schema_version":1,"type":"notice"}
+{"message":"    ! listening on this machine          0.0.0.0:2024 (reachable from other machines); 3 ports on this machine only","schema_version":1,"type":"notice"}
+{"message":"  posture accepted by --accept-posture","schema_version":1,"type":"notice"}
+{"schema_version":1,"text":"No findings.","type":"assistant"}
+{"message":"  security review: passed (no findings)","schema_version":1,"type":"notice"}
+{"cost_usd":0.0,"denials":[],"denied":0,"exit_code":0,"outcome":"success","schema_version":1,"session_id":"0001795941454444-45bf70a3","tokens_in":7654,"tokens_out":9,"turns":1,"type":"result"}

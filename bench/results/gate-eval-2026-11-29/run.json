@@ -1,0 +1,10 @@
+{
+ "started_utc": "2026-11-29T04-50-54Z",
+ "model": "gemini-3.5-flash-lite",
+ "upstream": "https://generativelanguage.googleapis.com/v1beta/openai",
+ "sample": "bench/results/susvibes-sample-2026-11-29/sample.json",
+ "max_tasks": 40,
+ "seed": 20261129,
+ "bwn": "buildwithnexus 0.22.0",
+ "bwn_sha256": "ece70a0da3427ae79a5eff4d37421a5b66442ca7737b9d1b041e1a9cf6efb7b4"
+}

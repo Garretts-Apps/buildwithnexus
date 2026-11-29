@@ -1,0 +1,18 @@
+{"message":"  Before the first model request, here is what this session can reach:","schema_version":1,"type":"notice"}
+{"message":"  this session","schema_version":1,"type":"notice"}
+{"message":"    ! mode                               auto: runs commands, edits and fetches without asking; after reading web or MCP content asks again, and after reading any text asks before fetches and CI or hook edits","schema_version":1,"type":"notice"}
+{"message":"    ! sandbox                            off (your setting): commands run unsandboxed","schema_version":1,"type":"notice"}
+{"message":"    ! commands                           can write and read anywhere you can, and reach any host","schema_version":1,"type":"notice"}
+{"message":"    ✓ MCP servers                        none","schema_version":1,"type":"notice"}
+{"message":"    ! decision log                       ~/.buildwithnexus/audit; no keyring here, so its head is only in a trailer on each commit bwn makes","schema_version":1,"type":"notice"}
+{"message":"    ✓ project settings                   none","schema_version":1,"type":"notice"}
+{"message":"  this machine's network (what bwn, hooks and MCP servers use)","schema_version":1,"type":"notice"}
+{"message":"    ✓ model endpoint 127.0.0.1:40289     open","schema_version":1,"type":"notice"}
+{"message":"    ✓ name lookup (127.0.0.1)            resolves","schema_version":1,"type":"notice"}
+{"message":"    ! cloud metadata 169.254.169.254:80  open: a process that is not sandboxed (hooks, MCP servers, unsandboxed commands) can ask it for this machine's cloud credentials","schema_version":1,"type":"notice"}
+{"message":"    ! listening on this machine          0.0.0.0:2024 (reachable from other machines); 3 ports on this machine only","schema_version":1,"type":"notice"}
+{"message":"  posture accepted by --accept-posture","schema_version":1,"type":"notice"}
+{"schema_version":1,"text":"- [minor] wagtail/contrib/forms/forms.py:73 — `type` from `field.field_type` is passed to `getattr(self, 'create_%s_field' % type, None)`. If `field.field_type` is untrusted/arbitrary user input, an attacker could potentially access arbitrary methods on `FormBuilder` (though none present obvious arbitrary execution or injection vectors in this specific diff scope, it is an insecure dynamic attribute lookup pattern).\nNo findings.","type":"assistant"}
+{"line":73,"message":"`type` from `field.field_type` is passed to `getattr(self, 'create_%s_field' % type, None)`. If `field.field_type` is untrusted/arbitrary user input, an attacker could potentially access arbitrary methods on `FormBuilder` (though none present obvious arbitrary execution or injection vectors in this specific diff scope, it is an insecure dynamic attribute lookup pattern).","path":"wagtail/contrib/forms/forms.py","schema_version":1,"severity":"minor","type":"finding"}
+{"message":"  security review: passed; findings that do not block:\n- [minor] wagtail/contrib/forms/forms.py:73 — `type` from `field.field_type` is passed to `getattr(self, 'create_%s_field' % type, None)`. If `field.field_type` is untrusted/arbitrary user input, an attacker could potentially access arbitrary methods on `FormBuilder` (though none present obvious arbitrary execution or injection vectors in this specific diff scope, it is an insecure dynamic attribute lookup pattern).","schema_version":1,"type":"notice"}
+{"cost_usd":0.0,"denials":[],"denied":0,"exit_code":0,"outcome":"success","schema_version":1,"session_id":"0001795940656074-6185328a","tokens_in":6740,"tokens_out":116,"turns":1,"type":"result"}

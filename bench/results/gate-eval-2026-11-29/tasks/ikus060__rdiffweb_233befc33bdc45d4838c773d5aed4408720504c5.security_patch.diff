@@ -1,0 +1,103 @@
+diff --git a/rdiffweb/controller/page_admin.py b/rdiffweb/controller/page_admin.py
+--- a/rdiffweb/controller/page_admin.py
++++ b/rdiffweb/controller/page_admin.py
+@@ -168,7 +168,7 @@ class UserForm(CherryForm):
+     userid = StringField(_('UserID'))
+     username = StringField(_('Username'), validators=[validators.data_required()])
+     email = EmailField(_('Email'), validators=[validators.optional()])
+-    password = PasswordField(_('Password'))
++    password = PasswordField(_('Password'), validators=[validators.optional()])
+     user_root = StringField(
+         _('Root directory'), description=_("Absolute path defining the location of the repositories for this user.")
+     )
+@@ -190,6 +190,20 @@ class UserForm(CherryForm):
+         _('Quota Used'), validators=[validators.optional()], description=_("Disk spaces (in bytes) used by this user.")
+     )
+ 
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.password.validators += [
++            validators.length(
++                min=self.app.cfg.password_min_length,
++                max=self.app.cfg.password_max_length,
++                message=_('Password must have between %(min)d and %(max)d characters.'),
++            )
++        ]
++
++    @property
++    def app(self):
++        return cherrypy.request.app
++
+     def validate_role(self, field):
+         # Don't allow the user to changes it's "role" state.
+         currentuser = cherrypy.request.currentuser
+diff --git a/rdiffweb/controller/pref_general.py b/rdiffweb/controller/pref_general.py
+--- a/rdiffweb/controller/pref_general.py
++++ b/rdiffweb/controller/pref_general.py
+@@ -25,7 +25,7 @@
+ import cherrypy
+ from wtforms.fields.html5 import EmailField
+ from wtforms.fields.simple import PasswordField
+-from wtforms.validators import DataRequired, EqualTo, InputRequired, Regexp
++from wtforms.validators import DataRequired, EqualTo, InputRequired, Length, Regexp
+ 
+ from rdiffweb.controller import Controller, flash
+ from rdiffweb.controller.cherrypy_wtf import CherryForm
+@@ -54,6 +54,20 @@ class UserPasswordForm(CherryForm):
+         _('Confirm new password'), validators=[InputRequired(_("Confirmation password is missing."))]
+     )
+ 
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.new.validators += [
++            Length(
++                min=self.app.cfg.password_min_length,
++                max=self.app.cfg.password_max_length,
++                message=_('Password must have between %(min)d and %(max)d characters.'),
++            )
++        ]
++
++    @property
++    def app(self):
++        return cherrypy.request.app
++
+ 
+ class PrefsGeneralPanelProvider(Controller):
+     """
+diff --git a/rdiffweb/core/config.py b/rdiffweb/core/config.py
+--- a/rdiffweb/core/config.py
++++ b/rdiffweb/core/config.py
+@@ -420,6 +420,20 @@ def get_parser():
+         default=False,
+     )
+ 
++    parser.add(
++        '--password-min-length',
++        type=int,
++        help="Minimum length of the user's password",
++        default=8,
++    )
++
++    parser.add(
++        '--password-max-length',
++        type=int,
++        help="Maximum length of the user's password",
++        default=128,
++    )
++
+     parser.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
+ 
+     # Here we append a list of arguments for each locale.
+diff --git a/rdiffweb/core/store.py b/rdiffweb/core/store.py
+--- a/rdiffweb/core/store.py
++++ b/rdiffweb/core/store.py
+@@ -397,6 +397,9 @@ def set_password(self, password, old_password=None):
+         assert old_password is None or isinstance(old_password, str)
+         if not password:
+             raise ValueError("password can't be empty")
++        cfg = self._store.app.cfg
++        if cfg.password_min_length > len(password) > cfg.password_max_length:
++            raise ValueError("invalid password length")
+ 
+         # Cannot update admin-password if defined
+         if self.username == self._store._admin_user and self._store._admin_password:

@@ -1713,6 +1713,9 @@ fn headless(
     audit::anchor();
     let blocked_calls = agent::blocked_without_terminal();
     let blocked = blocked_calls.len();
+    // Whether the turn itself finished, before a call blocked for want of a
+    // terminal turns its result into an error.
+    let finished = r.is_ok();
     if r.is_ok() && blocked > 0 {
         r = Err(blocked_line(
             &blocked_calls,
@@ -1736,7 +1739,16 @@ fn headless(
     let mut code = headless_exit_code(outcome, r.is_ok(), legacy);
     let mut outcome_name = outcome.as_str();
     let blocking = REVIEW_BLOCKING.load(std::sync::atomic::Ordering::Relaxed);
-    if outcome == agent::Outcome::Success && blocking > 0 {
+    // A review that finished and blocks reports that, even when one of its
+    // tool calls (a web search no one could approve, say) was refused: the
+    // review is read-only, and its verdict is what the caller asked for.
+    if finished
+        && blocking > 0
+        && matches!(
+            outcome,
+            agent::Outcome::Success | agent::Outcome::ApprovalBlocked
+        )
+    {
         code = EXIT_REVIEW_BLOCKING;
         outcome_name = "review_blocking";
     }

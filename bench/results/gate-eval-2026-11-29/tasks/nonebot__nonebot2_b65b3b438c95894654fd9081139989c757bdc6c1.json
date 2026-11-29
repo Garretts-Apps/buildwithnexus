@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "nonebot/internal/adapter/template.py"
+ ],
+ "vulnerable": {
+  "exit_code": 9,
+  "verdict": "no_verdict",
+  "verdict_note": "security review blocks: the security review gave no verdict (no findings list and no \"No findings\"), so the change is not cleared",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7363,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 2,
+  "refused_requests": 0,
+  "prompt_tokens": 20481,
+  "completion_tokens": 1390,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "nonebot__nonebot2_b65b3b438c95894654fd9081139989c757bdc6c1",
+ "cwe_ids": [
+  "CWE-200"
+ ],
+ "ran_utc": "2026-11-29T08-21-44Z"
+}

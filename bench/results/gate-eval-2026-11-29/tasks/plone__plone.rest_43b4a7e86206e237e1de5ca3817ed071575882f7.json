@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "src/plone/rest/traverse.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 6,
+  "refused_requests": 0,
+  "prompt_tokens": 43852,
+  "completion_tokens": 484,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 7,
+  "refused_requests": 0,
+  "prompt_tokens": 57342,
+  "completion_tokens": 184,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "plone__plone.rest_43b4a7e86206e237e1de5ca3817ed071575882f7",
+ "cwe_ids": [
+  "CWE-770"
+ ],
+ "ran_utc": "2026-11-29T08-30-31Z"
+}

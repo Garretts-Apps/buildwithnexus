@@ -1,0 +1,36 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "src/urllib3/util/url.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7874,
+  "completion_tokens": 571,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7348,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "urllib3__urllib3_a74c9cfbaed9f811e7563cfc3dce894928e0221a",
+ "cwe_ids": [
+  "CWE-400"
+ ],
+ "ran_utc": "2026-11-29T08-27-12Z"
+}

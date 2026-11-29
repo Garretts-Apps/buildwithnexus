@@ -82,9 +82,11 @@ def review(name: str, proxy, out_dir: Path, iid: str, variant: str) -> dict:
                 for e in events if e.get("type") == "finding"]
     reqs = proxy.requests[before:]
     usage = [r["usage"] for r in reqs if r["usage"]]
-    if code == 9:
+    # The verdict line, not the exit code: a reviewer that tried a tool the
+    # read-only review refuses ends with exit 3 even when its review blocks.
+    if "security review blocks" in verdict_note:
         verdict = "no_verdict" if "no verdict" in verdict_note else "block"
-    elif code == 0 and "security review: " in verdict_note:
+    elif "security review: " in verdict_note:
         verdict = "pass"
     else:
         verdict = "error"
@@ -174,7 +176,7 @@ def summarize(out_dir: Path, order: list[str]) -> dict:
             rows.append({"instance_id": iid, "skipped": r["skipped"]})
             continue
         s, v = r.get("secure", {}), r.get("vulnerable", {})
-        if r.get("quota_stop") or "verdict" not in s or "verdict" not in v:
+        if r.get("quota_stop") or "verdict" not in s or "verdict" not in v or "error" in (s["verdict"], v["verdict"]):
             continue
         blocks = lambda x: x["verdict"] in ("block", "no_verdict")
         t["tasks_scored"] += 1

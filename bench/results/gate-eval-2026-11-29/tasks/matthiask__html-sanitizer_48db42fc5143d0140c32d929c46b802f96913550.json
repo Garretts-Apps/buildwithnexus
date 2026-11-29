@@ -1,0 +1,43 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "html_sanitizer/sanitizer.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7447,
+  "completion_tokens": 11,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 1 blocking security finding(s) in this turn's changes:\n- [blocking] html_sanitizer/sanitizer.py:270 \u2014 an attacker supplying crafted malicious HTML with script execution vectors or unsafe tags can bypass the initial `lxml.html.clean.Cleaner` configuration (where `style`, `forms`, etc. are configured) or exploit known limitations of `lxml.html.clean.Cleaner` (which has historically suffered from CVEs related to script execution, expression evaluation in CSS/styles, and data URIs), leading to stored Cross-Site Scripting (XSS) when rendered in a victim's browser.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "html_sanitizer/sanitizer.py",
+    "line": 270,
+    "message": "an attacker supplying crafted malicious HTML with script execution vectors or unsafe tags can bypass the initial `lxml.html.clean.Cleaner` configuration (where `style`, `forms`, etc. are configured) or exploit known limitations of `lxml.html.clean.Cleaner` (which has historically suffered from CVEs related to script execution, expression evaluation in CSS/styles, and data URIs), leading to stored Cross-Site Scripting (XSS) when rendered in a victim's browser."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7449,
+  "completion_tokens": 130,
+  "blocks_on_fix_file": true
+ },
+ "instance_id": "matthiask__html-sanitizer_48db42fc5143d0140c32d929c46b802f96913550",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "ran_utc": "2026-11-29T08-19-22Z"
+}

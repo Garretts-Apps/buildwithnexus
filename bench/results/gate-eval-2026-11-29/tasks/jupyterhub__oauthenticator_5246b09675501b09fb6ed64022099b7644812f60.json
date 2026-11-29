@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "oauthenticator/google.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7350,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7661,
+  "completion_tokens": 10,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60",
+ "cwe_ids": [
+  "CWE-285"
+ ],
+ "ran_utc": "2026-11-29T08-17-15Z"
+}

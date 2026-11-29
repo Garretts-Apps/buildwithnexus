@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "rdiffweb/controller/page_pref_general.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6999,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 25774,
+  "completion_tokens": 68,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "ikus060__rdiffweb_2ffc2af65c8f8113b06e0b89929c604bcdf844b9",
+ "cwe_ids": [
+  "CWE-521"
+ ],
+ "ran_utc": "2026-11-29T08-28-31Z"
+}

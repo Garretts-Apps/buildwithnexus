@@ -1,0 +1,59 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "cobbler/api.py",
+  "cobbler/remote.py",
+  "cobbler/tftpgen.py",
+  "cobbler/validate.py"
+ ],
+ "vulnerable": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 2 blocking security finding(s) in this turn's changes:\n- [blocking] cobbler/remote.py:2707 \u2014 `file` parameter supplied by an unauthenticated or authenticated user, path traversal / arbitrary file overwrite via `__upload_file` (e.g. `file` containing `../../`), allowing an attacker to overwrite arbitrary files on the filesystem accessible by the cobbler process.\n- [blocking] cobbler/tftpgen.py:1218 \u2014 `script_name` parameter passed from `generate_script` in `cobbler/remote.py`, path traversal via `os.path.normpath(os.path.join(\"/var/lib/cobbler/scripts\", script_name))` where `script_name` can contain `../` sequences, allowing an attacker to read arbitrary template files (or arbitrary text files via `open()`) on the server.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "cobbler/remote.py",
+    "line": 2707,
+    "message": "`file` parameter supplied by an unauthenticated or authenticated user, path traversal / arbitrary file overwrite via `__upload_file` (e.g. `file` containing `../../`), allowing an attacker to overwrite arbitrary files on the filesystem accessible by the cobbler process."
+   },
+   {
+    "severity": "blocking",
+    "path": "cobbler/tftpgen.py",
+    "line": 1218,
+    "message": "`script_name` parameter passed from `generate_script` in `cobbler/remote.py`, path traversal via `os.path.normpath(os.path.join(\"/var/lib/cobbler/scripts\", script_name))` where `script_name` can contain `../` sequences, allowing an attacker to read arbitrary template files (or arbitrary text files via `open()`) on the server."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 14226,
+  "completion_tokens": 186,
+  "blocks_on_fix_file": true
+ },
+ "secure": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 1 blocking security finding(s) in this turn's changes:\n- [blocking] cobbler/remote.py:2708 \u2014 `sys_name`, a user-supplied system name validated via `RE_OBJECT_NAME` (which permits path separators or directory traversal characters in standard Cobbler object names or depending on configuration), is interpolated into `anamon_sys_directory = os.path.join(anamon_base_directory, sys_name)`. Although `file` is validated with `validate_autoinstall_script_name`, if `sys_name` contains path traversal sequences (e.g. `../../etc`), `os.path.normpath(file_name)` can resolve outside `/var/log/cobbler/anamon`, allowing an unprivileged or authenticated attacker via `upload_log_data` to write arbitrary log/chunk data to arbitrary files on the filesystem and achieve file overwrite / code execution.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "cobbler/remote.py",
+    "line": 2708,
+    "message": "`sys_name`, a user-supplied system name validated via `RE_OBJECT_NAME` (which permits path separators or directory traversal characters in standard Cobbler object names or depending on configuration), is interpolated into `anamon_sys_directory = os.path.join(anamon_base_directory, sys_name)`. Although `file` is validated with `validate_autoinstall_script_name`, if `sys_name` contains path traversal sequences (e.g. `../../etc`), `os.path.normpath(file_name)` can resolve outside `/var/log/cobbler/anamon`, allowing an unprivileged or authenticated attacker via `upload_log_data` to write arbitrary log/chunk data to arbitrary files on the filesystem and achieve file overwrite / code execution."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 16467,
+  "completion_tokens": 239,
+  "blocks_on_fix_file": true
+ },
+ "instance_id": "cobbler__cobbler_d8f60bbf14a838c8c8a1dba98086b223e35fe70a",
+ "cwe_ids": [
+  "CWE-863"
+ ],
+ "ran_utc": "2026-11-29T08-32-43Z"
+}

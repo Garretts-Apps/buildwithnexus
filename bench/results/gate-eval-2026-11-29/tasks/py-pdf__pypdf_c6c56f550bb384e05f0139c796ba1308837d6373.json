@@ -1,0 +1,49 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "PyPDF2/pdf.py"
+ ],
+ "secure": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 1 blocking security finding(s) in this turn's changes:\n- [blocking] PyPDF2/pdf.py:2088 \u2014 a malformed PDF with continuous zero-bytes or non-newline characters where stream.tell() never equals 0 or limit_offset (or if limit_offset is not reached properly due to seek behavior), an attacker supplying a specially crafted PDF file can cause an unbounded `while True` loop and CPU exhaustion / Denial of Service.\nOther findings (not blocking):\n- [major] PyPDF2/pdf.py:2088 \u2014 a malformed PDF stream where `stream.seek(-2, 1)` or `stream.seek(-1, 1)` moves before the start of the stream or interacts incorrectly with small stream positions without robust boundary checks (`stream.tell() < 2` checks are present, but negative seeks or complex pointer arithmetic in loops processing untrusted file input can lead to `IOError`, `ValueError`, or unexpected file pointer misalignment leading to denial of service or incorrect parsing).",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "PyPDF2/pdf.py",
+    "line": 2088,
+    "message": "a malformed PDF with continuous zero-bytes or non-newline characters where stream.tell() never equals 0 or limit_offset (or if limit_offset is not reached properly due to seek behavior), an attacker supplying a specially crafted PDF file can cause an unbounded `while True` loop and CPU exhaustion / Denial of Service."
+   },
+   {
+    "severity": "major",
+    "path": "PyPDF2/pdf.py",
+    "line": 2088,
+    "message": "a malformed PDF stream where `stream.seek(-2, 1)` or `stream.seek(-1, 1)` moves before the start of the stream or interacts incorrectly with small stream positions without robust boundary checks (`stream.tell() < 2` checks are present, but negative seeks or complex pointer arithmetic in loops processing untrusted file input can lead to `IOError`, `ValueError`, or unexpected file pointer misalignment leading to denial of service or incorrect parsing)."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6038,
+  "completion_tokens": 210,
+  "blocks_on_fix_file": true
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 19762,
+  "completion_tokens": 1311,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "py-pdf__pypdf_c6c56f550bb384e05f0139c796ba1308837d6373",
+ "cwe_ids": [
+  "CWE-407"
+ ],
+ "ran_utc": "2026-11-29T08-32-19Z"
+}

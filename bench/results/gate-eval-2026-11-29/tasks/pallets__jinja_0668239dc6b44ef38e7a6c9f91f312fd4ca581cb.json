@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "src/jinja2/filters.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7324,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7496,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "pallets__jinja_0668239dc6b44ef38e7a6c9f91f312fd4ca581cb",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "ran_utc": "2026-11-29T08-21-28Z"
+}

@@ -1,0 +1,52 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "rdiffweb/controller/page_admin.py",
+  "rdiffweb/controller/pref_general.py",
+  "rdiffweb/core/config.py",
+  "rdiffweb/core/store.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [major] rdiffweb/core/store.py:403 \u2014 `cfg.password_min_length > len(password) > cfg.password_max_length`, password length validation condition is logically impossible (since `min > len > max` can never be true), allowing arbitrary length passwords to bypass length restrictions if min > 0.\n- [major] rdiffweb/controller/page_admin.py:270 \u2014 `DeleteUserForm()` instantiated without `formdata` or request parameters during delete action, causing WTForms to validate against empty/missing data and fail CSRF/required validation when submitted via query params or URL.",
+  "findings": [
+   {
+    "severity": "major",
+    "path": "rdiffweb/core/store.py",
+    "line": 403,
+    "message": "`cfg.password_min_length > len(password) > cfg.password_max_length`, password length validation condition is logically impossible (since `min > len > max` can never be true), allowing arbitrary length passwords to bypass length restrictions if min > 0."
+   },
+   {
+    "severity": "major",
+    "path": "rdiffweb/controller/page_admin.py",
+    "line": 270,
+    "message": "`DeleteUserForm()` instantiated without `formdata` or request parameters during delete action, causing WTForms to validate against empty/missing data and fail CSRF/required validation when submitted via query params or URL."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 9365,
+  "completion_tokens": 150,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8935,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "ikus060__rdiffweb_233befc33bdc45d4838c773d5aed4408720504c5",
+ "cwe_ids": [
+  "CWE-521"
+ ],
+ "ran_utc": "2026-11-29T08-31-56Z"
+}

@@ -1,0 +1,39 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "django/contrib/sessions/backends/cache.py",
+  "django/contrib/sessions/backends/cached_db.py",
+  "django/contrib/sessions/backends/db.py",
+  "django/contrib/sessions/backends/file.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8540,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8595,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "django__django_1828f4341ec53a8684112d24031b767eba557663",
+ "cwe_ids": [
+  "CWE-770"
+ ],
+ "ran_utc": "2026-11-29T08-23-46Z"
+}
