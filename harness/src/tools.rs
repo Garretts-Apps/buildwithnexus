@@ -4669,6 +4669,7 @@ pub fn is_test_path(path: &str) -> bool {
     p.split('/')
         .any(|seg| matches!(seg, "test" | "tests" | "spec" | "__tests__" | "testing"))
         || name.starts_with("test_")
+        || name == "tests.py"
         || name.contains("_test.")
         || name.contains(".test.")
         || name.contains(".spec.")
@@ -4703,6 +4704,201 @@ pub fn attack_tests_missing(plan: &CheckPlan, cwd: &Path, changed: &[String]) ->
                  input and checks the safe result."
             .to_string(),
     })
+}
+
+/// The attack-test gate after a round's checks, given their report: what
+/// it adds to the round, and whether that fails it. A turn without a test
+/// fails as `attack_tests_missing` says. The turn's changed tests must then
+/// run: when the round's own test checks didn't (none detected, or the
+/// checker isn't installed), the gate runs those files with their
+/// language's runner, and a file nothing here can run fails the round, as a
+/// missing scanner does. None when the gate is off or has nothing to add.
+pub fn attack_tests_gate(
+    plan: &CheckPlan,
+    cwd: &Path,
+    changed: &[String],
+    report: &str,
+) -> Option<(bool, String)> {
+    if !plan.attack_tests {
+        return None;
+    }
+    if let Some(why) = attack_tests_missing(plan, cwd, changed) {
+        return Some((true, why));
+    }
+    let rels = relative_changed(cwd, changed);
+    let tests: Vec<String> = rels
+        .iter()
+        .filter(|r| is_test_code(r) && cwd.join(r).is_file())
+        .cloned()
+        .collect();
+    if tests.is_empty() {
+        return None;
+    }
+    let ran_by_checks = plan.checks.iter().any(|c| {
+        c.kind == "test"
+            && check_applies(c, &tests)
+            && (report.contains(&format!("✓ {} passed (", c.label))
+                || report.contains(&format!("✗ {} FAILED", c.label)))
+    });
+    if ran_by_checks {
+        return None;
+    }
+    let (runners, unrunnable) = test_runners(cwd, &tests);
+    if !unrunnable.is_empty() {
+        return Some((
+            true,
+            format!(
+                "attack tests: FAILED — nothing here can run {}: no test runner for it was found. \
+                 Write the test so the project's test runner runs it, or name a check that runs it \
+                 in `checks`.",
+                unrunnable.join(", ")
+            ),
+        ));
+    }
+    let out = run_checks(&runners, cwd, true);
+    Some(if out.is_error {
+        (
+            true,
+            format!(
+                "attack tests: FAILED — the changed tests were run and did not pass:\n{}",
+                out.content
+            ),
+        )
+    } else {
+        (
+            false,
+            format!(
+                "attack tests: the changed tests ran and passed:\n{}",
+                out.content
+            ),
+        )
+    })
+}
+
+// Source files with tests in them, as opposed to fixtures and helpers in
+// a test folder: what the attack-test gate runs. A Python file counts when
+// named as a test module (pytest's and unittest's default patterns, and
+// Django's `tests.py`); a test folder's `conftest.py` or helper is no test.
+fn is_test_code(path: &str) -> bool {
+    const SOURCE: &[&str] = &[
+        ".py", ".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rb", ".java", ".kt", ".cs",
+        ".php", ".rs", ".swift", ".scala", ".c", ".cc", ".cpp", ".ex", ".exs",
+    ];
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    if !is_test_path(&p) || !SOURCE.iter().any(|e| name.ends_with(e)) {
+        return false;
+    }
+    if name.ends_with(".py") {
+        return name.starts_with("test_") || name.ends_with("_test.py") || name == "tests.py";
+    }
+    true
+}
+
+// A command word that runs here: `probe` (its arguments) exits 0.
+fn runs_here(cwd: &Path, probe: &str) -> bool {
+    shell_command(probe, cwd)
+        .and_then(|c| run_with_timeout(c, None, Duration::from_secs(30)))
+        .is_ok_and(|cap| cap.code == Some(0) && !cap.timed_out)
+}
+
+// A path as one shell word.
+fn shell_word(p: &str) -> String {
+    if p.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
+    {
+        p.to_string()
+    } else if cfg!(windows) {
+        format!("\"{p}\"")
+    } else {
+        shell_quote(p)
+    }
+}
+
+/// The checks that run these test files directly, by language, and the
+/// files nothing here can run: Python with pytest when it imports, else
+/// unittest; Go with `go test` on their packages; JavaScript with
+/// `node --test`.
+fn test_runners(cwd: &Path, tests: &[String]) -> (Vec<WorkCheck>, Vec<String>) {
+    let by_ext = |exts: &[&str]| -> Vec<String> {
+        tests
+            .iter()
+            .filter(|t| exts.iter().any(|e| t.to_ascii_lowercase().ends_with(e)))
+            .cloned()
+            .collect()
+    };
+    let check = |label: &str, cmd: String| WorkCheck {
+        label: label.to_string(),
+        kind: "test",
+        cmd,
+        report: None,
+        paths: Vec::new(),
+    };
+    let words = |files: &[String]| {
+        files
+            .iter()
+            .map(|f| shell_word(f))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut runners = Vec::new();
+    let mut unrunnable = Vec::new();
+    let python = by_ext(&[".py"]);
+    if !python.is_empty() {
+        match ["python3", "python"]
+            .into_iter()
+            .find(|exe| runs_here(cwd, &format!("{exe} -c \"import sys\"")))
+        {
+            Some(exe) if runs_here(cwd, &format!("{exe} -c \"import pytest\"")) => {
+                runners.push(check(
+                    "attack tests (pytest)",
+                    format!("{exe} -m pytest -q {}", words(&python)),
+                ))
+            }
+            Some(exe) => runners.push(check(
+                "attack tests (unittest)",
+                format!("{exe} -m unittest {}", words(&python)),
+            )),
+            None => unrunnable.extend(python.iter().cloned()),
+        }
+    }
+    let go = by_ext(&["_test.go"]);
+    if !go.is_empty() {
+        if runs_here(cwd, "go version") {
+            let mut dirs: Vec<String> = go
+                .iter()
+                .map(|f| match f.rsplit_once('/') {
+                    Some((d, _)) => format!("./{d}"),
+                    None => ".".to_string(),
+                })
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            runners.push(check(
+                "attack tests (go test)",
+                format!("go test {}", words(&dirs)),
+            ));
+        } else {
+            unrunnable.extend(go.iter().cloned());
+        }
+    }
+    let js = by_ext(&[".js", ".mjs", ".cjs"]);
+    if !js.is_empty() {
+        if runs_here(cwd, "node --version") {
+            runners.push(check(
+                "attack tests (node --test)",
+                format!("node --test {}", words(&js)),
+            ));
+        } else {
+            unrunnable.extend(js.iter().cloned());
+        }
+    }
+    for t in tests {
+        if !python.contains(t) && !go.contains(t) && !js.contains(t) {
+            unrunnable.push(t.clone());
+        }
+    }
+    (runners, unrunnable)
 }
 
 /// The checks for `cwd` now.

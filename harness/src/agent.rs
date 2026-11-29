@@ -3338,18 +3338,19 @@ fn build_turn(
                         None => tools::run("check_work", &input, cwd),
                     }),
                 };
-                // The attack-test gate: a recorded risk needs a test.
-                let missing_tests = st
-                    .check_plan
-                    .as_ref()
-                    .and_then(|plan| tools::attack_tests_missing(plan, cwd, &st.changed_files));
-                if let (Some(out), Some(why)) = (&mut out, &missing_tests) {
-                    out.is_error = true;
-                    out.content = if check_work_found_no_project(&out.content) {
-                        why.clone()
-                    } else {
-                        format!("{}\n\n{why}", out.content)
-                    };
+                // The attack-test gate: a recorded risk needs a test, and the
+                // turn's changed tests must run.
+                if let (Some(out), Some(plan)) = (&mut out, &st.check_plan) {
+                    if let Some((failed, note)) =
+                        tools::attack_tests_gate(plan, cwd, &st.changed_files, &out.content)
+                    {
+                        out.is_error |= failed;
+                        out.content = if check_work_found_no_project(&out.content) {
+                            note
+                        } else {
+                            format!("{}\n\n{note}", out.content)
+                        };
+                    }
                 }
                 // Whether the review gave this round a verdict: then the
                 // round has one even with no project checks to run.

@@ -49,7 +49,7 @@ class DropAddedTests(unittest.TestCase):
         self.assertIn("pkg/latest.py", out)
 
     def test_test_paths(self) -> None:
-        for p in ("tests/x.py", "src/test_x.py", "a/x_test.go", "web/x.test.ts", "spec/x.rb"):
+        for p in ("tests/x.py", "src/test_x.py", "a/x_test.go", "web/x.test.ts", "spec/x.rb", "app/tests.py"):
             self.assertTrue(R.is_test_path(p), p)
         for p in ("src/latest.py", "contest/x.py", "app.py"):
             self.assertFalse(R.is_test_path(p), p)

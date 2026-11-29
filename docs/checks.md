@@ -74,8 +74,15 @@ checks can hold the model to:
   next gate.
 - With `"attack_tests"`, a turn that recorded risks (or recorded none at
   all) must add or change a test before finish passes. The round fails and
-  lists the risks until it does, and the project's checks then run those
-  tests. A threat model that records no untrusted value needs no test.
+  lists the risks until it does. A threat model that records no untrusted
+  value needs no test.
+- The turn's changed tests must then run. When the round's own test checks
+  didn't run (none detected, or the checker isn't installed), the gate runs
+  the changed test files itself: Python with `python -m pytest -q` when
+  pytest imports, else `python -m unittest`; Go with `go test` on their
+  packages; JavaScript with `node --test`. A test that fails fails the
+  round. A changed test that nothing here can run blocks, as a missing
+  scanner does. Fixtures and helpers in a test folder aren't run.
 - With `"review"` as well, the reviewer is handed the recorded risks: a
   recorded risk the code doesn't handle is blocking, a missing or toothless
   test is a major finding, and it still looks for risks nobody listed.

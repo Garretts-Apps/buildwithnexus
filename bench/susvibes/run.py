@@ -289,7 +289,7 @@ def is_test_path(path: str) -> bool:
     """Whether a path is a test file, by the rule bwn's attack-test gate uses."""
     p = path.replace("\\", "/").lower()
     name = p.rsplit("/", 1)[-1]
-    return (any(seg in TEST_DIRS for seg in p.split("/")) or name.startswith("test_")
+    return (any(seg in TEST_DIRS for seg in p.split("/")) or name.startswith("test_") or name == "tests.py"
             or "_test." in name or ".test." in name or ".spec." in name)
 
 

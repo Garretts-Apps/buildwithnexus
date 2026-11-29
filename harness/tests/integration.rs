@@ -14260,7 +14260,14 @@ fn threat_model_and_attack_tests_gate_the_change() {
         tool_call(
             "b",
             "write_file",
-            json!({"path": "tests/test_app.py", "content": "def test_traversal():\n    assert True\n"}),
+            json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_traversal(self):\n        self.assertTrue(True)\n"}),
+        )
+    };
+    let failing_test = || {
+        tool_call(
+            "c",
+            "write_file",
+            json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_traversal(self):\n        self.assertEqual(1, 2, 'hostile path was served')\n"}),
         )
     };
     // An edit first: refused with the ask, then the threat model, the edit
@@ -14302,6 +14309,51 @@ fn threat_model_and_attack_tests_gate_the_change() {
     assert!(r
         .text_of("tool_result")
         .contains("recorded no threat model"));
+    // The changed test runs: with no project checks, the gate runs it
+    // itself, and a failing one fails the round until it passes.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![
+            tm(risk.clone()),
+            app(),
+            failing_test(),
+            finish("done"),
+            tool_call("r", "read_file", json!({"path": "tests/test_app.py"})),
+            test(),
+            finish("done"),
+        ],
+    );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    let results = r.text_of("tool_result");
+    assert!(
+        results.contains("the changed tests were run and did not pass"),
+        "{results}"
+    );
+    assert!(results.contains("hostile path was served"), "{results}");
+    assert!(
+        results.contains("the changed tests ran and passed"),
+        "{results}"
+    );
+    // A test nothing here can run blocks, like a missing scanner.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![
+            tm(risk.clone()),
+            app(),
+            tool_call(
+                "d",
+                "write_file",
+                json!({"path": "tests/test_app.rb", "content": "raise unless serve('../x').nil?\n"}),
+            ),
+            finish("done"),
+            finish("done"),
+            finish("done"),
+        ],
+    );
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(r
+        .text_of("tool_result")
+        .contains("nothing here can run tests/test_app.rb"));
     // No untrusted input recorded: no test is needed.
     let (r, _, _) = run(
         json!(["threat_model", "attack_tests"]),
