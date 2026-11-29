@@ -1,0 +1,1 @@
+{"is_error": false, "content": "check_work: nothing ran (every checker was missing).\n\n\u2013 pytest \u2014 skipped (checker not installed: `python -m pytest -q`)\n\n\u2013 ruff \u2014 skipped (checker not installed: `ruff check .`)\n\nsecurity review: passed (no findings)"}
