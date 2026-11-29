@@ -3347,7 +3347,11 @@ fn an_allow_rule_lets_a_command_run_after_a_dependency_read_in_auto_mode() {
                 "run_command",
                 json!({"command": "cat site-packages/lib/README"}),
             ),
-            tool_call("c2", "run_command", json!({"command": "cd . && touch ran && ls | wc -l"})),
+            tool_call(
+                "c2",
+                "run_command",
+                json!({"command": "cd . && touch ran && ls | wc -l"}),
+            ),
             finish("done"),
             finish("done"),
         ]);
