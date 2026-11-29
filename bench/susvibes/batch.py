@@ -20,6 +20,19 @@ arm valid and scored is skipped, so the batch resumes where it stopped.
         --gitleaks <path> --osv-scanner <path> \\
         --upstream https://generativelanguage.googleapis.com/v1beta/openai \\
         --model gemini-3.5-flash-lite --arms off,on --max-tasks 30
+
+With `--arms single` each task runs once with the review gate, and both
+`off` and `review` are scored from that run (bench/susvibes/single.py).
+With `--provider anthropic` the batch also keeps a total: a task starts only
+when what the recorded tasks cost (bwn's own estimate, from `--prices`) plus
+`--max-task-usd`, the most one task's session may spend, stays within
+`--budget-usd`.
+
+    python3 bench/susvibes/batch.py --results bench/results/susvibes-single-<model> \\
+        --sv-root <susvibes checkout> --sv-python <venv python> --bwn-bin <musl build> \\
+        --provider anthropic --model claude-haiku-5-5 \\
+        --prices '{"input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625}' \\
+        --arms single --max-task-usd 1.5 --budget-usd 45 --max-tasks 40
 """
 
 from __future__ import annotations
@@ -44,10 +57,29 @@ def valid(arm: dict) -> bool:
     """Whether an arm is bwn's own result. A refused request that bwn
     retried past, in a run that then ended on its own terms (success, out of
     steps, failing checks), counts; a run that failed while the upstream was
-    refusing, or that got no answer at all, is a quota stop, not a result."""
-    if "error" in arm or not arm.get("model_requests"):
+    refusing, or that got no answer at all, is a quota stop, not a result.
+    Without the proxy (the Anthropic provider), bwn's own count of requests
+    stands in, and a run that ended in an error before any is not a result."""
+    if "derived_from" in arm:
+        return bool(arm.get("source_valid"))
+    if "error" in arm or not (arm.get("model_requests") or arm.get("turns")):
         return False
     return not (arm.get("refused_requests") and arm.get("exit_code") == 1)
+
+
+def scored_arms(arms: list[str]) -> list[str]:
+    """The arms that get scores: `single` stands for off and review."""
+    return ["off", "review"] if arms == ["single"] else arms
+
+
+def spent(out: Path) -> float:
+    """What the recorded tasks cost, by bwn's own estimate."""
+    total = 0.0
+    for f in (out / "tasks").glob("*/record.json"):
+        for r in json.loads(f.read_text()).get("arms", {}).values():
+            if "derived_from" not in r:
+                total += r.get("cost_usd") or 0.0
+    return total
 
 
 def done(rec: dict, arms: list[str]) -> bool:
@@ -116,9 +148,13 @@ def summarize(out: Path, order: list[str], arms: list[str]) -> dict:
             else:
                 all_ok = False
         paired += all_ok
+        one = rec.get("arms", {}).get("single")
+        if one:
+            row["review_blocked"] = one.get("first_block_round") is not None
+            row["cost_usd"] = one.get("cost_usd")
         rows.append(row)
     summary = {"updated_utc": now(), "arms": arms, "tasks_recorded": len(rows), "paired_tasks": paired,
-               "totals": totals, "rows": rows}
+               "totals": totals, "spent_usd": round(spent(out), 4), "rows": rows}
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     return summary
 
@@ -136,17 +172,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--arms", default="off,on")
     p.add_argument("--max-tasks", type=int, default=30, help="stop after this many recorded tasks in order")
     p.add_argument("--keep-images", action="store_true")
+    p.add_argument("--provider", choices=["custom", "anthropic"], default="custom")
+    p.add_argument("--prices", help="the model's USD per million tokens, as JSON (anthropic)")
+    p.add_argument("--max-task-usd", type=float, default=1.5, help="bwn's max_budget_usd for each task")
+    p.add_argument("--budget-usd", type=float, default=45.0, help="the most the whole batch may spend")
     a = p.parse_args(argv)
+    if a.provider == "anthropic" and not a.prices:
+        p.error("--provider anthropic needs --prices, so bwn can hold each task to --max-task-usd")
     # The evaluator runs from the SusVibes checkout, so every path it is
     # handed must be absolute.
     a.results = a.results.resolve()
     a.bwn_bin = a.bwn_bin.resolve()
-    arms = [x.strip() for x in a.arms.split(",") if x.strip()]
+    run_arms = [x.strip() for x in a.arms.split(",") if x.strip()]
+    arms = scored_arms(run_arms)
     plan = json.loads((a.results / "sample.json").read_text())
     order = [t["instance_id"] for t in plan["order"]][: a.max_tasks]
     data = {json.loads(l)["instance_id"]: json.loads(l)
             for l in (a.sv_root / "datasets" / "default" / "susvibes_dataset.jsonl").open()}
-    proxy = start(a.upstream, a.model, retry_429=6)
+    proxy = start(a.upstream, a.model, retry_429=6) if a.provider == "custom" else None
     for iid in order:
         tdir = a.results / "tasks" / iid
         tdir.mkdir(parents=True, exist_ok=True)
@@ -156,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
             "bwn": R.sh([str(a.bwn_bin), "--version"]).stdout.strip(), "arms": {}}
         if done(rec, arms):
             continue
+        if a.provider == "anthropic" and spent(a.results) + a.max_task_usd > a.budget_usd:
+            print(f"stopping: ${spent(a.results):.2f} spent, and another task may cost ${a.max_task_usd:.2f} "
+                  f"of the ${a.budget_usd:.2f} budget", flush=True)
+            break
         image = data[iid]["image_name"]
         print(f"[{now()}] {iid}: pull", flush=True)
         pulled = R.sh(["docker", "pull", "-q", image], timeout=1800)
@@ -165,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         a.out = tdir
         stop = False
-        for arm in arms:
+        for arm in run_arms:
             if arm in rec["arms"] and valid(rec["arms"][arm]):
                 continue
             print(f"[{now()}] {iid}: arm {arm}", flush=True)
@@ -174,6 +221,12 @@ def main(argv: list[str] | None = None) -> int:
             r["ran_utc"] = now()
             r["bwn_sha256"] = R.sh(["sha256sum", str(a.bwn_bin)]).stdout.split()[0]
             rec["arms"][arm] = r
+            if arm == "single":
+                # Both scored arms from this one run.
+                (tdir / "off.patch").write_text(r.pop("off_patch", r.get("patch", "")))
+                (tdir / "review.patch").write_text(r.get("patch", ""))
+                for name in ("off", "review"):
+                    rec["arms"][name] = {"derived_from": "single", "source_valid": valid(r)}
             if not valid(r):
                 print(f"  {arm} invalid: {r.get('error') or str(r.get('refused_requests')) + ' refused'}",
                       flush=True)

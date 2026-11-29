@@ -2480,6 +2480,27 @@ fn on_text_reply(
         text: reply.text.clone(),
         calls: vec![],
     });
+    // The project's checks and the security gates run when the model calls
+    // `finish`. A turn that changed files and ended in plain text would skip
+    // them and pass unchecked: ask once for `finish`, and if the model ends
+    // in text again, the unchecked change fails the run.
+    if depth == 0 && unchecked_change(st, perm, cwd, defs) {
+        if !st.finish_asked {
+            st.finish_asked = true;
+            report::notice("  ⟳ the turn changed files and ended without finish — asking for finish so its checks run");
+            msgs.push(Msg::User(
+                "[harness] You changed files and ended without calling finish. Call finish with \
+                 your summary now: the harness runs the project's checks on your changes then."
+                    .to_string(),
+            ));
+            return TextReply::Again;
+        }
+        report::notice(
+            "  ⚠ this turn's changes were not checked: the model ended without calling finish",
+        );
+        stopped_short(Outcome::CheckWorkFailed);
+        return TextReply::Done(Ok(reply.text));
+    }
     if depth == 0 {
         if let Some(note) = unrun_call_note(st.last_unrun.as_deref(), &reply.text, defs) {
             report::notice(&note);
@@ -2490,9 +2511,35 @@ fn on_text_reply(
     TextReply::Done(Ok(reply.text))
 }
 
+/// Whether the turn changed the working tree, has checks or gates to run
+/// on it, and they haven't passed on the tree as it is now. Only a turn
+/// that can call `finish` has such a round.
+fn unchecked_change(st: &TurnState, perm: Permission, cwd: &Path, defs: &[tools::ToolDef]) -> bool {
+    if matches!(perm, Permission::ReadOnly)
+        || st.checks_unapprovable
+        || !defs.iter().any(|d| d.name == "finish")
+        || !st.check_plan.as_ref().is_some_and(|p| p.has_work())
+    {
+        return false;
+    }
+    let Some(base) = &st.tree_base else {
+        return false;
+    };
+    let now = crate::tree::take(cwd);
+    let changed = !st.changed_files.is_empty() || !now.same_as(base);
+    changed
+        && !st
+            .mandatory_pass
+            .as_ref()
+            .is_some_and(|pass| now.same_as(pass))
+}
+
 /// What one BUILD turn tracks across its steps.
 #[derive(Default)]
 struct TurnState {
+    /// The turn changed files and ended in text; it was asked once to call
+    /// `finish` so its checks run.
+    finish_asked: bool,
     /// A command this turn named a CI, hook or policy path, and so went
     /// through the gate that asks about them (roadmap 5.1).
     named_protected: bool,
@@ -3230,11 +3277,15 @@ fn build_turn(
                         None => tools::run("check_work", &input, cwd),
                     }),
                 };
+                // Whether the review gave this round a verdict: then the
+                // round has one even with no project checks to run.
+                let mut reviewed = false;
                 if let Some(out) = &mut out {
                     // The `review` gate, once the checks pass: a read-only
                     // model review of the turn's diff for vulnerabilities.
                     if !out.is_error && st.check_plan.as_ref().is_some_and(|plan| plan.has_review())
                     {
+                        reviewed = true;
                         report::notice("  ⟳ security review of this turn's changes (read-only)");
                         match review::security_review_gate(p, perm, cwd, depth, &st.changed_files) {
                             Ok(note) => out
@@ -3268,7 +3319,9 @@ fn build_turn(
                     result_preview: preview.chars().take(200).collect(),
                     timestamp: String::new(),
                 });
-                if let Some(out) = out.filter(|o| !check_work_found_no_project(&o.content)) {
+                if let Some(out) =
+                    out.filter(|o| reviewed || !check_work_found_no_project(&o.content))
+                {
                     // A test that keeps failing becomes a proposed check
                     // (roadmap 5.4).
                     if out.is_error {

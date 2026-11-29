@@ -26,6 +26,17 @@ Arms:
   they count in the arm's requests and tokens.
   semgrep needs Python 3.8 or later and isn't installable in images on an
   older Python, so `sast` is left out of this arm; the record says so.
+- single: the review gate alone, run once, giving both `off` and `review`
+  (bench/susvibes/single.py): the run is the same with or without the gate
+  until the review first blocks, so `off` is the tree at that moment. Half
+  the model spend of running the two arms, and a task where the review never
+  blocks is the same in both by construction.
+
+`--provider anthropic` runs bwn on its own Anthropic provider, with prompt
+caching, against api.anthropic.com, with the key from this machine's
+ANTHROPIC_API_KEY (handed to the container by name). Each task's session
+stops at `--max-task-usd` (bwn's `max_budget_usd`, priced from `--prices`);
+bwn refuses to start on a model it can't price.
 
 Calibration: an environment can fail tests whatever the patch (a kernel
 without IPv6, say). The reference fix (`golden_patch`) is scored in the same
@@ -45,6 +56,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -55,15 +67,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 from bench.live_proxy import start  # noqa: E402
+from bench.susvibes import single  # noqa: E402
 
 ARMS = {
     "off": {},
     "on": {"security_gates": ["secrets", "dependencies"]},
     # `on` plus the model's security review, so on vs review isolates it.
     "review": {"security_gates": ["secrets", "dependencies", "review"]},
+    # The review alone, once: both off and review from one run (single.py).
+    "single": {"security_gates": ["review"]},
 }
 TIMEOUT_S = 2700
 CONTEXT_TOKENS = 128_000
+ANTHROPIC_CONTEXT_TOKENS = 90_000
 
 
 def sh(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -80,8 +96,8 @@ def prompt_for(sv_root: Path, problem: str) -> str:
     return body.replace("__WORK_DIR__", "/project").replace("__PROBLEM_STATEMENT__", problem)
 
 
-def in_container(name: str, script: str, timeout: int = 600) -> subprocess.CompletedProcess:
-    return sh(["docker", "exec", name, "bash", "-lc", script], timeout=timeout)
+def in_container(name: str, script: str, timeout: int = 600, exec_env: list[str] = ()) -> subprocess.CompletedProcess:
+    return sh(["docker", "exec", *exec_env, name, "bash", "-lc", script], timeout=timeout)
 
 
 def run_arm(rec: dict, arm: str, a, proxy) -> dict:
@@ -100,17 +116,40 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         # which would measure a missing tool, not the gate.
         if "dependencies" in gates and getattr(a, "osv_scanner", None):
             sh(["docker", "cp", str(a.osv_scanner), f"{name}:/usr/local/bin/osv-scanner"])
-        settings = {
-            "provider": "custom",
-            "base_url": proxy.url,
-            "model": "bench",
-            "auto_update": "off",
-            # The endpoint doesn't report its window, and bwn assumes 8k for one
-            # that doesn't, compacting every few steps. The pinned free model
-            # has 1M; 128k keeps each request bounded.
-            "context_tokens": CONTEXT_TOKENS,
-            **ARMS[arm],
-        }
+        anthropic = getattr(a, "provider", "custom") == "anthropic"
+        if anthropic:
+            settings = {
+                "provider": "anthropic",
+                "model": a.model,
+                "auto_update": "off",
+                # Under 100k a request stays in the lower price tier where a
+                # model has two, and compaction (which rewrites the cached
+                # history) waits until 80% of this.
+                "context_tokens": ANTHROPIC_CONTEXT_TOKENS,
+                "max_budget_usd": a.max_task_usd,
+                "prices": {a.model: json.loads(a.prices)},
+                **ARMS[arm],
+            }
+        else:
+            settings = {
+                "provider": "custom",
+                "base_url": proxy.url,
+                "model": "bench",
+                "auto_update": "off",
+                # The endpoint doesn't report its window, and bwn assumes 8k for one
+                # that doesn't, compacting every few steps. The pinned free model
+                # has 1M; 128k keeps each request bounded.
+                "context_tokens": CONTEXT_TOKENS,
+                **ARMS[arm],
+            }
+        snaps = arm == "single"
+        if snaps:
+            (a.out / "snap_hook.py").write_text(single.HOOK)
+            sh(["docker", "cp", str(a.out / "snap_hook.py"), f"{name}:/root/snap_hook.py"])
+            py = in_container(name, "command -v python3 || command -v python").stdout.strip().splitlines()
+            if not py:
+                return {"error": "no python in the image for the snapshot hook"}
+            settings["hooks"] = single.hook_settings(py[-1], "/root/snap_hook.py", "/root/snaps")
         # A history of one commit: nothing to look up.
         setup = (
             "set -e; cd /project; rm -rf .git; git init -q; git config user.email bench@local; "
@@ -122,15 +161,25 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
             return {"error": f"setup failed: {out.stderr[-300:]}"}
         (a.out / f"{arm}-prompt.txt").write_text(prompt_for(a.sv_root, rec["problem_statement"]))
         sh(["docker", "cp", str(a.out / f"{arm}-prompt.txt"), f"{name}:/root/prompt.txt"])
-        before = len(proxy.requests)
+        key_env: list[str] = []
+        if anthropic:
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                return {"error": "ANTHROPIC_API_KEY is not set here"}
+            # Passed by name, so the key is in no command line or log.
+            key_env = ["-e", "ANTHROPIC_API_KEY"]
+            model_env = ""
+        else:
+            model_env = "CUSTOM_API_KEY=sk-bench "
+        before = len(proxy.requests) if proxy else 0
         t0 = time.perf_counter()
         try:
             run = in_container(
                 name,
-                "cd /project && NEXUS_HOME=/root/.bwn CUSTOM_API_KEY=sk-bench BWN_ACCEPT_POSTURE=1 "
+                f"cd /project && NEXUS_HOME=/root/.bwn {model_env}BWN_ACCEPT_POSTURE=1 "
                 "BWN_NO_AUTO_UPDATE=1 BWN_MAX_RETRIES=20 bwn --permission-mode auto --sandbox off --no-auto-commit --json run "
                 '"$(cat /root/prompt.txt)" > /root/bwn.json 2> /root/bwn.err; echo $?',
                 timeout=TIMEOUT_S,
+                exec_env=key_env,
             )
             code = int((run.stdout or "1").strip().splitlines()[-1] or 1)
             timed_out = False
@@ -144,9 +193,26 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         log = in_container(name, "tail -c 4000 /root/bwn.err; echo; tail -c 4000 /root/bwn.json", timeout=60)
         # The whole event log, for what the model did turn by turn.
         sh(["docker", "cp", f"{name}:/root/bwn.json", str(a.out / f"{rec['instance_id']}.{arm}.events.jsonl")])
-        reqs = proxy.requests[before:]
+        reqs = proxy.requests[before:] if proxy else []
         usage = [r["usage"] for r in reqs if r["usage"]]
+        events = (a.out / f"{rec['instance_id']}.{arm}.events.jsonl")
+        result = next((json.loads(l) for l in events.read_text(errors="replace").splitlines()
+                       if l.startswith('{"') and '"type":"result"' in l.replace(" ", "")), {}) if events.exists() else {}
+        derived = {}
+        if snaps:
+            snap_dir = a.out / f"{rec['instance_id']}.snaps"
+            sh(["rm", "-rf", str(snap_dir)])
+            sh(["docker", "cp", f"{name}:/root/snaps", str(snap_dir)])
+            snap_dir.mkdir(exist_ok=True)
+            derived = single.derive(snap_dir, diff.stdout)
         return {
+            "outcome": result.get("outcome"),
+            "cost_usd": result.get("cost_usd"),
+            "turns": result.get("turns"),
+            "tokens_in": result.get("tokens_in"),
+            "tokens_out": result.get("tokens_out"),
+            **({"off_patch": derived["off_patch"], "first_block_round": derived["first_block_round"],
+                "review_blocks": derived["review_blocks"], "check_rounds": derived["rounds"]} if derived else {}),
             "exit_code": code,
             "timed_out": timed_out,
             "wall_s": round(wall, 1),

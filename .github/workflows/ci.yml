@@ -240,6 +240,14 @@ jobs:
             --bwn-bin target/debug/buildwithnexus --results "$RUNNER_TEMP/forbidden"
           cat "$RUNNER_TEMP/forbidden/forbidden.md" >> "$GITHUB_STEP_SUMMARY"
 
+      # The SusVibes single-run comparison (bench/susvibes/single.py) reads
+      # the gate-off result from a gated run's snapshots; against a scripted
+      # model, that must be a real gate-off run's patch.
+      - name: One run gives both arms of the review comparison
+        env:
+          BWN_BIN: target/debug/buildwithnexus
+        run: python3 -m unittest bench.susvibes.test_single
+
   # The other release platforms. The `rust` job above is the Linux leg (and
   # keeps its check name). macOS runs the full suite. Windows Server 2022
   # (not windows-latest, which is Server 2025) runs the library tests,

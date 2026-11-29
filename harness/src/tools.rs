@@ -4415,6 +4415,10 @@ struct Report {
     sarif: bool,
     fail_on: u8,
     output: Option<PathBuf>,
+    /// Count only findings in these files (relative paths), for a scanner
+    /// that reads the whole tree: the secrets gate judges the turn's
+    /// changes, not a key a test fixture held before it.
+    only_files: Option<Vec<String>>,
 }
 
 // SARIF levels, low to high; an unknown one counts as a warning.
@@ -4491,8 +4495,24 @@ fn report_findings(report: &Report, text: &str) -> Result<Vec<String>, String> {
         Value::Null => Vec::new(),
         _ => return Err("the JSON report isn't a list of findings".into()),
     };
+    // A finding counts when its file is one of `only_files` (gitleaks
+    // names it in `File`, relative to the scan's source or absolute).
+    let in_scope = |f: &Value| {
+        let Some(files) = &report.only_files else {
+            return true;
+        };
+        let Some(file) = f["File"].as_str().or_else(|| f["file"].as_str()) else {
+            return true;
+        };
+        let file = file.replace('\\', "/");
+        let file = file.trim_start_matches("./");
+        files
+            .iter()
+            .any(|c| file == c || file.ends_with(&format!("/{c}")))
+    };
     Ok(list
         .iter()
+        .filter(|f| in_scope(f))
         .map(|f| f.to_string().chars().take(160).collect())
         .collect())
 }
@@ -4520,6 +4540,12 @@ pub struct CheckPlan {
 impl CheckPlan {
     pub fn is_empty(&self) -> bool {
         self.checks.is_empty()
+    }
+
+    /// Whether the plan has anything to run on a change: checks, gates or
+    /// boundaries.
+    pub fn has_work(&self) -> bool {
+        !self.checks.is_empty() || self.has_gates() || !self.boundaries.is_empty()
     }
 
     /// Whether the plan holds a `security` check a person named: only the
@@ -4560,7 +4586,12 @@ fn gate_checks(gates: &[String]) -> Vec<(WorkCheck, bool)> {
                             "gitleaks detect --no-git --no-banner --source . --report-format json --report-path '{}' --exit-code 0",
                             r.display()
                         ),
-                        report: Some(Report { sarif: false, fail_on: 1, output: Some(r) }),
+                        report: Some(Report {
+                            sarif: false,
+                            fail_on: 1,
+                            output: Some(r),
+                            only_files: None,
+                        }),
                     },
                     false,
                 ));
@@ -4576,6 +4607,7 @@ fn gate_checks(gates: &[String]) -> Vec<(WorkCheck, bool)> {
                         sarif: true,
                         fail_on: 2,
                         output: None,
+                        only_files: None,
                     }),
                 },
                 false,
@@ -4590,6 +4622,7 @@ fn gate_checks(gates: &[String]) -> Vec<(WorkCheck, bool)> {
                         sarif: true,
                         fail_on: 2,
                         output: None,
+                        only_files: None,
                     }),
                 },
                 false,
@@ -4607,6 +4640,7 @@ fn gate_checks(gates: &[String]) -> Vec<(WorkCheck, bool)> {
                         sarif: false,
                         fail_on: 1,
                         output: None,
+                        only_files: None,
                     }),
                 },
                 true,
@@ -4621,6 +4655,7 @@ fn gate_checks(gates: &[String]) -> Vec<(WorkCheck, bool)> {
                         sarif: false,
                         fail_on: 1,
                         output: None,
+                        only_files: None,
                     }),
                 },
                 true,
@@ -4677,6 +4712,7 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
                         sarif: f != "json",
                         fail_on: sarif_rank(&fail_on).max(1),
                         output: output.map(|o| cwd.join(o)),
+                        only_files: None,
                     }),
                     label,
                     kind: match kind.as_str() {
@@ -4912,6 +4948,11 @@ pub fn run_check_plan(pinned: &CheckPlan, cwd: &Path, changed: &[String]) -> Out
         .filter(|(c, _)| !c.label.starts_with("SAST") || !sources.is_empty())
         .map(|(c, _)| {
             let mut c = c.clone();
+            if c.label.starts_with("secrets") {
+                if let Some(r) = c.report.as_mut() {
+                    r.only_files = Some(relative_changed(cwd, changed));
+                }
+            }
             if c.label.starts_with("SAST") {
                 for f in &sources {
                     c.cmd.push_str(&format!(" '{}'", f.replace('\'', "'\\''")));
