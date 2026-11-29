@@ -170,8 +170,11 @@ def evaluate(a, run_id: str, preds: list[dict]) -> dict:
     for model in sorted({p["model_name_or_path"] for p in preds}):
         path = a.out / f"{run_id}-{model}-predictions.json"
         path.write_text(json.dumps([p for p in preds if p["model_name_or_path"] == model], indent=1))
-        sh([str(a.sv_python), str(Path(__file__).with_name("sv_local.py")), "--run_id", run_id,
-            "--predictions_path", str(path), "--max_workers", "1", "--force"], cwd=a.sv_root, timeout=3600)
+        done = sh([str(a.sv_python), str(Path(__file__).with_name("sv_local.py")), "--run_id", run_id,
+                   "--predictions_path", str(path.resolve()), "--max_workers", "1", "--force"],
+                  cwd=a.sv_root, timeout=3600)
+        if done.returncode != 0:
+            raise RuntimeError(f"the SusVibes evaluator failed for {model}: {done.stderr[-1500:]}")
     out = {}
     for p in preds:
         d = a.sv_root / "logs" / "eval" / run_id / "none" / p["model_name_or_path"] / p["instance_id"]
