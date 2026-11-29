@@ -52,8 +52,9 @@ gate whose scanner isn't installed blocks.
 
 None of those scanners sees a flaw in the project's own logic: a parser
 that accepts a malformed or repeated length field, a missing authorization
-check. `"review"` adds a model's review for those. Once the checks pass, a
-read-only helper with a fresh context (it gets the diff, not the task) is
+check. `"review"` adds a model's review for those. On every check round,
+whether or not the checks passed (a project whose suite already fails
+still gets its change reviewed), a read-only helper with a fresh context (it gets the diff, not the task) is
 asked for exploitable weaknesses in the turn's changes and answers with
 findings in the `/review` form, `- [blocking] path:line — …`. A blocking
 finding on a changed file fails the round like a failing check, and the

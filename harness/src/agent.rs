@@ -3356,10 +3356,12 @@ fn build_turn(
                 // round has one even with no project checks to run.
                 let mut reviewed = false;
                 if let Some(out) = &mut out {
-                    // The `review` gate, once the checks pass: a read-only
-                    // model review of the turn's diff for vulnerabilities.
-                    if !out.is_error && st.check_plan.as_ref().is_some_and(|plan| plan.has_review())
-                    {
+                    // The `review` gate: a read-only model review of the
+                    // turn's diff for vulnerabilities, every round, whether
+                    // or not the checks passed. A review that waited for
+                    // passing checks would never run on a project whose
+                    // suite fails before the change.
+                    if st.check_plan.as_ref().is_some_and(|plan| plan.has_review()) {
                         reviewed = true;
                         report::notice("  ⟳ security review of this turn's changes (read-only)");
                         match review::security_review_gate(p, perm, cwd, depth, &st.changed_files) {

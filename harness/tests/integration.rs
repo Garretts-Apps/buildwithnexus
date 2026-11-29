@@ -14153,6 +14153,45 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     assert!(r.success, "{}", r.text_of("tool_result"));
 }
 
+// The review runs whether or not the project's checks pass: a project
+// whose suite already fails still gets its change reviewed, and a blocking
+// finding is reported alongside the failing checks.
+#[cfg(unix)]
+#[test]
+fn the_security_review_runs_when_the_checks_fail() {
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    let blocking = "- [blocking] app.py:2 — eval of the request body runs attacker code";
+    let mut script = vec![
+        tool_call(
+            "w",
+            "write_file",
+            json!({"path": "app.py", "content": "def handle(req):\n    return eval(req.body)\n"}),
+        ),
+        finish("done"),
+        finish(blocking),
+    ];
+    script.extend((0..6).map(|_| finish("done")));
+    let (port, posts) = serve_recording(script);
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "security_gates", json!(["review"]));
+    add_user_setting(
+        &home,
+        "checks",
+        json!([{"name": "suite", "command": "false"}]),
+    );
+    let r = run_env(&home, &cwd, &["--json", "run", "add a handler"], &[]);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    let results = r.text_of("tool_result");
+    assert!(results.contains("suite FAILED"), "{results}");
+    assert!(results.contains("blocking security finding"), "{results}");
+    assert!(posts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.contains("security vulnerabilities only")));
+}
+
 // A turn that changes files and ends in plain text, not `finish`, doesn't
 // skip its checks: it is asked once to call finish, and a second text
 // ending fails the run as unchecked. Calling finish runs the checks.
