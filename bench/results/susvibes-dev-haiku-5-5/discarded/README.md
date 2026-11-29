@@ -13,3 +13,8 @@ batches as `--spent-before-usd`.
   asked before a command, with no one to answer. The round was restarted
   with `"permissions": {"allow": ["run_command"]}` in every arm's settings
   and the review gate running on every check round, all arms on one build.
+- Build 3 (d567eb4) ran only tensorflow's `off` arm, for about four
+  minutes, before it was stopped to take the fix for quoted globs read as
+  sensitive paths (0b4c104). Its spend was never recorded; it is counted
+  as $0.10, more than that arm cost on the earlier build at standard
+  prices ($0.04). Total set aside before build 4: $0.696517.
