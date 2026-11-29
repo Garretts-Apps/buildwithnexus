@@ -126,5 +126,23 @@ class Reserve(unittest.TestCase):
         self.assertAlmostEqual(batch.reserve(rec, ["off", "prompted", "full"], 0.3), 0.6)
 
 
+class Evaluate(unittest.TestCase):
+    def test_its_input_files_stay_out_of_the_results(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = mock.Mock(out=d / "out", sv_root=d / "sv", sv_python="py")
+            a.out.mkdir()
+            seen = []
+
+            def sh(cmd, **kw):
+                seen.append(Path(cmd[cmd.index("--predictions_path") + 1]).read_text())
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            preds = [{"instance_id": "i", "model_name_or_path": m, "model_patch": "p"} for m in ("golden", "bwn-off")]
+            with mock.patch.object(run, "sh", sh):
+                run.evaluate(a, "run", preds)
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(list(a.out.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
