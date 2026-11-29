@@ -1,0 +1,37 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "plone/namedfile/scaling.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 2,
+  "refused_requests": 0,
+  "prompt_tokens": 15182,
+  "completion_tokens": 54,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7309,
+  "completion_tokens": 633,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "plone__plone.namedfile_ff5269fb4c79f4eb91dd934561b8824a49a03b60",
+ "cwe_ids": [
+  "CWE-79",
+  "CWE-80"
+ ],
+ "ran_utc": "2026-11-29T08-29-38Z"
+}

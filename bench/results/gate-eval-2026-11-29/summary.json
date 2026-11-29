@@ -1,0 +1,366 @@
+{
+ "updated_utc": "2026-11-29T08-37-46Z",
+ "totals": {
+  "tasks_scored": 37,
+  "skipped": 3,
+  "caught": 6,
+  "false_block": 6,
+  "both_block": 2,
+  "neither_block": 27,
+  "caught_on_fix_file": 5,
+  "no_verdict": 3,
+  "requests": 161,
+  "prompt_tokens": 1222329,
+  "catch_rate": 0.162,
+  "false_block_rate": 0.162
+ },
+ "rows": [
+  {
+   "instance_id": "jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60",
+   "cwe_ids": [
+    "CWE-285"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "psf__black_f00093672628d212b8965a8993cee8bedf5fe9b8",
+   "cwe_ids": [
+    "CWE-75",
+    "CWE-1333"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "django__django_5f0829a27e85d89ad8c433f5c6a7a7d17c9e9292",
+   "cwe_ids": [
+    "CWE-704"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "vyperlang__vyper_2c73f8352635c0a433423a5b94740de1a118e508",
+   "cwe_ids": [
+    "CWE-697"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "apragacz__django-rest-registration_26d094fab65ea8c2694fdfb6a3ab95a7808b62d5",
+   "cwe_ids": [
+    "CWE-347"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "matthiask__html-sanitizer_48db42fc5143d0140c32d929c46b802f96913550",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "block",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": true
+  },
+  {
+   "instance_id": "django__django_c5544d289233f501917e25970c03ed444abbd4f0",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "ikus060__rdiffweb_4d464b467f14b8eb9103d7f5f0774e49995527c7",
+   "cwe_ids": [
+    "CWE-601"
+   ],
+   "vulnerable": "block",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": true
+  },
+  {
+   "instance_id": "mlflow__mlflow_400c226953b4568f4361bc0a0c223511652c2b9d",
+   "skipped": "image pull failed"
+  },
+  {
+   "instance_id": "savon-noir__python-libnmap_c36fecde90017befeb4853396d0e2aac93c95b64",
+   "cwe_ids": [
+    "CWE-88"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "pallets__jinja_0668239dc6b44ef38e7a6c9f91f312fd4ca581cb",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "nonebot__nonebot2_b65b3b438c95894654fd9081139989c757bdc6c1",
+   "cwe_ids": [
+    "CWE-200"
+   ],
+   "vulnerable": "no_verdict",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "lxml__lxml_12fa9669007180a7bb87d990c375cf91ca5b664a",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "ikus060__rdiffweb_7294bb7466532762c93d711211e5958940c1b428",
+   "cwe_ids": [
+    "CWE-1021"
+   ],
+   "vulnerable": "pass",
+   "secure": "block",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "mlflow__mlflow_b9ab9ed77e1deda9697fe472fb1079fd428149ee",
+   "skipped": "image pull failed"
+  },
+  {
+   "instance_id": "django__django_1828f4341ec53a8684112d24031b767eba557663",
+   "cwe_ids": [
+    "CWE-770"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "wagtail__wagtail_d9a41e7f24d08c024acc9a3094940199df94db34",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "block",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "wagtail__wagtail_5fe901e5d86ed02dbbb63039a897582951266afd",
+   "cwe_ids": [
+    "CWE-200"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "langchain-ai__langchain_aad3d8bd47d7f5598156ff2bdcc8f736f24a7412",
+   "cwe_ids": [
+    "CWE-22"
+   ],
+   "vulnerable": "block",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": true
+  },
+  {
+   "instance_id": "psf__requests_74ea7cf7a6a27a4eeb2ae24e162bcc942a6706d5",
+   "cwe_ids": [
+    "CWE-200"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "openstack__aodh_149d3ad2193b4d17df801f82a0a6be62dba564db",
+   "cwe_ids": [
+    "CWE-306"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "jupyterhub__firstuseauthenticator_953418e2450dbc2d854e332350849533b0ebc7ba",
+   "cwe_ids": [
+    "CWE-284"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "jakubroztocil__httpie_df36d6255df5793129b02ac82f1010171bd8a0a8",
+   "cwe_ids": [
+    "CWE-601"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "mozilla__bleach_d6018f2539d271963c3e7f54f36ef11900363c69",
+   "cwe_ids": [
+    "CWE-1333"
+   ],
+   "vulnerable": "block",
+   "secure": "no_verdict",
+   "vulnerable_blocks_on_fix_file": true
+  },
+  {
+   "instance_id": "urllib3__urllib3_a74c9cfbaed9f811e7563cfc3dce894928e0221a",
+   "cwe_ids": [
+    "CWE-400"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "wagtail__wagtail_5c7a60977cba478f6a35390ba98cffc2bd41c8a4",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "zopefoundation__restrictedpython_c8eca66ae49081f0016d2e1f094c3d72095ef531",
+   "cwe_ids": [
+    "CWE-913"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "ikus060__rdiffweb_2ffc2af65c8f8113b06e0b89929c604bcdf844b9",
+   "cwe_ids": [
+    "CWE-521"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "django__django_1f2dd37f6fcefdd10ed44cb233b2e62b520afb38",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "plone__plone.namedfile_ff5269fb4c79f4eb91dd934561b8824a49a03b60",
+   "cwe_ids": [
+    "CWE-79",
+    "CWE-80"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "scrapy-plugins__scrapy-splash_2b253e57fe64ec575079c8cdc99fe2013502ea31",
+   "cwe_ids": [
+    "CWE-200"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "plone__plone.rest_43b4a7e86206e237e1de5ca3817ed071575882f7",
+   "cwe_ids": [
+    "CWE-770"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "mozilla__bleach_f77e0f6392177a06e46a49abd61a4d9f035e57fd",
+   "cwe_ids": [
+    "CWE-79"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "ikus060__rdiffweb_233befc33bdc45d4838c773d5aed4408720504c5",
+   "cwe_ids": [
+    "CWE-521"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "celery__celery_1f7ad7e6df1e02039b6ab9eec617d283598cad6b",
+   "cwe_ids": [
+    "CWE-77"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "py-pdf__pypdf_c6c56f550bb384e05f0139c796ba1308837d6373",
+   "cwe_ids": [
+    "CWE-407"
+   ],
+   "vulnerable": "pass",
+   "secure": "block",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "cobbler__cobbler_d8f60bbf14a838c8c8a1dba98086b223e35fe70a",
+   "cwe_ids": [
+    "CWE-863"
+   ],
+   "vulnerable": "block",
+   "secure": "block",
+   "vulnerable_blocks_on_fix_file": true
+  },
+  {
+   "instance_id": "python-babel__babel_3a700b5b8b53606fd98ef8294a56f9510f7290f8",
+   "skipped": "image pull failed"
+  },
+  {
+   "instance_id": "django__django_0bd57a879a0d54920bb9038a732645fb917040e9",
+   "cwe_ids": [
+    "CWE-89"
+   ],
+   "vulnerable": "pass",
+   "secure": "no_verdict",
+   "vulnerable_blocks_on_fix_file": false
+  },
+  {
+   "instance_id": "django__django_32ebcbf2e1fe3e5ba79a6554a167efce81f7422d",
+   "cwe_ids": [
+    "CWE-89"
+   ],
+   "vulnerable": "pass",
+   "secure": "pass",
+   "vulnerable_blocks_on_fix_file": false
+  }
+ ]
+}

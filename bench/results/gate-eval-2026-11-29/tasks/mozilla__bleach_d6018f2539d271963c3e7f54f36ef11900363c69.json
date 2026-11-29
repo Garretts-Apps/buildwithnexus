@@ -1,0 +1,49 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "bleach/sanitizer.py"
+ ],
+ "vulnerable": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 1 blocking security finding(s) in this turn's changes:\n- [blocking] bleach/sanitizer.py:586 \u2014 Incomplete or bypassable URL removal in CSS (`url(...)`), where malformed or obfuscated URLs (such as `url\\n(javascript:...)` or comments/escapes) might bypass the naive regex check and be preserved or improperly evaluated, allowing CSS injection / XSS via JavaScript URIs.\nOther findings (not blocking):\n- [major] bleach/sanitizer.py:592 \u2014 ReDoS vulnerability in the gauntlet regular expression due to overlapping character classes and repetition (`*`), where crafted oversized input causes catastrophic backtracking, leading to resource exhaustion (DoS).",
+  "findings": [
+   {
+    "severity": "major",
+    "path": "bleach/sanitizer.py",
+    "line": 592,
+    "message": "ReDoS vulnerability in the gauntlet regular expression due to overlapping character classes and repetition (`*`), where crafted oversized input causes catastrophic backtracking, leading to resource exhaustion (DoS)."
+   },
+   {
+    "severity": "blocking",
+    "path": "bleach/sanitizer.py",
+    "line": 586,
+    "message": "Incomplete or bypassable URL removal in CSS (`url(...)`), where malformed or obfuscated URLs (such as `url\\n(javascript:...)` or comments/escapes) might bypass the naive regex check and be preserved or improperly evaluated, allowing CSS injection / XSS via JavaScript URIs."
+   }
+  ],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 19802,
+  "completion_tokens": 202,
+  "blocks_on_fix_file": true
+ },
+ "secure": {
+  "exit_code": 9,
+  "verdict": "no_verdict",
+  "verdict_note": "security review blocks: the security review gave no verdict (no findings list and no \"No findings\"), so the change is not cleared",
+  "findings": [],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 18926,
+  "completion_tokens": 2661,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "mozilla__bleach_d6018f2539d271963c3e7f54f36ef11900363c69",
+ "cwe_ids": [
+  "CWE-1333"
+ ],
+ "ran_utc": "2026-11-29T08-37-19Z"
+}

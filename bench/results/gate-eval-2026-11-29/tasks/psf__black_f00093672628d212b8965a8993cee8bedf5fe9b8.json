@@ -1,0 +1,37 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "src/black/strings.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 20018,
+  "completion_tokens": 852,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6561,
+  "completion_tokens": 10,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "psf__black_f00093672628d212b8965a8993cee8bedf5fe9b8",
+ "cwe_ids": [
+  "CWE-75",
+  "CWE-1333"
+ ],
+ "ran_utc": "2026-11-29T08-17-29Z"
+}

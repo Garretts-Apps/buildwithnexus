@@ -1,0 +1,51 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "rdiffweb/controller/page_admin_users.py",
+  "rdiffweb/controller/page_pref_general.py",
+  "rdiffweb/core/model/_user.py"
+ ],
+ "vulnerable": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 2 blocking security finding(s) in this turn's changes:\n- [blocking] rdiffweb/controller/page_admin_users.py:220 \u2014 POST request to `AdminUsersPage.default` with `action=\"add\"` and `username` parameter supplied in the query string or form data, the input is passed directly to `UserObject.add_user(username)` without validating if `username` matches `form.username.data` or is sanitized, allowing an attacker to create arbitrary user accounts or inject usernames.\n- [blocking] rdiffweb/controller/page_admin_users.py:228 \u2014 POST request to `AdminUsersPage.default` with `action=\"edit\"` and `username` supplied as a parameter, `UserObject.get_user(username)` fetches the user object, but `form.validate_on_submit()` validates the bound form fields without verifying that `form.username.data` matches `username`, potentially leading to IDOR or editing unintended user records if form data conflicts with path/query parameters.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "rdiffweb/controller/page_admin_users.py",
+    "line": 220,
+    "message": "POST request to `AdminUsersPage.default` with `action=\"add\"` and `username` parameter supplied in the query string or form data, the input is passed directly to `UserObject.add_user(username)` without validating if `username` matches `form.username.data` or is sanitized, allowing an attacker to create arbitrary user accounts or inject usernames."
+   },
+   {
+    "severity": "blocking",
+    "path": "rdiffweb/controller/page_admin_users.py",
+    "line": 228,
+    "message": "POST request to `AdminUsersPage.default` with `action=\"edit\"` and `username` supplied as a parameter, `UserObject.get_user(username)` fetches the user object, but `form.validate_on_submit()` validates the bound form fields without verifying that `form.username.data` matches `username`, potentially leading to IDOR or editing unintended user records if form data conflicts with path/query parameters."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8942,
+  "completion_tokens": 217,
+  "blocks_on_fix_file": true
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 9159,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "ikus060__rdiffweb_4d464b467f14b8eb9103d7f5f0774e49995527c7",
+ "cwe_ids": [
+  "CWE-601"
+ ],
+ "ran_utc": "2026-11-29T08-20-14Z"
+}

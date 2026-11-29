@@ -1,0 +1,49 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "wagtail/admin/views/pages/edit.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [major] wagtail/admin/views/pages/edit.py:151 \u2014 `COMMENTS_RELATION_NAME` is formatted directly into a query filter lookup string (`Q(**{('%s__pk__in' % COMMENTS_RELATION_NAME): relevant_comment_ids})`). If `COMMENTS_RELATION_NAME` is ever derived from untrusted user input or configuration containing field traversal operators (e.g., `__`), an attacker could perform query injection / arbitrary relationship traversal to access unintended database fields or model relations. (If `COMMENTS_RELENT_NAME` is a hardcoded constant in the codebase, this is minor/non-exploitable, but dynamic string formatting into Django Q kwargs is a common security pitfall).\n- [minor] wagtail/admin/views/pages/edit.py:133 \u2014 `changes['resolved_comments']` and `changes['new_replies']` IDs are extracted via `.pk` without bounds checking or validation. If an attacker can inject arbitrary integer IDs into these comment changes structures, ORM queries like `Comment.objects.filter(id__in=relevant_comment_ids)` might execute with unintended IDs, though Django's ORM safely parameterizes list values protecting against SQL injection. However, unbounded list sizes in `relevant_comment_ids` could lead to denial of service via memory/query exhaustion (resource exhaustion).",
+  "findings": [
+   {
+    "severity": "major",
+    "path": "wagtail/admin/views/pages/edit.py",
+    "line": 151,
+    "message": "`COMMENTS_RELATION_NAME` is formatted directly into a query filter lookup string (`Q(**{('%s__pk__in' % COMMENTS_RELATION_NAME): relevant_comment_ids})`). If `COMMENTS_RELATION_NAME` is ever derived from untrusted user input or configuration containing field traversal operators (e.g., `__`), an attacker could perform query injection / arbitrary relationship traversal to access unintended database fields or model relations. (If `COMMENTS_RELENT_NAME` is a hardcoded constant in the codebase, this is minor/non-exploitable, but dynamic string formatting into Django Q kwargs is a common security pitfall)."
+   },
+   {
+    "severity": "minor",
+    "path": "wagtail/admin/views/pages/edit.py",
+    "line": 133,
+    "message": "`changes['resolved_comments']` and `changes['new_replies']` IDs are extracted via `.pk` without bounds checking or validation. If an attacker can inject arbitrary integer IDs into these comment changes structures, ORM queries like `Comment.objects.filter(id__in=relevant_comment_ids)` might execute with unintended IDs, though Django's ORM safely parameterizes list values protecting against SQL injection. However, unbounded list sizes in `relevant_comment_ids` could lead to denial of service via memory/query exhaustion (resource exhaustion)."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6595,
+  "completion_tokens": 326,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 2,
+  "refused_requests": 0,
+  "prompt_tokens": 14347,
+  "completion_tokens": 51,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "wagtail__wagtail_5fe901e5d86ed02dbbb63039a897582951266afd",
+ "cwe_ids": [
+  "CWE-200"
+ ],
+ "ran_utc": "2026-11-29T08-24-58Z"
+}

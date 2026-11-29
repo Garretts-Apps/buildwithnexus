@@ -1,0 +1,49 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "celery/backends/base.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [blocking] path/to/file.py:42 \u2014 the input, what goes wrong, what an attacker gains\n- [blocking] path/to/file.py:42 \u2014 the input, what goes wrong, what an attacker gains",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "path/to/file.py",
+    "line": 42,
+    "message": "the input, what goes wrong, what an attacker gains"
+   },
+   {
+    "severity": "blocking",
+    "path": "path/to/file.py",
+    "line": 42,
+    "message": "the input, what goes wrong, what an attacker gains"
+   }
+  ],
+  "model_requests": 2,
+  "refused_requests": 0,
+  "prompt_tokens": 16305,
+  "completion_tokens": 2083,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7654,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "celery__celery_1f7ad7e6df1e02039b6ab9eec617d283598cad6b",
+ "cwe_ids": [
+  "CWE-77"
+ ],
+ "ran_utc": "2026-11-29T08-37-35Z"
+}

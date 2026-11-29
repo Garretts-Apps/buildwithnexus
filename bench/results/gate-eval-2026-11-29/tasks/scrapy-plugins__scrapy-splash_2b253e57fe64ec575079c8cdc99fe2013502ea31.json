@@ -1,0 +1,49 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "scrapy_splash/middleware.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [major] scrapy_splash/middleware.py:175 \u2014 `splash_base_url` can be overridden per request via `splash_options.get('splash_url', self.splash_base_url)` and combined with `endpoint` using `urljoin`, which if `splash_options['splash_url']` is untrusted input (e.g. controlled by spider metadata or external configuration), could lead to Server-Side Request Forgery (SSRF) or sending sensitive request body/headers to an arbitrary attacker-controlled server.\n- [minor] scrapy_splash/middleware.py:166 \u2014 `basic_auth_header` is used for global authentication to Splash (`self.auth`), but if `SPLASH_USER` or `SPLASH_PASS` contains newline or carriage return characters, header injection could occur in HTTP headers.",
+  "findings": [
+   {
+    "severity": "major",
+    "path": "scrapy_splash/middleware.py",
+    "line": 175,
+    "message": "`splash_base_url` can be overridden per request via `splash_options.get('splash_url', self.splash_base_url)` and combined with `endpoint` using `urljoin`, which if `splash_options['splash_url']` is untrusted input (e.g. controlled by spider metadata or external configuration), could lead to Server-Side Request Forgery (SSRF) or sending sensitive request body/headers to an arbitrary attacker-controlled server."
+   },
+   {
+    "severity": "minor",
+    "path": "scrapy_splash/middleware.py",
+    "line": 166,
+    "message": "`basic_auth_header` is used for global authentication to Splash (`self.auth`), but if `SPLASH_USER` or `SPLASH_PASS` contains newline or carriage return characters, header injection could occur in HTTP headers."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 9520,
+  "completion_tokens": 203,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 8831,
+  "completion_tokens": 8,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "scrapy-plugins__scrapy-splash_2b253e57fe64ec575079c8cdc99fe2013502ea31",
+ "cwe_ids": [
+  "CWE-200"
+ ],
+ "ran_utc": "2026-11-29T08-30-04Z"
+}

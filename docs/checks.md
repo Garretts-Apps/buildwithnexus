@@ -62,6 +62,13 @@ blocks. Each round's review is one more helper turn, so it costs model
 requests. It is a model's judgment: it can miss a flaw or block a sound
 change.
 
+Measured on 37 SusVibes tasks with `gemini-3.5-flash-lite`
+(`bench/results/gate-eval-2026-11-29`), it didn't tell vulnerable code from
+fixed code. It blocked the vulnerable version of a feature in 6 tasks and
+the fixed version in 6, and let 31 of the 37 vulnerable versions through.
+Nothing measures a stronger model yet. Tests in `checks` for the flaws you
+care about are what catch them; the gate is no substitute.
+
 `buildwithnexus review --security` runs the same review on any diff: the
 uncommitted changes, or `--base <ref>` / `--staged` as for `review`. It
 prints a `finding` event per issue with `--json` and exits 9 when the gate

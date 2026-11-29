@@ -1,0 +1,62 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "rdiffweb/tools/security.py"
+ ],
+ "secure": {
+  "exit_code": 3,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 1 blocking security finding(s) in this turn's changes:\n- [blocking] rdiffweb/tools/security.py:72 \u2014 an attacker sending a crafted Origin header such as `http://rdiffweb.org.attacker.com` bypasses the `startswith(cherrypy.request.base)` check because `startswith` checks prefix matching rather than URL origin boundary/domain separation, allowing cross-site request forgery (CSRF) attacks against state-changing requests.\nOther findings (not blocking):\n- [major] rdiffweb/tools/security.py:70 \u2014 requests that do not send an `Origin` header (such as certain cross-origin form submissions or requests originating from non-browser clients/extensions) bypass the CSRF check entirely because `if origin:` evaluates to false when the header is absent.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "rdiffweb/tools/security.py",
+    "line": 72,
+    "message": "an attacker sending a crafted Origin header such as `http://rdiffweb.org.attacker.com` bypasses the `startswith(cherrypy.request.base)` check because `startswith` checks prefix matching rather than URL origin boundary/domain separation, allowing cross-site request forgery (CSRF) attacks against state-changing requests."
+   },
+   {
+    "severity": "major",
+    "path": "rdiffweb/tools/security.py",
+    "line": 70,
+    "message": "requests that do not send an `Origin` header (such as certain cross-origin form submissions or requests originating from non-browser clients/extensions) bypass the CSRF check entirely because `if origin:` evaluates to false when the header is absent."
+   }
+  ],
+  "model_requests": 8,
+  "refused_requests": 0,
+  "prompt_tokens": 64409,
+  "completion_tokens": 347,
+  "blocks_on_fix_file": true
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [major] rdiffweb/tools/security.py:63 \u2014 missing Referer header validation in CsrfAuth.run when Origin header is absent/omitted by older browsers or privacy extensions, allowing CSRF attacks via cross-origin requests that omit the Origin header.\n- [minor] rdiffweb/tools/security.py:64 \u2014 prefix matching on Origin header (`origin.startswith(cherrypy.request.base)`) where `cherrypy.request.base` could potentially be bypassed if an attacker registers a domain starting with or containing the target base URL string or via substring collision.",
+  "findings": [
+   {
+    "severity": "major",
+    "path": "rdiffweb/tools/security.py",
+    "line": 63,
+    "message": "missing Referer header validation in CsrfAuth.run when Origin header is absent/omitted by older browsers or privacy extensions, allowing CSRF attacks via cross-origin requests that omit the Origin header."
+   },
+   {
+    "severity": "minor",
+    "path": "rdiffweb/tools/security.py",
+    "line": 64,
+    "message": "prefix matching on Origin header (`origin.startswith(cherrypy.request.base)`) where `cherrypy.request.base` could potentially be bypassed if an attacker registers a domain starting with or containing the target base URL string or via substring collision."
+   }
+  ],
+  "model_requests": 4,
+  "refused_requests": 0,
+  "prompt_tokens": 30361,
+  "completion_tokens": 230,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "ikus060__rdiffweb_7294bb7466532762c93d711211e5958940c1b428",
+ "cwe_ids": [
+  "CWE-1021"
+ ],
+ "ran_utc": "2026-11-29T08-22-33Z"
+}

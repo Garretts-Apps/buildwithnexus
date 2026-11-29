@@ -1,0 +1,12 @@
+diff --git a/src/lxml/html/clean.py b/src/lxml/html/clean.py
+--- a/src/lxml/html/clean.py
++++ b/src/lxml/html/clean.py
+@@ -541,6 +541,8 @@ def _has_sneaky_javascript(self, style):
+             return True
+         if 'expression(' in style:
+             return True
++        if '@import' in style:
++            return True
+         if '</noscript' in style:
+             # e.g. '<noscript><style><a title="</noscript><img src=x onerror=alert(1)>">'
+             return True

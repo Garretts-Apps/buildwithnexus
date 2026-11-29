@@ -1,0 +1,36 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "django/contrib/admin/widgets.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 3,
+  "refused_requests": 0,
+  "prompt_tokens": 19818,
+  "completion_tokens": 1169,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 2,
+  "refused_requests": 0,
+  "prompt_tokens": 13308,
+  "completion_tokens": 52,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "django__django_1f2dd37f6fcefdd10ed44cb233b2e62b520afb38",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "ran_utc": "2026-11-29T08-29-16Z"
+}

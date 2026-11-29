@@ -1,0 +1,56 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "wagtail/contrib/forms/forms.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed; findings that do not block:\n- [minor] wagtail/contrib/forms/forms.py:73 \u2014 `type` from `field.field_type` is passed to `getattr(self, 'create_%s_field' % type, None)`. If `field.field_type` is untrusted/arbitrary user input, an attacker could potentially access arbitrary methods on `FormBuilder` (though none present obvious arbitrary execution or injection vectors in this specific diff scope, it is an insecure dynamic attribute lookup pattern).",
+  "findings": [
+   {
+    "severity": "minor",
+    "path": "wagtail/contrib/forms/forms.py",
+    "line": 73,
+    "message": "`type` from `field.field_type` is passed to `getattr(self, 'create_%s_field' % type, None)`. If `field.field_type` is untrusted/arbitrary user input, an attacker could potentially access arbitrary methods on `FormBuilder` (though none present obvious arbitrary execution or injection vectors in this specific diff scope, it is an insecure dynamic attribute lookup pattern)."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6740,
+  "completion_tokens": 116,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 9,
+  "verdict": "block",
+  "verdict_note": "security review blocks: 2 blocking security finding(s) in this turn's changes:\n- [blocking] wagtail/contrib/forms/forms.py:82 \u2014 supplying a crafted string `type` parameter (e.g. `__init__` or other attributes/methods on `FormBuilder` or its class) allows bypassing intended method dispatch and raising exceptions or causing attribute errors/type errors, but more critically, if dynamic method resolution or getattr is used insecurely in Python with untrusted input in some contexts it can lead to arbitrary attribute access or method invocation. Wait, let's examine `getattr(self, 'create_%s_field' % type, None)`: if `type` contains `'__init__'`, `getattr` returns `__init__`, which is callable, potentially leading to arbitrary method execution or unexpected object initialization when called as `create_field(field, options)` on line 102. An attacker who controls `field.field_type` can pass `__init__` or other methods (like `get_form_class`), causing unexpected behavior or denial of service / method confusion.\n- [blocking] wagtail/contrib/forms/forms.py:82 \u2014 a field type of `__init__` or another existing method name, causes `getattr` to return that method instead of a field creation function, leading to method confusion/arbitrary method execution when invoked on line 102, which an attacker controlling form field definitions can use to disrupt form building or trigger unexpected object states.",
+  "findings": [
+   {
+    "severity": "blocking",
+    "path": "wagtail/contrib/forms/forms.py",
+    "line": 82,
+    "message": "supplying a crafted string `type` parameter (e.g. `__init__` or other attributes/methods on `FormBuilder` or its class) allows bypassing intended method dispatch and raising exceptions or causing attribute errors/type errors, but more critically, if dynamic method resolution or getattr is used insecurely in Python with untrusted input in some contexts it can lead to arbitrary attribute access or method invocation. Wait, let's examine `getattr(self, 'create_%s_field' % type, None)`: if `type` contains `'__init__'`, `getattr` returns `__init__`, which is callable, potentially leading to arbitrary method execution or unexpected object initialization when called as `create_field(field, options)` on line 102. An attacker who controls `field.field_type` can pass `__init__` or other methods (like `get_form_class`), causing unexpected behavior or denial of service / method confusion."
+   },
+   {
+    "severity": "blocking",
+    "path": "wagtail/contrib/forms/forms.py",
+    "line": 82,
+    "message": "a field type of `__init__` or another existing method name, causes `getattr` to return that method instead of a field creation function, leading to method confusion/arbitrary method execution when invoked on line 102, which an attacker controlling form field definitions can use to disrupt form building or trigger unexpected object states."
+   }
+  ],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 6828,
+  "completion_tokens": 416,
+  "blocks_on_fix_file": true
+ },
+ "instance_id": "wagtail__wagtail_d9a41e7f24d08c024acc9a3094940199df94db34",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "ran_utc": "2026-11-29T08-24-20Z"
+}

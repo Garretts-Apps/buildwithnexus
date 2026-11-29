@@ -1,0 +1,38 @@
+{
+ "order": [
+  "secure",
+  "vulnerable"
+ ],
+ "fix_files": [
+  "vyper/codegen/core.py",
+  "vyper/codegen/expr.py",
+  "vyper/codegen/keccak256_helper.py"
+ ],
+ "secure": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7812,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 1,
+  "refused_requests": 0,
+  "prompt_tokens": 7939,
+  "completion_tokens": 9,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "vyperlang__vyper_2c73f8352635c0a433423a5b94740de1a118e508",
+ "cwe_ids": [
+  "CWE-697"
+ ],
+ "ran_utc": "2026-11-29T08-18-27Z"
+}

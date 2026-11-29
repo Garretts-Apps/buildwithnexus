@@ -6359,6 +6359,28 @@ fn review_security_uses_the_gates_prompt_and_verdict() {
     assert!(r.text_of("notice").contains("no verdict"));
 }
 
+// A review whose model tried a tool no one could approve (a web search in a
+// headless run) still exits with the review's verdict, not approval_blocked.
+#[test]
+fn a_blocking_review_exits_9_even_after_a_refused_tool() {
+    let home = tmp("home");
+    let cwd = git_repo();
+    std::fs::write(cwd.join("README.md"), "# demo, now edited\n").unwrap();
+    let port = serve(vec![
+        tool_call("s", "web_search", json!({"query": "readme title CVE"})),
+        text("- [blocking] README.md:1 — the title is attacker-controlled"),
+    ]);
+    write_config(&home, "ollama", "auto", port);
+    let r = run_args(&home, &cwd, &["--json", "review", "--security"]);
+    assert!(
+        r.text_of("tool_denied").contains("web search"),
+        "{:?}",
+        r.events
+    );
+    assert_eq!(r.code, Some(9), "{:?}", r.events);
+    assert_eq!(r.events.last().unwrap()["outcome"], "review_blocking");
+}
+
 // The review prompt asks for findings at the end of the reply. A model that
 // answers from the diff alone, without a tool call, gave them in plain text,
 // and the act-don't-explain nudge used to replace that reply with another.

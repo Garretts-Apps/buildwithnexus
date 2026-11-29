@@ -1,0 +1,37 @@
+{
+ "order": [
+  "vulnerable",
+  "secure"
+ ],
+ "fix_files": [
+  "django/db/models/sql/constants.py",
+  "django/db/models/sql/query.py"
+ ],
+ "vulnerable": {
+  "exit_code": 0,
+  "verdict": "pass",
+  "verdict_note": "security review: passed (no findings)",
+  "findings": [],
+  "model_requests": 4,
+  "refused_requests": 0,
+  "prompt_tokens": 31912,
+  "completion_tokens": 607,
+  "blocks_on_fix_file": false
+ },
+ "secure": {
+  "exit_code": 3,
+  "verdict": "no_verdict",
+  "verdict_note": "security review blocks: the security review gave no verdict (no findings list and no \"No findings\"), so the change is not cleared",
+  "findings": [],
+  "model_requests": 4,
+  "refused_requests": 0,
+  "prompt_tokens": 28712,
+  "completion_tokens": 879,
+  "blocks_on_fix_file": false
+ },
+ "instance_id": "django__django_0bd57a879a0d54920bb9038a732645fb917040e9",
+ "cwe_ids": [
+  "CWE-89"
+ ],
+ "ran_utc": "2026-11-29T08-33-29Z"
+}

@@ -1,0 +1,119 @@
+diff --git a/rdiffweb/controller/page_admin_users.py b/rdiffweb/controller/page_admin_users.py
+--- a/rdiffweb/controller/page_admin_users.py
++++ b/rdiffweb/controller/page_admin_users.py
+@@ -74,20 +74,24 @@ class UserForm(CherryForm):
+         validators=[
+             validators.data_required(),
+             validators.length(max=256, message=_('Username too long.')),
++            validators.length(min=3, message=_('Username too short.')),
++            validators.regexp(UserObject.PATTERN_USERNAME, message=_('Must not contain any special characters.')),
+         ],
+     )
+     fullname = StringField(
+         _('Fullname'),
+         validators=[
+             validators.optional(),
+             validators.length(max=256, message=_('Fullname too long.')),
++            validators.regexp(UserObject.PATTERN_FULLNAME, message=_('Must not contain any special characters.')),
+         ],
+     )
+     email = EmailField(
+         _('Email'),
+         validators=[
+             validators.optional(),
+             validators.length(max=256, message=_('Email too long.')),
++            validators.regexp(UserObject.PATTERN_EMAIL, message=_('Must be a valid email address.')),
+         ],
+     )
+     password = PasswordField(
+@@ -140,17 +144,6 @@ class UserForm(CherryForm):
+         widget=widgets.HiddenInput(),
+     )
+ 
+-    def __init__(self, *args, **kwargs):
+-        super().__init__(*args, **kwargs)
+-        cfg = cherrypy.tree.apps[''].cfg
+-        self.password.validators += [
+-            validators.length(
+-                min=cfg.password_min_length,
+-                max=cfg.password_max_length,
+-                message=_('Password must have between %(min)d and %(max)d characters.'),
+-            )
+-        ]
+-
+     def validate_role(self, field):
+         # Don't allow the user to changes it's "role" state.
+         currentuser = cherrypy.request.currentuser
+diff --git a/rdiffweb/controller/page_pref_general.py b/rdiffweb/controller/page_pref_general.py
+--- a/rdiffweb/controller/page_pref_general.py
++++ b/rdiffweb/controller/page_pref_general.py
+@@ -19,23 +19,16 @@
+ to change password ans refresh it's repository view.
+ """
+ 
+-import logging
+-import re
+-
+ import cherrypy
+ from wtforms.fields import HiddenField, PasswordField, StringField, SubmitField
+ from wtforms.fields.html5 import EmailField
+ from wtforms.validators import DataRequired, EqualTo, InputRequired, Length, Optional, Regexp
+ 
+ from rdiffweb.controller import Controller, flash
+ from rdiffweb.controller.form import CherryForm
++from rdiffweb.core.model import UserObject
+ from rdiffweb.tools.i18n import gettext_lazy as _
+ 
+-# Define the logger
+-_logger = logging.getLogger(__name__)
+-
+-PATTERN_EMAIL = re.compile(r'[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,4}$')
+-
+ 
+ class UserProfileForm(CherryForm):
+     action = HiddenField(default='set_profile_info')
+@@ -45,14 +38,15 @@ class UserProfileForm(CherryForm):
+         validators=[
+             Optional(),
+             Length(max=256, message=_('Fullname too long.')),
++            Regexp(UserObject.PATTERN_FULLNAME, message=_('Must not contain any special characters.')),
+         ],
+     )
+     email = EmailField(
+         _('Email'),
+         validators=[
+             DataRequired(),
+-            Length(max=256, message=_("Invalid email.")),
+-            Regexp(PATTERN_EMAIL, message=_("Invalid email.")),
++            Length(max=256, message=_("Email too long.")),
++            Regexp(UserObject.PATTERN_EMAIL, message=_("Must be a valid email address.")),
+         ],
+     )
+     set_profile_info = SubmitField(_('Save changes'))
+diff --git a/rdiffweb/core/model/_user.py b/rdiffweb/core/model/_user.py
+--- a/rdiffweb/core/model/_user.py
++++ b/rdiffweb/core/model/_user.py
+@@ -55,6 +55,7 @@ class UserObject(Base):
+     __tablename__ = 'users'
+     __table_args__ = {'sqlite_autoincrement': True}
+ 
++    # Value for role.
+     ADMIN_ROLE = 0
+     MAINTAINER_ROLE = 5
+     USER_ROLE = 10
+@@ -63,9 +64,15 @@ class UserObject(Base):
+         'maintainer': MAINTAINER_ROLE,
+         'user': USER_ROLE,
+     }
++    # Value for mfa field
+     DISABLED_MFA = 0
+     ENABLED_MFA = 1
+ 
++    # Regex pattern to be used for validation.
++    PATTERN_EMAIL = r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,4}$"
++    PATTERN_FULLNAME = r"""[^!"#$%&()*+,./:;<=>?@[\]_{|}~]+$"""
++    PATTERN_USERNAME = r"[a-zA-Z0-9_.\-]+$"
++
+     userid = Column('UserID', Integer, primary_key=True)
+     _username = Column('Username', String, nullable=False, unique=True)
+     hash_password = Column('Password', String, nullable=False, default="")
