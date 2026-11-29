@@ -652,6 +652,10 @@ jobs:
           }
           if ($doc.Out -notmatch 'doctor') { throw "bwn doctor produced no report: $($doc.Out)" }
           if ($doc.Out -match 'native binary not found') { throw $doc.Out }
+          # doctor exits 1 here (no settings on a fresh runner), which the
+          # checks above accept. The runner ends a PowerShell step with the
+          # last native exit code, so without this the step fails on it.
+          exit 0
 
   # The formula, Scoop manifest, and winget manifests name the binaries that
   # were just published. A push with this token does not start another
