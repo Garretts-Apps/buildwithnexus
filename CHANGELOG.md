@@ -6,6 +6,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **A model security review as a gate.** `"security_gates": ["review"]`
+  has a read-only helper review each turn's diff for exploitable
+  weaknesses once the checks pass: the flaws in a project's own logic that
+  gitleaks, osv-scanner, semgrep and trivy don't see. A blocking finding on
+  a changed file fails the round like a failing check; a review that can't
+  run, or gives no verdict, blocks. The helper gets the diff, not the task.
+  See docs/checks.md.
+- **SusVibes over a pre-registered sample.** `bench/susvibes/batch.py`
+  runs the tasks of a seeded sample in order, one at a time, scoring each
+  and deleting its image before the next, and resumes where a quota stop
+  left off. An arm the upstream refused is recorded as invalid, not as a
+  failure.
+
 ## [0.22.0] - 2026-11-28
 
 ### Breaking changes

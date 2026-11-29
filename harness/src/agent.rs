@@ -3222,6 +3222,25 @@ fn build_turn(
                     }),
                 };
                 if let Some(out) = &mut out {
+                    // The `review` gate, once the checks pass: a read-only
+                    // model review of the turn's diff for vulnerabilities.
+                    if !out.is_error && st.check_plan.as_ref().is_some_and(|plan| plan.has_review())
+                    {
+                        report::notice("  ⟳ security review of this turn's changes (read-only)");
+                        match review::security_review_gate(p, perm, cwd, depth, &st.changed_files) {
+                            Ok(note) => out
+                                .content
+                                .push_str(&format!("\n\nsecurity review: {note}")),
+                            Err(why) => {
+                                out.is_error = true;
+                                out.content = if check_work_found_no_project(&out.content) {
+                                    format!("security review: {why}")
+                                } else {
+                                    format!("{}\n\nsecurity review: {why}", out.content)
+                                };
+                            }
+                        }
+                    }
                     if out.content.contains("nothing ran") {
                         report::notice("  checks were not run (every checker was missing)");
                     }

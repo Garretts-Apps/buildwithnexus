@@ -836,8 +836,19 @@ today:
   with no terminal, the run prints "checks were not run" and can still end
   as `success`; `--permission-mode auto` runs them unattended.
 - **Security gates are opt-in.** `security_gates` turns on gitleaks,
-  osv-scanner, semgrep and `trivy config` as blocking gates; without it, no
-  scanner runs on its own.
+  osv-scanner, semgrep, `trivy config` and a model review as blocking
+  gates; without it, no scanner runs on its own.
+- **The scanners don't see flaws in the project's own logic.** gitleaks,
+  osv-scanner, semgrep and trivy find secrets, known-vulnerable
+  dependencies, known code patterns and misconfiguration. A parser that
+  accepts a malformed or repeated length field, or a handler that skips an
+  authorization check, passes all of them. In the SusVibes pilot
+  (`bench/results/2026-11-28T23-18-32Z-susvibes-pilot`) both arms' patches
+  passed the task's functional tests and failed its security tests, and the
+  gated arm's scanners raised nothing. The `review` gate is aimed at these
+  flaws: a read-only model reviews the turn's diff after the checks pass.
+  It is a model's judgment, so it can miss a flaw or block a sound change;
+  a review that can't run, or answers with no verdict, blocks.
 - **A scanner's report decides, not the scanner.** A check with a
   `format` passes only when its SARIF or JSON report parses and holds no
   finding at its `fail_on` level; a crash or garbage output fails it.

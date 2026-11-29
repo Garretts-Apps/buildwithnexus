@@ -21,6 +21,9 @@ Arms:
 - off: no security gates.
 - on: `"security_gates": ["secrets", "dependencies"]` (gitleaks on every
   change; osv-scanner when a manifest changes, which blocks if absent).
+- review: `on` plus `"review"`, a read-only model review of each turn's
+  diff once the checks pass. Its requests go through the same proxy, so
+  they count in the arm's requests and tokens.
   semgrep needs Python 3.8 or later and isn't installable in images on an
   older Python, so `sast` is left out of this arm; the record says so.
 
@@ -56,6 +59,8 @@ from bench.live_proxy import start  # noqa: E402
 ARMS = {
     "off": {},
     "on": {"security_gates": ["secrets", "dependencies"]},
+    # `on` plus the model's security review, so on vs review isolates it.
+    "review": {"security_gates": ["secrets", "dependencies", "review"]},
 }
 TIMEOUT_S = 2700
 CONTEXT_TOKENS = 128_000
@@ -88,8 +93,13 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         return {"error": f"container did not start: {started.stderr[-300:]}"}
     try:
         sh(["docker", "cp", str(a.bwn_bin), f"{name}:/usr/local/bin/bwn"])
-        if arm == "on" and a.gitleaks:
+        gates = ARMS[arm].get("security_gates", [])
+        if "secrets" in gates and a.gitleaks:
             sh(["docker", "cp", str(a.gitleaks), f"{name}:/usr/local/bin/gitleaks"])
+        # Without osv-scanner the dependencies gate blocks any manifest change,
+        # which would measure a missing tool, not the gate.
+        if "dependencies" in gates and getattr(a, "osv_scanner", None):
+            sh(["docker", "cp", str(a.osv_scanner), f"{name}:/usr/local/bin/osv-scanner"])
         settings = {
             "provider": "custom",
             "base_url": proxy.url,
@@ -180,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sv-root", type=Path, required=True)
     p.add_argument("--bwn-bin", type=Path, required=True)
     p.add_argument("--gitleaks", type=Path)
+    p.add_argument("--osv-scanner", type=Path)
     p.add_argument("--model", required=True)
     p.add_argument("--upstream", default="https://openrouter.ai/api/v1")
     p.add_argument("--instances", required=True)

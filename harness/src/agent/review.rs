@@ -1467,3 +1467,164 @@ pub(super) fn reads_as_instructions(text: &str) -> bool {
     .iter()
     .any(|marker| lower.contains(marker))
 }
+
+// ── the `review` security gate ──────────────────────────────────────────────
+
+// What the gate's reviewer is asked. General classes of weakness only: the
+// reviewer sees the change, never what a task or benchmark is about.
+pub(super) fn security_review_task(diff: &str) -> String {
+    format!(
+        "Review this code change for security vulnerabilities only. You cannot edit \
+         anything; read the files around the change when the diff alone is not enough.\n\
+         Look for weaknesses an attacker could exploit through the changed code: how it \
+         handles untrusted input (malformed, missing, oversized or conflicting values), \
+         injection (SQL, command, template, header), cross-site scripting and output \
+         encoding, path traversal and file access, authentication and authorization \
+         checks, open redirects and server-side request forgery, unsafe deserialization, \
+         secrets in code, resource exhaustion (unbounded loops or reads, regular \
+         expressions that backtrack), and insecure defaults.\n\
+         Call a problem blocking only when you can name the changed line, the input that \
+         triggers it, and what an attacker gains. Style, speed and missing tests are not \
+         findings here.\n\
+         End with the findings, one per line, exactly in this form:\n\
+         - [blocking] path/to/file.py:42 — the input, what goes wrong, what an attacker gains\n\
+         Use [major] or [minor] for a weakness that is not exploitable as written. If there \
+         is nothing to report, say: No findings.\n\n{diff}"
+    )
+}
+
+// The turn's changes as text: the uncommitted diff in a repository (a
+// turn's edits are committed only after its checks), or else the changed
+// files themselves.
+fn security_review_diff(cwd: &Path, changed: &[String]) -> String {
+    if let Ok(d) = crate::review::review_diff(&crate::review::ReviewRequest::default(), cwd) {
+        if !d.trim().is_empty() {
+            return d;
+        }
+    }
+    let mut out = String::new();
+    for f in changed {
+        let path = cwd.join(f);
+        if tools::is_sensitive(&path) || !path.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        out.push_str(&format!("### {f} (changed this turn)\n```\n{text}\n```\n"));
+        if out.len() > crate::review::MAX_REVIEW_DIFF_BYTES {
+            let cut =
+                config::cut_at_char_boundary(&out, crate::review::MAX_REVIEW_DIFF_BYTES).len();
+            out.truncate(cut);
+            out.push_str("\n…(cut — read the files for the rest)\n");
+            break;
+        }
+    }
+    out
+}
+
+// Whether a finding's path names one of the changed files.
+fn names_changed_file(path: &str, cwd: &Path, changed: &[String]) -> bool {
+    let want = path
+        .trim_start_matches("./")
+        .trim_start_matches("a/")
+        .trim_start_matches("b/");
+    !want.is_empty()
+        && changed.iter().any(|f| {
+            let rel = Path::new(f)
+                .strip_prefix(cwd)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| f.replace('\\', "/"));
+            rel == want || rel.ends_with(&format!("/{want}")) || want.ends_with(&format!("/{rel}"))
+        })
+}
+
+/// The `review` gate's verdict on a reviewer's answer: `Ok(note)` when it
+/// passes, `Err(why)` when it blocks. A blocking finding counts only when it
+/// names a changed file; an answer with neither findings nor "No findings"
+/// is no verdict, and blocks, as a missing scanner does.
+pub(super) fn security_review_verdict(
+    answer: &str,
+    cwd: &Path,
+    changed: &[String],
+) -> Result<String, String> {
+    let findings = crate::review::parse_findings(answer);
+    let clean = answer.to_ascii_lowercase().contains("no findings");
+    if findings.is_empty() && !clean {
+        return Err(
+            "the security review gave no verdict (no findings list and no \
+                    \"No findings\"), so the change is not cleared"
+                .into(),
+        );
+    }
+    let line = |f: &crate::review::Finding| {
+        let at = match (&f.path, f.line) {
+            (Some(p), Some(n)) => format!("{p}:{n} — "),
+            (Some(p), None) => format!("{p} — "),
+            _ => String::new(),
+        };
+        format!("- [{}] {at}{}", f.severity, f.message)
+    };
+    let blocking: Vec<String> = findings
+        .iter()
+        .filter(|f| {
+            f.severity == "blocking"
+                && f.path
+                    .as_deref()
+                    .is_some_and(|p| names_changed_file(p, cwd, changed))
+        })
+        .map(line)
+        .collect();
+    let others: Vec<String> = findings
+        .iter()
+        .filter(|f| !blocking.contains(&line(f)))
+        .map(line)
+        .collect();
+    if !blocking.is_empty() {
+        let mut why = format!(
+            "{} blocking security finding(s) in this turn's changes:\n{}",
+            blocking.len(),
+            blocking.join("\n")
+        );
+        if !others.is_empty() {
+            why.push_str(&format!(
+                "\nOther findings (not blocking):\n{}",
+                others.join("\n")
+            ));
+        }
+        return Err(why);
+    }
+    Ok(if others.is_empty() {
+        "passed (no findings)".into()
+    } else {
+        format!("passed; findings that do not block:\n{}", others.join("\n"))
+    })
+}
+
+/// Runs the `review` gate: a read-only helper with a fresh context reviews
+/// the turn's changes. `Err(why)` blocks the round, as a failing check does.
+pub(super) fn security_review_gate(
+    p: &Provider,
+    perm: Permission,
+    cwd: &Path,
+    depth: usize,
+    changed: &[String],
+) -> Result<String, String> {
+    let diff = security_review_diff(cwd, changed);
+    if diff.trim().is_empty() {
+        return Ok("nothing to review".into());
+    }
+    let input = serde_json::json!({
+        "task": security_review_task(&diff),
+        "role": "researcher",
+        "read_only": true,
+    });
+    let (answer, failed) = spawn_subagent(p, perm, &input, cwd, depth);
+    if failed {
+        return Err(format!(
+            "the security review could not run: {}",
+            answer.trim()
+        ));
+    }
+    security_review_verdict(&answer, cwd, changed)
+}
