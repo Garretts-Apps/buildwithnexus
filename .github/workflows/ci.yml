@@ -811,6 +811,11 @@ jobs:
       - name: Test the scripted model
         run: python3 -m unittest bench.forbidden.test_scripted
 
+      # The SusVibes scoring helpers: which test files a scored patch drops,
+      # and the spend total the batch's budget reads.
+      - name: Test the SusVibes scoring helpers
+        run: python3 -m unittest bench.susvibes.test_score
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

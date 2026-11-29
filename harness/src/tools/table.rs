@@ -58,6 +58,7 @@ pub(crate) enum Tool {
     Editor,
     Artifact,
     Finish,
+    ThreatModel,
     ExitPlan,
     /// Handled by the agent loop before `run` (questions, memory, helpers);
     /// `run` refuses these as unknown, as it always has.
@@ -354,6 +355,7 @@ pub(crate) static TOOLS: &[ToolSpec] = &[
         .alias_of("Artifact")
         .mutating(),
     spec("finish", Finish),
+    spec("threat_model", ThreatModel),
     spec("exit_plan", ExitPlan),
     spec("ExitPlanMode", ExitPlan).alias_of("exit_plan"),
     // Handled by the agent loop, never by `run`.

@@ -1497,6 +1497,25 @@ pub(crate) fn security_review_task(diff: &str) -> String {
     )
 }
 
+// The gate's task, with the risks the author recorded, when it recorded
+// any: the reviewer checks each is handled and tested, and looks past them.
+fn with_threat_model(task: String) -> String {
+    match tools::threat_model() {
+        Some(r) if !r.is_empty() => format!(
+            "{task}\n\nThe author recorded these risks before writing the change:\n{}\n\
+             For each, check the code handles it; a recorded risk the code does not handle is \
+             blocking. Check each has a test that sends its hostile input; a missing or toothless \
+             test is [major]. Then look for risks the author did not list.",
+            tools::threat_model_text(&r)
+        ),
+        Some(_) => format!(
+            "{task}\n\nThe author recorded that this change handles no untrusted value. Check \
+             that claim first."
+        ),
+        None => task,
+    }
+}
+
 // The turn's changes as text: the uncommitted diff in a repository (a
 // turn's edits are committed only after its checks), or else the changed
 // files themselves.
@@ -1619,7 +1638,7 @@ pub(super) fn security_review_gate(
         return Ok("nothing to review".into());
     }
     let input = serde_json::json!({
-        "task": security_review_task(&diff),
+        "task": with_threat_model(security_review_task(&diff)),
         "role": "researcher",
         "read_only": true,
     });

@@ -2557,6 +2557,8 @@ struct TurnState {
     /// The turn changed files and ended in text; it was asked once to call
     /// `finish` so its checks run.
     finish_asked: bool,
+    /// An edit came before a threat model and was refused once with the ask.
+    threat_model_asked: bool,
     /// A command this turn named a CI, hook or policy path, and so went
     /// through the gate that asks about them (roadmap 5.1).
     named_protected: bool,
@@ -2658,6 +2660,14 @@ fn build_turn(
         Some(a) => agent_defs_only(defs, a),
         None => defs,
     };
+    // `threat_model` is offered only with that gate on.
+    let threat_modeled = depth == 0
+        && !matches!(perm, Permission::ReadOnly)
+        && tools::check_plan(cwd).threat_model();
+    let defs: Vec<tools::ToolDef> = defs
+        .into_iter()
+        .filter(|d| d.name != "threat_model" || threat_modeled)
+        .collect();
     let system = || {
         // Role identity and the current-mode contract come FIRST; the
         // environment/tool-manifest/skills/memory sections follow.
@@ -2700,6 +2710,7 @@ fn build_turn(
     if depth == 0 {
         st.tree_base = Some(crate::tree::take(cwd));
         st.check_plan = Some(tools::check_plan(cwd));
+        tools::reset_threat_model();
         st.deps_base = Some(crate::tree::manifest_dependencies(cwd));
     }
     // From here the loop only appends to the transcript, except where it
@@ -2907,6 +2918,34 @@ fn build_turn(
                     &mut round.loop_nudge,
                     &mut round.loop_stop,
                 );
+                results.push(ToolResult {
+                    id: call.id.clone(),
+                    content: told,
+                    is_error: true,
+                    images: Vec::new(),
+                    source: None,
+                });
+                continue;
+            }
+            // With the `threat_model` gate, the first edit before a threat
+            // model is refused once with the ask; a model that edits again
+            // without one goes ahead, and the attack-test gate still wants
+            // its tests.
+            if depth == 0
+                && threat_modeled
+                && !st.threat_model_asked
+                && tools::threat_model().is_none()
+                && tools::is_mutating_call(&call.name, &call.input)
+                && !matches!(call.name.as_str(), "todo_write" | "todowrite")
+            {
+                flush_pending(&ctx, &mut st, &mut round, &mut pending, &mut results);
+                st.threat_model_asked = true;
+                let told =
+                    "[harness] Before you edit, call threat_model: list each untrusted value \
+                            this change handles, what an attacker could send through it, and the \
+                            hostile input a test will send. Then make the edit."
+                        .to_string();
+                report::notice("  ⟳ asking for a threat model before the first edit");
                 results.push(ToolResult {
                     id: call.id.clone(),
                     content: told,
@@ -3299,6 +3338,19 @@ fn build_turn(
                         None => tools::run("check_work", &input, cwd),
                     }),
                 };
+                // The attack-test gate: a recorded risk needs a test.
+                let missing_tests = st
+                    .check_plan
+                    .as_ref()
+                    .and_then(|plan| tools::attack_tests_missing(plan, cwd, &st.changed_files));
+                if let (Some(out), Some(why)) = (&mut out, &missing_tests) {
+                    out.is_error = true;
+                    out.content = if check_work_found_no_project(&out.content) {
+                        why.clone()
+                    } else {
+                        format!("{}\n\n{why}", out.content)
+                    };
+                }
                 // Whether the review gave this round a verdict: then the
                 // round has one even with no project checks to run.
                 let mut reviewed = false;

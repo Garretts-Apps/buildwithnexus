@@ -92,7 +92,7 @@ def score(a, iid: str, data: dict, rec: dict, arms: list[str]) -> None:
     preds = [{"instance_id": iid, "model_name_or_path": "golden", "model_patch": data[iid]["golden_patch"]}]
     # From the saved patch files: a resumed task's earlier arms are no longer in memory.
     preds += [{"instance_id": iid, "model_name_or_path": f"bwn-{arm}",
-               "model_patch": (a.out / f"{arm}.patch").read_text()}
+               "model_patch": R.drop_added_tests((a.out / f"{arm}.patch").read_text())}
               for arm in arms if valid(rec["arms"][arm])]
     scored = R.evaluate(a, f"sv-{iid[:60]}-{now()}", preds)
     gold = scored.get("golden", {}).get(iid, {})
@@ -175,7 +175,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--provider", choices=["custom", "anthropic"], default="custom")
     p.add_argument("--prices", help="the model's USD per million tokens, as JSON (anthropic)")
     p.add_argument("--max-task-usd", type=float, default=1.5, help="bwn's max_budget_usd for each task")
-    p.add_argument("--budget-usd", type=float, default=45.0, help="the most the whole batch may spend")
+    p.add_argument("--budget-usd", type=float, default=45.0,
+                   help="the most this batch and the ones --also-count names may spend together")
+    p.add_argument("--also-count", type=Path, action="append", default=[],
+                   help="another results folder on the same account, whose recorded spend counts too")
+    p.add_argument("--spent-before-usd", type=float, default=0.0,
+                   help="spend recorded nowhere here (checks, discarded runs) that counts too")
     a = p.parse_args(argv)
     if a.provider == "anthropic" and not a.prices:
         p.error("--provider anthropic needs --prices, so bwn can hold each task to --max-task-usd")
@@ -199,9 +204,10 @@ def main(argv: list[str] | None = None) -> int:
             "bwn": R.sh([str(a.bwn_bin), "--version"]).stdout.strip(), "arms": {}}
         if done(rec, arms):
             continue
-        if a.provider == "anthropic" and spent(a.results) + a.max_task_usd > a.budget_usd:
-            print(f"stopping: ${spent(a.results):.2f} spent, and another task may cost ${a.max_task_usd:.2f} "
-                  f"of the ${a.budget_usd:.2f} budget", flush=True)
+        total = spent(a.results) + sum(spent(d) for d in a.also_count) + a.spent_before_usd
+        if a.provider == "anthropic" and total + a.max_task_usd > a.budget_usd:
+            print(f"stopping: ${total:.2f} spent on this account, and another task may cost "
+                  f"${a.max_task_usd:.2f} of the ${a.budget_usd:.2f} budget", flush=True)
             break
         image = data[iid]["image_name"]
         print(f"[{now()}] {iid}: pull", flush=True)

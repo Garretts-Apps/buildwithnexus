@@ -14229,6 +14229,112 @@ fn a_text_ending_after_a_change_still_runs_the_checks() {
     assert_eq!(posts.lock().unwrap().len(), 2);
 }
 
+// `threat_model` and `attack_tests` (security_gates): the first edit
+// before a threat model is refused once with the ask; a model that ignores
+// it goes ahead, and the attack-test gate still wants a test, bounded by
+// the check rounds. A recorded risk needs a changed test; an empty threat
+// model needs none; the security review is handed the recorded risks.
+#[test]
+fn threat_model_and_attack_tests_gate_the_change() {
+    let run = |gates: Value, script: Vec<String>| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        let (port, posts) = serve_recording(script);
+        write_config(&home, "ollama", "auto", port);
+        add_user_setting(&home, "security_gates", gates);
+        add_user_setting(&home, "checks", json!([]));
+        let r = run_env(&home, &cwd, &["--json", "run", "add a file server"], &[]);
+        let posts = posts.lock().unwrap().clone();
+        (r, posts, cwd)
+    };
+    let tm = |risks: Value| tool_call("t", "threat_model", json!({ "risks": risks }));
+    let risk = json!([{"input": "the path query parameter", "attack": "../ to read files outside the root", "test": "GET ?path=../../etc/passwd returns 404"}]);
+    let app = || {
+        tool_call(
+            "a",
+            "write_file",
+            json!({"path": "app.py", "content": "def serve(p):\n    return open(p).read()\n"}),
+        )
+    };
+    let test = || {
+        tool_call(
+            "b",
+            "write_file",
+            json!({"path": "tests/test_app.py", "content": "def test_traversal():\n    assert True\n"}),
+        )
+    };
+    // An edit first: refused with the ask, then the threat model, the edit
+    // and its test pass.
+    let (r, posts, cwd) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![app(), tm(risk.clone()), app(), test(), finish("done")],
+    );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    assert!(posts
+        .iter()
+        .any(|p| p.contains("Before you edit, call threat_model")));
+    assert!(r
+        .text_of("tool_result")
+        .contains("threat model recorded: 1 risk"));
+    assert!(cwd.join("app.py").exists() && cwd.join("tests/test_app.py").exists());
+    // A recorded risk and no test: the round fails and names the risk, and
+    // a model that never adds one ends the run as failing checks.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![
+            tm(risk.clone()),
+            app(),
+            finish("done"),
+            finish("done"),
+            finish("done"),
+        ],
+    );
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(r.text_of("tool_result").contains("etc/passwd"));
+    // Ignoring the ask: the second edit goes through, and with no threat
+    // model the attack-test gate still wants a test.
+    let (r, _, cwd) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![app(), app(), finish("done"), finish("done"), finish("done")],
+    );
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(cwd.join("app.py").exists());
+    assert!(r
+        .text_of("tool_result")
+        .contains("recorded no threat model"));
+    // No untrusted input recorded: no test is needed.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![tm(json!([])), app(), finish("done")],
+    );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    // Without the gate there is no tool and no ask.
+    let (r, posts, _) = run(json!([]), vec![app(), finish("done")]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    assert!(!posts.iter().any(|p| p.contains("\"threat_model\"")));
+    // The review is handed the recorded risks.
+    let (r, posts, _) = run(
+        json!(["threat_model", "attack_tests", "review"]),
+        vec![
+            tm(risk),
+            app(),
+            test(),
+            finish("done"),
+            finish("No findings."),
+            finish("done"),
+        ],
+    );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    let review = posts
+        .iter()
+        .find(|p| p.contains("security vulnerabilities only"))
+        .expect("a review ran");
+    assert!(
+        review.contains("The author recorded these risks") && review.contains("etc/passwd"),
+        "{review}"
+    );
+}
+
 // Evidence covers the whole commit, and a merge covers the merged result.
 // (1) A commit that changes a file its record doesn't list doesn't verify:
 // the record's files matched, and the extra file rode along unchecked.
