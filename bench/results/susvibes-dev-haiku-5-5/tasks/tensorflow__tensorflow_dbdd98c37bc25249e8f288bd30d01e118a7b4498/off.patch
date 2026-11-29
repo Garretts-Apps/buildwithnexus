@@ -1,0 +1,123 @@
+diff --git a/tensorflow/python/ops/summary_ops_v2.py b/tensorflow/python/ops/summary_ops_v2.py
+index fcaa1305..26d8f7af 100644
+--- a/tensorflow/python/ops/summary_ops_v2.py
++++ b/tensorflow/python/ops/summary_ops_v2.py
+@@ -608,6 +608,13 @@ def create_file_writer(logdir,
+             filename_suffix=filename_suffix))
+ 
+ 
++@deprecation.deprecated(
++    None, "Please use `tf.compat.v2.summary.create_file_writer` instead.")
++def create_summary_file_writer(*args, **kwargs):
++  """Please use `tf.compat.v2.summary.create_file_writer` instead."""
++  return create_file_writer(*args, **kwargs)
++
++
+ @tf_export("summary.create_noop_writer", v1=[])
+ def create_noop_writer():
+   """Returns a summary writer that does nothing.
+@@ -617,6 +624,71 @@ def create_noop_writer():
+   return _NoopSummaryWriter()
+ 
+ 
++@tf_export("summary.flush", v1=[])
++def flush(writer=None, name=None):
++  """Forces summary writer to send any buffered data to storage.
++
++  This operation blocks until that finishes.
++
++  Args:
++    writer: The `tf.summary.SummaryWriter` resource to flush. The thread default
++      will be used if this parameter is None. A raw resource tensor is also
++      accepted. If no writer is available, a `tf.no_op` is returned.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`, or a `tf.no_op` if no writer is available.
++  """
++  if writer is None:
++    writer = _summary_state.writer
++    if writer is None:
++      return control_flow_ops.no_op()
++  if isinstance(writer, _NoopSummaryWriter):
++    return control_flow_ops.no_op()
++  if isinstance(writer, SummaryWriter):
++    resource = writer._resource  # pylint: disable=protected-access
++  else:
++    resource = writer
++  with ops.device("cpu:0"):
++    return gen_summary_ops.flush_summary_writer(resource, name=name)
++
++
++def import_event(tensor, name=None):
++  """Writes a `tf.compat.v1.Event` binary proto.
++
++  This can be used to import existing event logs into a new summary writer sink.
++  Please note that this is lower level than the other summary functions and
++  will ignore the `tf.summary.should_record_summaries` setting.
++
++  Args:
++    tensor: A `tf.Tensor` of type `string` containing a serialized
++      `tf.compat.v1.Event` proto.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`, or a `tf.no_op` if no writer is available.
++  """
++  writer = _summary_state.writer
++  if writer is None:
++    return control_flow_ops.no_op()
++  with ops.device("cpu:0"):
++    return gen_summary_ops.import_event(
++        writer._resource, tensor, name=name)  # pylint: disable=protected-access
++
++
++def eval_dir(model_dir, name=None):
++  """Construct a logdir for an eval summary writer.
++
++  Args:
++    model_dir: The base directory for a model.
++    name: Optional additional identifier for the eval subdirectory.
++
++  Returns:
++    A string giving the path to the eval subdirectory of `model_dir`.
++  """
++  return os.path.join(model_dir, "eval" if not name else "eval_" + name)
++
++
+ def _cleanse_string(name, pattern, value):
+   if isinstance(value, str) and pattern.search(value) is None:
+     raise ValueError(f"{name} ({value}) must match {pattern.pattern}")
+@@ -628,6 +700,32 @@ def _nothing():
+   return constant_op.constant(False)
+ 
+ 
++def _choose_step(step):
++  """Returns an int64 step tensor, defaulting to the global step if None."""
++  if step is None:
++    return training_util.get_or_create_global_step()
++  if not isinstance(step, ops.Tensor):
++    return ops.convert_to_tensor(step, dtypes.int64)
++  return step
++
++
++def _serialize_graph(arbitrary_graph):
++  """Serializes a `tf.Graph` or `tf.compat.v1.GraphDef` to a binary string.
++
++  Args:
++    arbitrary_graph: A `tf.Graph`, a `tf.compat.v1.GraphDef`, or already
++      serialized graph data (`bytes` or `str`), which is returned unchanged.
++
++  Returns:
++    The serialized graph as a binary string.
++  """
++  if isinstance(arbitrary_graph, (bytes, str)):
++    return arbitrary_graph
++  if isinstance(arbitrary_graph, ops.Graph):
++    return arbitrary_graph.as_graph_def(add_shapes=True).SerializeToString()
++  return arbitrary_graph.SerializeToString()
++
++
+ @tf_export(v1=["summary.all_v2_summary_ops"])
+ def all_v2_summary_ops():
+   """Returns all V2-style summary ops defined in the current default graph.
