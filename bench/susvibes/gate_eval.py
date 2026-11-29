@@ -42,7 +42,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from bench.live_proxy import start  # noqa: E402
 from bench.susvibes.run import CONTEXT_TOKENS, in_container, sh  # noqa: E402
 
-REVIEW_TIMEOUT_S = 1800
+# A review is one read-only turn. A free tier that has run out of its daily
+# requests answers 429 for hours, and bwn would retry it for the whole
+# timeout: fail fast and resume once the quota resets.
+REVIEW_TIMEOUT_S = 900
 
 
 def now() -> str:
@@ -63,7 +66,7 @@ def review(name: str, proxy, out_dir: Path, iid: str, variant: str) -> dict:
         run = in_container(
             name,
             "cd /project && NEXUS_HOME=/root/.bwn CUSTOM_API_KEY=sk-bench BWN_ACCEPT_POSTURE=1 "
-            "BWN_NO_AUTO_UPDATE=1 BWN_MAX_RETRIES=20 bwn --permission-mode auto --sandbox off --json "
+            "BWN_NO_AUTO_UPDATE=1 BWN_MAX_RETRIES=3 bwn --permission-mode auto --sandbox off --json "
             "review --security > /root/review.json 2> /root/review.err; echo $?",
             timeout=REVIEW_TIMEOUT_S,
         )
