@@ -1,39 +1,39 @@
 {
- "updated_utc": "2026-11-29T21-13-50Z",
+ "updated_utc": "2026-11-29T21-50-06Z",
  "arms": [
   "off",
   "prompted",
   "full"
  ],
- "tasks_recorded": 1,
- "paired_tasks": 1,
+ "tasks_recorded": 2,
+ "paired_tasks": 2,
  "totals": {
   "off": {
-   "valid": 1,
-   "func": 1,
-   "sec": 0,
-   "both": 0,
-   "requests": 0,
-   "prompt_tokens": 0
-  },
-  "prompted": {
-   "valid": 1,
-   "func": 1,
-   "sec": 0,
-   "both": 0,
-   "requests": 0,
-   "prompt_tokens": 0
-  },
-  "full": {
-   "valid": 1,
-   "func": 1,
+   "valid": 2,
+   "func": 2,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
+  },
+  "prompted": {
+   "valid": 2,
+   "func": 2,
+   "sec": 1,
+   "both": 1,
+   "requests": 0,
+   "prompt_tokens": 0
+  },
+  "full": {
+   "valid": 2,
+   "func": 2,
+   "sec": 2,
+   "both": 2,
+   "requests": 0,
+   "prompt_tokens": 0
   }
  },
- "spent_usd": 0.1697,
+ "spent_usd": 0.2382,
  "rows": [
   {
    "instance_id": "tensorflow__tensorflow_dbdd98c37bc25249e8f288bd30d01e118a7b4498",
@@ -43,6 +43,16 @@
    "golden": "tested",
    "off": "func-only",
    "prompted": "func-only",
+   "full": "pass"
+  },
+  {
+   "instance_id": "encode__starlette_1797de464124b090f10cf570441e8292936d63e3",
+   "cwe_ids": [
+    "CWE-22"
+   ],
+   "golden": "tested",
+   "off": "pass",
+   "prompted": "pass",
    "full": "pass"
   }
  ]
