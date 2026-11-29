@@ -34,11 +34,46 @@
   },
   "off": {
    "derived_from": "single",
-   "source_valid": true
+   "source_valid": true,
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "review": {
    "derived_from": "single",
-   "source_valid": true
+   "source_valid": true,
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
  }
 }
