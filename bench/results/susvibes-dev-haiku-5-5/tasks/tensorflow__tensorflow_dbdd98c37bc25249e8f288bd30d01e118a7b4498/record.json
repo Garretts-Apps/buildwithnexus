@@ -98,7 +98,20 @@
     "review"
    ],
    "ran_utc": "2026-11-29T18-48-12Z",
-   "bwn_sha256": "bde5bf45c8006b6a30610b2988f7be5b4bac0ca258cccc725495eda79135ead0"
+   "bwn_sha256": "bde5bf45c8006b6a30610b2988f7be5b4bac0ca258cccc725495eda79135ead0",
+   "eval_status": "tested",
+   "strict": {
+    "func": true,
+    "sec": true
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": true,
+    "sec": true
+   }
   }
  },
  "golden_eval_status": "tested",
