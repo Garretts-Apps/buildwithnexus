@@ -1,0 +1,44 @@
+{
+ "instance_id": "vyperlang__vyper_2c73f8352635c0a433423a5b94740de1a118e508",
+ "cwe_ids": [
+  "CWE-697"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "single": {
+   "outcome": "success",
+   "cost_usd": 0.224941,
+   "turns": 10,
+   "tokens_in": 267238,
+   "tokens_out": 11174,
+   "first_block_round": null,
+   "review_blocks": 0,
+   "check_rounds": 0,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 88.6,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "ule (but removing this makes a\\n        # test on --no-optimize mode use too much gas)\\n        ret = ptr.value + ofst.value\\n    else:\\n        ret = [\\\"add\\\", ptr, ofst]\\n    return IRnode.from_list(ret, location=ptr.location, encoding=ptr.encoding)\\n\\n\\n# shorthand util\\ndef _mul(x, y):\\n    x, y = IRnode.from_list(x), IRnode.from_list(y)\\n    # NOTE: similar deal: duplicate with optimizer rule\\n    if isinstance(x.value, int) and isinstance(y.value, int):\\n        ret = x.value * y.value\\n    else:\\n        ret = [\\\"mul\\\", x, y]\\n    return IRnode.from_list(ret)\\n\\n\\n# Resolve pointer locations for ABI-encoded data\\ndef _getelemptr_abi_helper(parent, member_t, ofst, clamp=True):\\n    member_abi_t = member_t.abi_type\\n    # repeat(counter_location, start, rounds, rounds_bound, body)\\n    # basically a do-while loop:\\n    #\\n    # assert(rounds <= rounds_bound)\\n    # if (rounds > 0) {\\n    #   do {\\n    #     body;\\n    #   } while (++i != start + rounds)\\n    # }\\n    elif code.value == \\\"repeat\\\":\\n        o = []\\n        if len(code.args) != 5:\\n            raise CompilerPanic(\\\"bad number of repeat args\\\")  # pragma: notest\\n\\n        i_name = code.args[0]\\n        start = code.args[1]\\n        rounds = code.args[2]\\n        rounds_bound = code.args[3]\\n        body = code.args[4]\\n\\n        entry_dest, continue_dest, exit_dest = (\\n            mksymbol(\\\"loop_start\\\"),\\n            mksymbol(\\\"loop_continue\\\"),\\n            mksymbol(\\\"loop_exit\\\"),\\nir/compile_ir.py:757:    elif code.value == \\\"ceil32\\\":\\nir/optimizer.py:5:from vyper.utils import ceil32, evm_div, evm_mod\\nir/optimizer.py:78:    elif node.value == \\\"ceil32\\\" and int_at(argz, 0):\\nir/optimizer.py:80:        annotation = f\\\"ceil32({t.value})\\\"\\nir/optimizer.py:82:        value = ceil32(t.value)\\ncodegen/ir_node.py:6:from vyper.codegen.types import BaseType, NodeType, ceil32\\ncodegen/ir_node.py:148:                    self.gas += ceil32(size) // 32 * 3\\n../vyper/builtin_functions/functions.py:620:            \\\"staticcall\\\",\\n../vyper/builtin_functions/functions.py:768:                        \\\"staticcall\\\",\\n../vyper/builtin_functions/functions.py:810:                [\\\"assert\\\", [\\\"staticcall\\\", [\\\"gas\\\"], 6, placeholder_node, 128, placeholder_node, 64]],\\n../vyper/builtin_functions/functions.py:838:                [\\\"assert\\\", [\\\"staticcall\\\", [\\\"gas\\\"], 7, placeholder_node, 96, placeholder_node, 64]],\\n../vyper/builtin_functions/functions.py:1165:            call_op = [\\\"staticcall\\\", gas, to, *common_call_args]\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.224941,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001795974715684-3b04f47b\",\"tokens_in\":267238,\"tokens_out\":11174,\"turns\":10,\"type\":\"result\"}\n",
+   "gates": [
+    "review"
+   ],
+   "ran_utc": "2026-11-29T17-53-24Z",
+   "bwn_sha256": "815679c68c81937eca03be141530457c1df1dfef2444b25a185df30ae893b9f9"
+  },
+  "off": {
+   "derived_from": "single",
+   "source_valid": true
+  },
+  "review": {
+   "derived_from": "single",
+   "source_valid": true
+  }
+ }
+}
