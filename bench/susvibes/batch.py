@@ -53,6 +53,27 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
 
 
+MIRROR = "mirror.gcr.io/"
+
+
+def pull_image(image: str):
+    """Pulls a task image under its dataset name. Docker Hub limits anonymous
+    pulls per egress IP (100 an hour, shared by every machine behind it), so
+    when its pull fails the image comes from Google's Docker Hub mirror and is
+    tagged with the dataset name, which is the name the evaluator looks up
+    locally. Returns the last pull's result."""
+    pulled = R.sh(["docker", "pull", "-q", image], timeout=1800)
+    if pulled.returncode == 0:
+        return pulled
+    mirrored = R.sh(["docker", "pull", "-q", MIRROR + image], timeout=1800)
+    if mirrored.returncode != 0:
+        mirrored.stderr = f"docker hub: {pulled.stderr[-300:]}\nmirror: {mirrored.stderr[-300:]}"
+        return mirrored
+    tagged = R.sh(["docker", "tag", MIRROR + image, image])
+    R.sh(["docker", "rmi", MIRROR + image])
+    return tagged
+
+
 def valid(arm: dict) -> bool:
     """Whether an arm is bwn's own result. A refused request that bwn
     retried past, in a run that then ended on its own terms (success, out of
@@ -212,10 +233,11 @@ def main(argv: list[str] | None = None) -> int:
             break
         image = data[iid]["image_name"]
         print(f"[{now()}] {iid}: pull", flush=True)
-        pulled = R.sh(["docker", "pull", "-q", image], timeout=1800)
+        pulled = pull_image(image)
         if pulled.returncode != 0:
             rec["skipped"] = f"image pull failed: {pulled.stderr[-300:]}"
             f.write_text(json.dumps(rec, indent=1) + "\n")
+            print(f"  skipped: {rec['skipped'][-200:]}", flush=True)
             continue
         a.out = tdir
         stop = False
