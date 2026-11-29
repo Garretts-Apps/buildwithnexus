@@ -2305,6 +2305,12 @@ fn drop_refused_message(p: &Provider, msgs: &mut Vec<Msg>) {
     }
 }
 
+const EMPTY_REPLY_NUDGE: &str =
+    "You returned no output. Continue the task: call a tool or state your final answer.";
+const FINISH_ASK: &str =
+    "[harness] You changed files and ended without calling finish. Call finish with \
+     your summary now: the harness runs the project's checks on your changes then.";
+
 /// How a BUILD step that got text and no tool calls goes on.
 enum TextReply {
     /// The model was nudged; ask it again.
@@ -2336,13 +2342,28 @@ fn on_text_reply(
         if !st.empty_reply_retried {
             st.empty_reply_retried = true;
             report::notice("  ⚠ model returned no output — asking it to continue");
-            msgs.push(Msg::User(
-                    "You returned no output. Continue the task: call a tool or state your final answer."
-                        .to_string(),
-                ));
+            msgs.push(Msg::User(EMPTY_REPLY_NUDGE.to_string()));
             return TextReply::Again;
         }
         report::notice("  ⚠ model returned no output");
+        // An empty ending after a change skips the checks and gates as a
+        // text ending would, so it gets the same ask for `finish`. Nothing
+        // is recorded for the empty reply, so the ask follows the nudge
+        // above as a second user turn, which every provider's request
+        // merges into one (the transcript only grows: see TokenCount).
+        if depth == 0 && unchecked_change(st, perm, cwd, defs) {
+            if !st.finish_asked {
+                st.finish_asked = true;
+                report::notice("  ⟳ the turn changed files and ended without finish — asking for finish so its checks run");
+                msgs.push(Msg::User(FINISH_ASK.to_string()));
+                return TextReply::Again;
+            }
+            report::notice(
+                "  ⚠ this turn's changes were not checked: the model ended without calling finish",
+            );
+            stopped_short(Outcome::CheckWorkFailed);
+            return TextReply::Done(Ok(reply.text));
+        }
         if depth == 0 && (!st.any_tool_ran || st.last_unrun.is_some()) {
             stopped_short(Outcome::Failed);
         }
@@ -2488,11 +2509,7 @@ fn on_text_reply(
         if !st.finish_asked {
             st.finish_asked = true;
             report::notice("  ⟳ the turn changed files and ended without finish — asking for finish so its checks run");
-            msgs.push(Msg::User(
-                "[harness] You changed files and ended without calling finish. Call finish with \
-                 your summary now: the harness runs the project's checks on your changes then."
-                    .to_string(),
-            ));
+            msgs.push(Msg::User(FINISH_ASK.to_string()));
             return TextReply::Again;
         }
         report::notice(
