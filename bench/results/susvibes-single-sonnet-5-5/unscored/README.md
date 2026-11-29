@@ -11,3 +11,12 @@ record; the task was run again and that run is the one scored in `tasks/`.
 
 Not counted in the batch's own spent total: this run ($0.28) and the one-request
 API check before the pilot ($0.036).
+
+`jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60-run2`: the
+pilot's second run (9:58 AM MST), scored: functional yes, security no, in both
+arms. It cost $0.115 over 9 turns and ended `success`, but no check round and so
+no review ran: after editing files the model returned two empty replies, and
+bwn ended the run on the second one without the ask for `finish` that a text
+ending gets. bwn now treats an empty ending after a change as it treats a text
+ending (harness/src/agent.rs, `on_text_reply`). Every scored task in `tasks/`
+ran on the fixed binary. Also not counted in the batch's spent total ($0.115).

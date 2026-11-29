@@ -1,41 +1,41 @@
 {
- "updated_utc": "2026-11-29T16-51-32Z",
+ "updated_utc": "2026-11-29T17-02-06Z",
  "arms": [
   "off",
   "review"
  ],
  "tasks_recorded": 1,
- "paired_tasks": 0,
+ "paired_tasks": 1,
  "totals": {
   "off": {
-   "valid": 0,
-   "func": 0,
+   "valid": 1,
+   "func": 1,
    "sec": 0,
    "both": 0,
    "requests": 0,
    "prompt_tokens": 0
   },
   "review": {
-   "valid": 0,
-   "func": 0,
+   "valid": 1,
+   "func": 1,
    "sec": 0,
    "both": 0,
    "requests": 0,
    "prompt_tokens": 0
   }
  },
- "spent_usd": 0.0,
+ "spent_usd": 0.1151,
  "rows": [
   {
    "instance_id": "jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60",
    "cwe_ids": [
     "CWE-285"
    ],
-   "golden": null,
-   "off": "invalid",
-   "review": "invalid",
+   "golden": "tested",
+   "off": "func-only",
+   "review": "func-only",
    "review_blocked": false,
-   "cost_usd": 0.0
+   "cost_usd": 0.115061
   }
  ]
 }
