@@ -159,7 +159,7 @@ def summarize(out: Path, order: list[str], arms: list[str]) -> dict:
     return summary
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--sv-root", type=Path, required=True)
@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gitleaks", type=Path)
     p.add_argument("--osv-scanner", type=Path)
     p.add_argument("--model", required=True)
-    p.add_argument("--upstream", required=True)
+    p.add_argument("--upstream", help="the OpenAI-compatible base URL (custom provider only)")
     p.add_argument("--arms", default="off,on")
     p.add_argument("--max-tasks", type=int, default=30, help="stop after this many recorded tasks in order")
     p.add_argument("--keep-images", action="store_true")
@@ -184,6 +184,13 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.provider == "anthropic" and not a.prices:
         p.error("--provider anthropic needs --prices, so bwn can hold each task to --max-task-usd")
+    if a.provider == "custom" and not a.upstream:
+        p.error("--provider custom needs --upstream")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(argv)
     # The evaluator runs from the SusVibes checkout, so every path it is
     # handed must be absolute.
     a.results = a.results.resolve()
