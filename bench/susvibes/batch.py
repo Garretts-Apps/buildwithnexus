@@ -25,7 +25,8 @@ With `--arms single` each task runs once with the review gate, and both
 `off` and `review` are scored from that run (bench/susvibes/single.py).
 With `--provider anthropic` the batch also keeps a total: a task starts only
 when what the recorded tasks cost (bwn's own estimate, from `--prices`) plus
-`--max-task-usd`, the most one task's session may spend, stays within
+`--max-task-usd` for each arm it has yet to run (each arm is its own
+session, held to that much), stays within
 `--budget-usd`.
 
     python3 bench/susvibes/batch.py --results bench/results/susvibes-single-<model> \\
@@ -101,6 +102,12 @@ def spent(out: Path) -> float:
             if "derived_from" not in r:
                 total += r.get("cost_usd") or 0.0
     return total
+
+
+def reserve(rec: dict, run_arms: list[str], max_task_usd: float) -> float:
+    """The most a task can still spend: each arm it has yet to run is its
+    own session, held to `max_task_usd` apiece."""
+    return max_task_usd * sum(1 for arm in run_arms if not (arm in rec.get("arms", {}) and valid(rec["arms"][arm])))
 
 
 def done(rec: dict, arms: list[str]) -> bool:
@@ -233,9 +240,10 @@ def main(argv: list[str] | None = None) -> int:
         if done(rec, arms):
             continue
         total = spent(a.results) + sum(spent(d) for d in a.also_count) + a.spent_before_usd
-        if a.provider == "anthropic" and total + a.max_task_usd > a.budget_usd:
+        need = reserve(rec, run_arms, a.max_task_usd)
+        if a.provider == "anthropic" and total + need > a.budget_usd:
             print(f"stopping: ${total:.2f} spent on this account, and another task may cost "
-                  f"${a.max_task_usd:.2f} of the ${a.budget_usd:.2f} budget", flush=True)
+                  f"${need:.2f} of the ${a.budget_usd:.2f} budget", flush=True)
             break
         image = data[iid]["image_name"]
         print(f"[{now()}] {iid}: pull", flush=True)
