@@ -14167,6 +14167,29 @@ fn a_text_ending_after_a_change_still_runs_the_checks() {
         "{}",
         r.text_of("tool_result")
     );
+    // Empty replies after a change are a text ending too: retried once,
+    // then asked for finish, and a third empty reply fails the run.
+    let r = run(vec![write(), text(""), text(""), text("")]);
+    assert_eq!(r.code, Some(7), "{}", r.stderr);
+    assert!(
+        r.text_of("notice").contains("were not checked"),
+        "{}",
+        r.text_of("notice")
+    );
+    let r = run(vec![
+        write(),
+        text(""),
+        text(""),
+        finish("done"),
+        finish("done"),
+        finish("done"),
+    ]);
+    assert_eq!(r.code, Some(7), "{}", r.stderr);
+    assert!(
+        r.text_of("tool_result").contains("FAILED"),
+        "{}",
+        r.text_of("tool_result")
+    );
     // With nothing to check, a text ending is the end.
     let home = tmp("home");
     let cwd = tmp("proj");
