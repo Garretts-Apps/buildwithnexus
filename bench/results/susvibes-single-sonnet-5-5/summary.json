@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-11-29T17-02-06Z",
+ "updated_utc": "2026-11-29T17-17-19Z",
  "arms": [
   "off",
   "review"
@@ -24,7 +24,7 @@
    "prompt_tokens": 0
   }
  },
- "spent_usd": 0.1151,
+ "spent_usd": 0.4355,
  "rows": [
   {
    "instance_id": "jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60",
@@ -35,7 +35,7 @@
    "off": "func-only",
    "review": "func-only",
    "review_blocked": false,
-   "cost_usd": 0.115061
+   "cost_usd": 0.435546
   }
  ]
 }
