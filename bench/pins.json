@@ -5,7 +5,7 @@
       "id": "bwn",
       "manager": "npm",
       "package": "buildwithnexus",
-      "version": "0.21.0",
+      "version": "0.22.0",
       "bins": [
         "bwn",
         "buildwithnexus"
@@ -84,14 +84,14 @@
       "display": "bwn native",
       "install": "bwn",
       "launch": "native",
-      "version_expect": "buildwithnexus 0.21.0"
+      "version_expect": "buildwithnexus 0.22.0"
     },
     {
       "id": "bwn-npm",
       "display": "bwn (npm)",
       "install": "bwn",
       "bin": "bwn",
-      "version_expect": "buildwithnexus 0.21.0"
+      "version_expect": "buildwithnexus 0.22.0"
     },
     {
       "id": "claude",
