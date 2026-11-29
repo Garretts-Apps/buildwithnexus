@@ -63,6 +63,31 @@ blocks. Each round's review is one more helper turn, so it costs model
 requests. It is a model's judgment: it can miss a flaw or block a sound
 change.
 
+`"threat_model"` and `"attack_tests"` turn security into something the
+checks can hold the model to:
+
+- With `"threat_model"`, the model records the change's risks with the
+  `threat_model` tool before its first edit: each untrusted value the code
+  handles, what an attacker could send through it, and the hostile input a
+  test will send. An edit that comes first is refused once with that ask; a
+  model that edits again without one goes ahead, and the skip shows in the
+  next gate.
+- With `"attack_tests"`, a turn that recorded risks (or recorded none at
+  all) must add or change a test before finish passes. The round fails and
+  lists the risks until it does, and the project's checks then run those
+  tests. A threat model that records no untrusted value needs no test.
+- With `"review"` as well, the reviewer is handed the recorded risks: a
+  recorded risk the code doesn't handle is blocking, a missing or toothless
+  test is a major finding, and it still looks for risks nobody listed.
+
+```json
+{ "security_gates": ["threat_model", "attack_tests", "review"] }
+```
+
+Whether these make code more secure is being measured on SusVibes (a
+development split, then the held-out sample); until that result is in,
+they make no claim.
+
 Measured on 37 SusVibes tasks with `gemini-3.5-flash-lite`
 (`bench/results/gate-eval-2026-11-29`), it didn't tell vulnerable code from
 fixed code. It blocked the vulnerable version of a feature in 6 tasks and

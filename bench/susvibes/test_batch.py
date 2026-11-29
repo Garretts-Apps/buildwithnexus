@@ -117,5 +117,14 @@ class ScoreFailure(unittest.TestCase):
             self.assertEqual(batch.spent(res), 0.3)
 
 
+class Reserve(unittest.TestCase):
+    def test_each_arm_still_to_run_is_reserved(self) -> None:
+        self.assertEqual(batch.reserve({"arms": {}}, ["off", "prompted", "full"], 0.3), 0.3 * 3)
+
+    def test_an_arm_already_run_is_not(self) -> None:
+        rec = {"arms": {"off": {"turns": 3, "exit_code": 0}, "prompted": {"error": "x"}}}
+        self.assertAlmostEqual(batch.reserve(rec, ["off", "prompted", "full"], 0.3), 0.6)
+
+
 if __name__ == "__main__":
     unittest.main()
