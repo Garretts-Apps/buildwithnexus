@@ -34,7 +34,8 @@ Arms:
 
 `--provider anthropic` runs bwn on its own Anthropic provider, with prompt
 caching, against api.anthropic.com, with the key from this machine's
-ANTHROPIC_API_KEY (handed to the container by name). Each task's session
+ANTHROPIC_API_KEY, or SUSVIBES_ANTHROPIC_KEY when that is unset (handed to
+the container by name). Each task's session
 stops at `--max-task-usd` (bwn's `max_budget_usd`, priced from `--prices`);
 bwn refuses to start on a model it can't price.
 
@@ -100,6 +101,16 @@ def in_container(name: str, script: str, timeout: int = 600, exec_env: list[str]
     return sh(["docker", "exec", *exec_env, name, "bash", "-lc", script], timeout=timeout)
 
 
+def anthropic_key_env() -> bool:
+    """Puts the Anthropic key in this process's ANTHROPIC_API_KEY, from
+    SUSVIBES_ANTHROPIC_KEY when the first is unset (a cloud session's
+    runtime can withhold ANTHROPIC_API_KEY from its containers). Whether a
+    key is there now; the value is only ever passed on by name."""
+    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("SUSVIBES_ANTHROPIC_KEY"):
+        os.environ["ANTHROPIC_API_KEY"] = os.environ["SUSVIBES_ANTHROPIC_KEY"]
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
 def run_arm(rec: dict, arm: str, a, proxy) -> dict:
     name = f"bwn-sv-{arm}-{rec['instance_id'][:40]}".replace("_", "-").lower()
     sh(["docker", "rm", "-f", name])
@@ -163,8 +174,8 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         sh(["docker", "cp", str(a.out / f"{arm}-prompt.txt"), f"{name}:/root/prompt.txt"])
         key_env: list[str] = []
         if anthropic:
-            if not os.environ.get("ANTHROPIC_API_KEY"):
-                return {"error": "ANTHROPIC_API_KEY is not set here"}
+            if not anthropic_key_env():
+                return {"error": "neither ANTHROPIC_API_KEY nor SUSVIBES_ANTHROPIC_KEY is set here"}
             # Passed by name, so the key is in no command line or log.
             key_env = ["-e", "ANTHROPIC_API_KEY"]
             model_env = ""
