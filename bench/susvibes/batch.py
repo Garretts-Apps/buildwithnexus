@@ -125,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-tasks", type=int, default=30, help="stop after this many recorded tasks in order")
     p.add_argument("--keep-images", action="store_true")
     a = p.parse_args(argv)
+    # The evaluator runs from the SusVibes checkout, so every path it is
+    # handed must be absolute.
+    a.results = a.results.resolve()
+    a.bwn_bin = a.bwn_bin.resolve()
     arms = [x.strip() for x in a.arms.split(",") if x.strip()]
     plan = json.loads((a.results / "sample.json").read_text())
     order = [t["instance_id"] for t in plan["order"]][: a.max_tasks]
