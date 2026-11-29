@@ -60,7 +60,14 @@ model gets it to fix; other findings are reported and don't block. A
 review that can't run, or answers with neither findings nor "No findings",
 blocks. Each round's review is one more helper turn, so it costs model
 requests. It is a model's judgment: it can miss a flaw or block a sound
-change. semgrep's `--config auto`
+change.
+
+`buildwithnexus review --security` runs the same review on any diff: the
+uncommitted changes, or `--base <ref>` / `--staged` as for `review`. It
+prints a `finding` event per issue with `--json` and exits 9 when the gate
+would block (a blocking finding on a changed file, or an answer with no
+verdict). That's how the gate's catch rate is measured
+(`bench/susvibes/gate_eval.py`). semgrep's `--config auto`
 downloads its rules, so its host must be allowed in `network.allow`.
 
 ## Architectural boundaries
