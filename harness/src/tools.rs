@@ -3631,6 +3631,11 @@ fn is_script_command(p: &Path) -> bool {
 
 fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<PathBuf> {
     let home = crate::config::user_home().map(|h| h.to_string_lossy().into_owned());
+    // The shell expands only unquoted glob characters, so a quoted `.*` (a
+    // sed or grep expression: `sed 's/ - .*//'`) names no file. Glob words
+    // are matched against the sensitive names only when the command has an
+    // unquoted glob, or can't be split into words at all.
+    let globs = shell_words(cmd).is_none_or(|ws| ws.iter().any(|w| w.pattern.is_some()));
     for raw in cmd.split(|c: char| {
         c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`')
     }) {
@@ -3645,9 +3650,10 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
         {
             let names = path_names(Path::new(win), true);
             if sensitive_names(&names, true, false)
-                || names
-                    .iter()
-                    .any(|n| n.contains(['*', '?', '[']) && glob_component_is_sensitive(n))
+                || (globs
+                    && names
+                        .iter()
+                        .any(|n| n.contains(['*', '?', '[']) && glob_component_is_sensitive(n)))
             {
                 return Some(PathBuf::from(win));
             }
@@ -3687,7 +3693,7 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
         if is_sensitive_for(&p, windows) {
             return Some(p);
         }
-        if tok.contains(['*', '?', '[']) {
+        if globs && tok.contains(['*', '?', '[']) {
             let hit = p.components().any(|c| match c {
                 std::path::Component::Normal(n) => {
                     let n = n.to_string_lossy().to_lowercase();

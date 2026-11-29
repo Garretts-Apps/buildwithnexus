@@ -242,6 +242,29 @@ fn sensitive_paths() {
     }
 }
 
+// A quoted glob is a pattern the program reads (sed, grep), not a path the
+// shell expands; an unquoted one still names the stores it matches.
+#[cfg(unix)]
+#[test]
+fn a_quoted_glob_is_not_a_sensitive_path() {
+    let cwd = Path::new("/project");
+    for cmd in [
+        "sed -E 's/ - .*//' notes.txt",
+        "pip list | sed 's|.*/bin/||'",
+        "grep -E \"^.*$\" setup.py",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_none(), "{cmd}");
+    }
+    for cmd in [
+        "cat ~/.*",
+        "ls /project/.*",
+        "cat '/root/.ssh/id_rsa'",
+        "sed 's/x/y/' ~/.s?h/id_rsa",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_some(), "{cmd}");
+    }
+}
+
 #[test]
 fn non_sensitive_paths() {
     for p in [

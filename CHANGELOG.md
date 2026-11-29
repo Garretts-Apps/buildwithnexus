@@ -35,6 +35,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **A quoted glob is not a sensitive path.** The sensitive-path check split
+  commands on spaces and read a sed or grep expression such as
+  `sed -E 's/ - .*//'` as the glob `.*`, which matches `.ssh` and `.env`, so
+  the command was refused and no allow rule could pass it. The shell expands
+  only unquoted globs, so a quoted one is now left to the program; `cat ~/.*`
+  and literal paths such as `cat '/root/.ssh/id_rsa'` are still refused.
 - **A review that blocks and then passes ends the run as a pass** with
   `"checks": []`. With no project checks, the later round's verdict was
   dropped and the earlier block stood (exit 7).
