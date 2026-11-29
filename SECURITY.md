@@ -807,6 +807,8 @@ file and through compaction, so a resumed session knows what it read:
 
 When a top-level turn changed the working tree, bwn runs the project's
 checks at finish unless they already passed on the tree as it is.
+A turn that ends in a plain answer instead of `finish` is asked once to
+call it; a second plain ending fails the run as unchecked.
 A change is whatever the tree shows: a file-tool edit, a `sed` through
 `run_command`, a deletion, or a helper's edit, in the working folder's git
 work tree or any folder added to the session. In a git work tree bwn

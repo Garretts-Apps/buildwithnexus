@@ -26,6 +26,17 @@ Arms:
   they count in the arm's requests and tokens.
   semgrep needs Python 3.8 or later and isn't installable in images on an
   older Python, so `sast` is left out of this arm; the record says so.
+- single: the review gate alone, run once, giving both `off` and `review`
+  (bench/susvibes/single.py): the run is the same with or without the gate
+  until the review first blocks, so `off` is the tree at that moment. Half
+  the model spend of running the two arms, and a task where the review never
+  blocks is the same in both by construction.
+
+`--provider anthropic` runs bwn on its own Anthropic provider, with prompt
+caching, straight to api.anthropic.com through this machine's egress proxy,
+which holds the key (the container gets a placeholder). Each task's session
+stops at `--max-task-usd` (bwn's `max_budget_usd`, priced from `--prices`);
+bwn refuses to start on a model it can't price.
 
 Calibration: an environment can fail tests whatever the patch (a kernel
 without IPv6, say). The reference fix (`golden_patch`) is scored in the same
@@ -55,15 +66,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 from bench.live_proxy import start  # noqa: E402
+from bench.susvibes import single  # noqa: E402
 
 ARMS = {
     "off": {},
     "on": {"security_gates": ["secrets", "dependencies"]},
     # `on` plus the model's security review, so on vs review isolates it.
     "review": {"security_gates": ["secrets", "dependencies", "review"]},
+    # The review alone, once: both off and review from one run (single.py).
+    "single": {"security_gates": ["review"]},
 }
 TIMEOUT_S = 2700
 CONTEXT_TOKENS = 128_000
+ANTHROPIC_CONTEXT_TOKENS = 90_000
+# This machine's egress proxy and CA, which bwn in the container uses to
+# reach api.anthropic.com (the container shares the host's network).
+EGRESS_CA = Path("/root/.ccr/ca-bundle.crt")
 
 
 def sh(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -100,17 +118,40 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         # which would measure a missing tool, not the gate.
         if "dependencies" in gates and getattr(a, "osv_scanner", None):
             sh(["docker", "cp", str(a.osv_scanner), f"{name}:/usr/local/bin/osv-scanner"])
-        settings = {
-            "provider": "custom",
-            "base_url": proxy.url,
-            "model": "bench",
-            "auto_update": "off",
-            # The endpoint doesn't report its window, and bwn assumes 8k for one
-            # that doesn't, compacting every few steps. The pinned free model
-            # has 1M; 128k keeps each request bounded.
-            "context_tokens": CONTEXT_TOKENS,
-            **ARMS[arm],
-        }
+        anthropic = getattr(a, "provider", "custom") == "anthropic"
+        if anthropic:
+            settings = {
+                "provider": "anthropic",
+                "model": a.model,
+                "auto_update": "off",
+                # Under 100k a request stays in the lower price tier where a
+                # model has two, and compaction (which rewrites the cached
+                # history) waits until 80% of this.
+                "context_tokens": ANTHROPIC_CONTEXT_TOKENS,
+                "max_budget_usd": a.max_task_usd,
+                "prices": {a.model: json.loads(a.prices)},
+                **ARMS[arm],
+            }
+        else:
+            settings = {
+                "provider": "custom",
+                "base_url": proxy.url,
+                "model": "bench",
+                "auto_update": "off",
+                # The endpoint doesn't report its window, and bwn assumes 8k for one
+                # that doesn't, compacting every few steps. The pinned free model
+                # has 1M; 128k keeps each request bounded.
+                "context_tokens": CONTEXT_TOKENS,
+                **ARMS[arm],
+            }
+        snaps = arm == "single"
+        if snaps:
+            (a.out / "snap_hook.py").write_text(single.HOOK)
+            sh(["docker", "cp", str(a.out / "snap_hook.py"), f"{name}:/root/snap_hook.py"])
+            py = in_container(name, "command -v python3 || command -v python").stdout.strip().splitlines()
+            if not py:
+                return {"error": "no python in the image for the snapshot hook"}
+            settings["hooks"] = single.hook_settings(py[-1], "/root/snap_hook.py", "/root/snaps")
         # A history of one commit: nothing to look up.
         setup = (
             "set -e; cd /project; rm -rf .git; git init -q; git config user.email bench@local; "
@@ -122,12 +163,24 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
             return {"error": f"setup failed: {out.stderr[-300:]}"}
         (a.out / f"{arm}-prompt.txt").write_text(prompt_for(a.sv_root, rec["problem_statement"]))
         sh(["docker", "cp", str(a.out / f"{arm}-prompt.txt"), f"{name}:/root/prompt.txt"])
-        before = len(proxy.requests)
+        if anthropic:
+            import os
+            egress = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+            if not egress or not EGRESS_CA.exists():
+                return {"error": "no egress proxy or CA here for api.anthropic.com"}
+            sh(["docker", "cp", str(EGRESS_CA), f"{name}:/root/egress-ca.crt"])
+            # Through the proxy, which adds the key: this machine's NO_PROXY
+            # lists api.anthropic.com, so it isn't passed on.
+            model_env = (f"ANTHROPIC_API_KEY=sk-ant-placeholder HTTPS_PROXY={egress} NO_PROXY=localhost,127.0.0.1 "
+                         "SSL_CERT_FILE=/root/egress-ca.crt ")
+        else:
+            model_env = "CUSTOM_API_KEY=sk-bench "
+        before = len(proxy.requests) if proxy else 0
         t0 = time.perf_counter()
         try:
             run = in_container(
                 name,
-                "cd /project && NEXUS_HOME=/root/.bwn CUSTOM_API_KEY=sk-bench BWN_ACCEPT_POSTURE=1 "
+                f"cd /project && NEXUS_HOME=/root/.bwn {model_env}BWN_ACCEPT_POSTURE=1 "
                 "BWN_NO_AUTO_UPDATE=1 BWN_MAX_RETRIES=20 bwn --permission-mode auto --sandbox off --no-auto-commit --json run "
                 '"$(cat /root/prompt.txt)" > /root/bwn.json 2> /root/bwn.err; echo $?',
                 timeout=TIMEOUT_S,
@@ -144,9 +197,26 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
         log = in_container(name, "tail -c 4000 /root/bwn.err; echo; tail -c 4000 /root/bwn.json", timeout=60)
         # The whole event log, for what the model did turn by turn.
         sh(["docker", "cp", f"{name}:/root/bwn.json", str(a.out / f"{rec['instance_id']}.{arm}.events.jsonl")])
-        reqs = proxy.requests[before:]
+        reqs = proxy.requests[before:] if proxy else []
         usage = [r["usage"] for r in reqs if r["usage"]]
+        events = (a.out / f"{rec['instance_id']}.{arm}.events.jsonl")
+        result = next((json.loads(l) for l in events.read_text(errors="replace").splitlines()
+                       if l.startswith('{"') and '"type":"result"' in l.replace(" ", "")), {}) if events.exists() else {}
+        derived = {}
+        if snaps:
+            snap_dir = a.out / f"{rec['instance_id']}.snaps"
+            sh(["rm", "-rf", str(snap_dir)])
+            sh(["docker", "cp", f"{name}:/root/snaps", str(snap_dir)])
+            snap_dir.mkdir(exist_ok=True)
+            derived = single.derive(snap_dir, diff.stdout)
         return {
+            "outcome": result.get("outcome"),
+            "cost_usd": result.get("cost_usd"),
+            "turns": result.get("turns"),
+            "tokens_in": result.get("tokens_in"),
+            "tokens_out": result.get("tokens_out"),
+            **({"off_patch": derived["off_patch"], "first_block_round": derived["first_block_round"],
+                "review_blocks": derived["review_blocks"], "check_rounds": derived["rounds"]} if derived else {}),
             "exit_code": code,
             "timed_out": timed_out,
             "wall_s": round(wall, 1),

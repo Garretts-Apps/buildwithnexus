@@ -41,7 +41,8 @@ parses and holds no finding; a scanner that crashed fails.
 ```
 
 `"security_gates"` adds scanners every change must pass, each read from its
-report: `"secrets"` (gitleaks, on every change), `"dependencies"`
+report: `"secrets"` (gitleaks, on every change; a finding counts when it is in
+a file the turn changed), `"dependencies"`
 (osv-scanner, when a manifest or lockfile changed), `"sast"` (semgrep over
 the changed files, warnings and errors block), `"config"` (`trivy config`,
 when a Dockerfile, Terraform, Kubernetes or CI file changed) and `"sbom"`

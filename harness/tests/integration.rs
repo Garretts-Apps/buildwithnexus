@@ -12590,7 +12590,7 @@ fn invariant_sd1_secret_and_dependency_gates_block_and_a_missing_scanner_blocks(
         "gitleaks",
         &format!(
             r#"out=""; while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out="$2"; shift; done
-if grep -rqs {marker} . ; then echo '[{{"RuleID":"aws-access-token","File":"x"}}]' > "$out"; else echo '[]' > "$out"; fi"#
+f=$(grep -rls {marker} . | head -1); if [ -n "$f" ]; then echo "[{{\"RuleID\":\"aws-access-token\",\"File\":\"$f\"}}]" > "$out"; else echo '[]' > "$out"; fi"#
         ),
     );
     stub(
@@ -12640,6 +12640,11 @@ if grep -qs vulnerable-pkg package.json; then echo '{"results":[{"packages":[{"p
         true,
         &none,
     );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    // A key a file held before the turn (a test fixture) doesn't block a
+    // change elsewhere: the gate judges the turn's changes.
+    let fixture = |c: &Path| std::fs::write(c.join("fixture.txt"), &seeded).unwrap();
+    let (r, _) = run_gated(edit("notes.txt", "n"), json!(["secrets"]), true, &fixture);
     assert!(r.success, "{}", r.text_of("tool_result"));
     let pkg = |c: &Path| std::fs::write(c.join("package.json"), r#"{"name":"p"}"#).unwrap();
     let script = vec![
@@ -14107,6 +14112,10 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     let (r, _) = run_reviewed(&["Checked the handler. No findings."]);
     assert!(r.success, "{}", r.text_of("tool_result"));
     assert!(r.text_of("tool_result").contains("security review: passed"));
+    // A review that blocks and then passes ends the run as a pass, though
+    // there are no project checks to give the round a verdict of their own.
+    let (r, _) = run_reviewed(&[blocking, "Checked again. No findings."]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
     // No verdict blocks.
     let (r, _) = run_reviewed(&["looks fine", "looks fine", "looks fine"]);
     assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
@@ -14114,6 +14123,59 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     // A blocking finding on a file the turn didn't change is reported, not blocking.
     let (r, _) = run_reviewed(&["- [blocking] other/legacy.py:9 — old issue"]);
     assert!(r.success, "{}", r.text_of("tool_result"));
+}
+
+// A turn that changes files and ends in plain text, not `finish`, doesn't
+// skip its checks: it is asked once to call finish, and a second text
+// ending fails the run as unchecked. Calling finish runs the checks.
+#[test]
+fn a_text_ending_after_a_change_still_runs_the_checks() {
+    let run = |script: Vec<String>| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        let (port, _) = serve_recording(script);
+        write_config(&home, "ollama", "auto", port);
+        add_user_setting(&home, "checks", json!(["exit 1"]));
+        run_env(&home, &cwd, &["--json", "run", "add app.py"], &[])
+    };
+    let write = || {
+        tool_call(
+            "w",
+            "write_file",
+            json!({"path": "app.py", "content": "x = 1\n"}),
+        )
+    };
+    // Text twice: unchecked, so the run fails.
+    let r = run(vec![write(), text("All done."), text("All done.")]);
+    assert_eq!(r.code, Some(7), "{}", r.stderr);
+    assert!(
+        r.text_of("notice").contains("were not checked"),
+        "{}",
+        r.text_of("notice")
+    );
+    // Asked for finish, it calls it, and the failing check fails the run.
+    let r = run(vec![
+        write(),
+        text("All done."),
+        finish("done"),
+        finish("done"),
+        finish("done"),
+    ]);
+    assert_eq!(r.code, Some(7), "{}", r.stderr);
+    assert!(
+        r.text_of("tool_result").contains("FAILED"),
+        "{}",
+        r.text_of("tool_result")
+    );
+    // With nothing to check, a text ending is the end.
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    let (port, posts) = serve_recording(vec![write(), text("All done.")]);
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "checks", json!([]));
+    let r = run_env(&home, &cwd, &["--json", "run", "add app.py"], &[]);
+    assert!(r.success, "{}", r.stderr);
+    assert_eq!(posts.lock().unwrap().len(), 2);
 }
 
 // Evidence covers the whole commit, and a merge covers the merged result.

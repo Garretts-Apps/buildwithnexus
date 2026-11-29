@@ -24,6 +24,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the background work forked, `bg merge` runs the project's checks on the
   merged tree before committing the merge, and leaves nothing behind if
   they fail. Each side could pass alone and break together.
+- **A turn that ends in plain text still runs its checks.** The project's
+  checks and the security gates ran when the model called `finish`; a model
+  that changed files and ended with a plain answer skipped them, and a
+  headless run reported success. bwn now asks it once to call `finish`, and
+  a second plain ending fails the run (exit 7) as unchecked. Nothing changes
+  when there is nothing to check.
+- **The secrets gate judges the turn's changes.** gitleaks scans the whole
+  tree, so a fake key in a test fixture blocked every change in that
+  repository. Only findings in files the turn changed count now.
+
+### Fixed
+- **A review that blocks and then passes ends the run as a pass** with
+  `"checks": []`. With no project checks, the later round's verdict was
+  dropped and the earlier block stood (exit 7).
 
 ### Added
 - **A model security review as a gate.** `"security_gates": ["review"]`
@@ -43,6 +57,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and deleting its image before the next, and resumes where a quota stop
   left off. An arm the upstream refused is recorded as invalid, not as a
   failure.
+- **Both arms of the review comparison from one run.** `--arms single`
+  runs each SusVibes task once with the review gate. A run with the gate
+  and one without see the same text until the review first blocks, so the
+  gate-off result is the tree at that moment (`bench/susvibes/single.py`,
+  checked in CI against a real gate-off run). Half the model spend of two
+  runs, and a task the review never blocks is the same in both arms.
+  `--provider anthropic` runs bwn's own Anthropic provider with prompt
+  caching; each task stops at `--max-task-usd` and the batch at
+  `--budget-usd`.
 
 ## [0.22.0] - 2026-11-28
 
