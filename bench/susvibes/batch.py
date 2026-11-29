@@ -261,12 +261,15 @@ def main(argv: list[str] | None = None) -> int:
                       flush=True)
                 stop = r.get("refused_requests", 0) > 0 or not r.get("model_requests")
                 break
+        for r in rec["arms"].values():
+            r.pop("patch", None)
+        # Saved before scoring, so a run that was paid for survives an
+        # evaluator failure and a rerun only scores it.
+        f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
         if all(arm in rec["arms"] and valid(rec["arms"][arm]) for arm in arms):
             print(f"[{now()}] {iid}: score", flush=True)
             score(a, iid, data, rec, arms)
-        for r in rec["arms"].values():
-            r.pop("patch", None)
-        f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
+            f.write_text(json.dumps(rec, indent=1, default=str) + "\n")
         if not a.keep_images:
             R.sh(["docker", "rmi", "-f", image])
             R.sh(["docker", "image", "prune", "-f"])
