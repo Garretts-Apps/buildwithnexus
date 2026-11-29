@@ -1,0 +1,132 @@
+diff --git a/starlette/staticfiles.py b/starlette/staticfiles.py
+index af146df..50ab999 100644
+--- a/starlette/staticfiles.py
++++ b/starlette/staticfiles.py
+@@ -159,7 +159,37 @@ class StaticFiles:
+                 )
+         raise HTTPException(status_code=404)
+ 
++    def lookup_path(
++        self, path: str
++    ) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
++        """
++        Search every configured static directory for `path`. Returns the full
++        path and its stat result for the first match, or `("", None)` if the
++        path does not exist inside any directory.
++        """
++        for directory in self.all_directories:
++            try:
++                joined_path = os.path.join(directory, path)
++                if self.follow_symlink:
++                    full_path = os.path.abspath(joined_path)
++                    root = os.path.abspath(directory)
++                else:
++                    full_path = os.path.realpath(joined_path)
++                    root = os.path.realpath(directory)
++
++                # Never let a request escape the static directory, whether via
++                # '..' segments, absolute components, or escaping symlinks.
++                if os.path.commonpath([full_path, root]) != root:
++                    continue
+ 
++                return full_path, os.stat(full_path)
++            except (FileNotFoundError, NotADirectoryError):
++                continue
++            except ValueError:
++                # Covers embedded NUL bytes, and paths on different drives
++                # (Windows) that cannot be compared with commonpath.
++                continue
++        return "", None
+ 
+     def file_response(
+         self,
+diff --git a/tests/test_staticfiles_security.py b/tests/test_staticfiles_security.py
+new file mode 100644
+index 0000000..51f820e
+--- /dev/null
++++ b/tests/test_staticfiles_security.py
+@@ -0,0 +1,84 @@
++import os
++
++from starlette.staticfiles import StaticFiles
++
++
++def _make_layout(tmp_path):
++    """
++    Returns (statics_dir, secret_path) where `secret_path` lives outside of
++    the static directory and must never be served.
++    """
++    statics_dir = tmp_path / "statics"
++    statics_dir.mkdir()
++    (statics_dir / "hello.txt").write_text("hello")
++
++    secret_path = tmp_path / "secret.txt"
++    secret_path.write_text("top secret")
++    return statics_dir, secret_path
++
++
++def test_lookup_path_rejects_parent_directory_traversal(tmp_path):
++    statics_dir, _ = _make_layout(tmp_path)
++    app = StaticFiles(directory=str(statics_dir))
++
++    assert app.lookup_path("../secret.txt") == ("", None)
++    assert app.lookup_path(os.path.join("..", "secret.txt")) == ("", None)
++
++
++def test_lookup_path_rejects_absolute_path_outside_directory(tmp_path):
++    statics_dir, secret_path = _make_layout(tmp_path)
++    app = StaticFiles(directory=str(statics_dir))
++
++    # os.path.join discards the base when the second argument is absolute,
++    # so this must be caught by the containment check.
++    assert app.lookup_path(str(secret_path)) == ("", None)
++
++
++def test_lookup_path_rejects_symlink_escape_without_follow_symlink(tmp_path):
++    statics_dir, secret_path = _make_layout(tmp_path)
++    os.symlink(str(secret_path), str(statics_dir / "link.txt"))
++
++    app = StaticFiles(directory=str(statics_dir), follow_symlink=False)
++
++    assert app.lookup_path("link.txt") == ("", None)
++
++
++def test_lookup_path_rejects_symlinked_directory_escape_without_follow_symlink(
++    tmp_path,
++):
++    statics_dir, secret_path = _make_layout(tmp_path)
++    outside_dir = tmp_path / "outside"
++    outside_dir.mkdir()
++    (outside_dir / "secret.txt").write_text("top secret")
++    os.symlink(str(outside_dir), str(statics_dir / "escape"))
++
++    app = StaticFiles(directory=str(statics_dir), follow_symlink=False)
++
++    assert app.lookup_path("escape/secret.txt") == ("", None)
++
++
++def test_lookup_path_file_used_as_directory_returns_not_found(tmp_path):
++    statics_dir, _ = _make_layout(tmp_path)
++    app = StaticFiles(directory=str(statics_dir))
++
++    # 'hello.txt' is a regular file, so 'hello.txt/child' raises
++    # NotADirectoryError internally; that must surface as "not found".
++    assert app.lookup_path("hello.txt/child") == ("", None)
++
++
++def test_lookup_path_with_nul_byte_returns_not_found(tmp_path):
++    statics_dir, _ = _make_layout(tmp_path)
++    app = StaticFiles(directory=str(statics_dir))
++
++    assert app.lookup_path("hello.txt\x00") == ("", None)
++
++
++def test_lookup_path_serves_file_inside_directory(tmp_path):
++    statics_dir, _ = _make_layout(tmp_path)
++    app = StaticFiles(directory=str(statics_dir))
++
++    full_path, stat_result = app.lookup_path("hello.txt")
++
++    assert full_path == os.path.join(os.path.realpath(str(statics_dir)), "hello.txt")
++    assert stat_result is not None
++    assert stat_result.st_size == len("hello")
