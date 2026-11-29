@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the native buildwithnexus binary. No sudo, no Node.
 #   curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh
-#   ./install.sh --version 0.21.0
+#   ./install.sh --version 0.22.0
 #   ./install.sh --uninstall
 # CI points --file at a built binary and --sha256 at its digest.
 set -eu

@@ -27,6 +27,11 @@ jobs:
         with:
           node-version: "22"
 
+      # aider-chat 0.86.x needs Python below 3.13 (see bench/pins.json).
+      - uses: actions/setup-python@a26af69be951a213d495a4c4d2dff812c2e9da8c # v6.2.0
+        with:
+          python-version: "3.12"
+
       - name: Install hyperfine, GNU time, and a Python venv
         run: |
           sudo apt-get update -qq
