@@ -22,7 +22,7 @@ def activity(lines: list[str]) -> dict:
     tests: set[str] = set()
     out = {"threat_model_asked": False, "threat_model_calls": 0, "check_rounds": 0,
            "attack_test_failures": 0, "attack_tests_ran": 0, "attack_tests_unrunnable": 0,
-           "reviews": 0, "review_blocks": 0}
+           "reviews": 0, "review_blocks": 0, "empty_replies": 0, "refusals": 0}
     for e in ev:
         t = e.get("type")
         if t == "notice":
@@ -31,6 +31,10 @@ def activity(lines: list[str]) -> dict:
                 out["threat_model_asked"] = True
             if "security review of this turn's changes" in m:
                 out["reviews"] += 1
+            if "model returned no output" in m:
+                out["empty_replies"] += 1
+            if "refusal" in m.lower() or "declined" in m.lower():
+                out["refusals"] += 1
         elif t == "tool_call" and e.get("name") == "threat_model":
             out["threat_model_calls"] += 1
             risks = len([r for r in (e.get("input") or {}).get("risks") or [] if (r or {}).get("input")])

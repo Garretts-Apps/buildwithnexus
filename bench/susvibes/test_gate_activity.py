@@ -26,6 +26,7 @@ class Activity(unittest.TestCase):
                content="attack tests: the changed tests ran and passed:\n\nsecurity review: - [blocking] app.py:1 — x"),
             ev(type="tool_result", name="check_work", is_error=False,
                content="check_work: passed\n\nsecurity review: passed; no findings"),
+            ev(type="notice", message="  ⚠ model returned no output — asking it to continue"),
             ev(type="result", outcome="success", cost_usd=0.05, turns=9),
         ]
         a = activity(lines)
@@ -35,6 +36,7 @@ class Activity(unittest.TestCase):
         self.assertEqual((a["check_rounds"], a["attack_test_failures"], a["attack_tests_ran"]), (3, 1, 1))
         self.assertEqual((a["reviews"], a["review_blocks"]), (1, 1))
         self.assertEqual(a["outcome"], "success")
+        self.assertEqual((a["empty_replies"], a["refusals"]), (1, 0))
 
 
 if __name__ == "__main__":
