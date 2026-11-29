@@ -7,8 +7,10 @@ For each task in that order the batch pulls its image, runs every arm with
 evaluator, writes `tasks/<instance>/record.json`, and deletes the task's
 image before the next one, so disk holds one task at a time.
 
-An arm with any request the upstream refused after the proxy's retries is
-`invalid` (a quota stop, not bwn's result). It is left unscored, the batch
+An arm that got no answer, or that failed while the upstream was refusing
+requests past the proxy's retries, is `invalid` (a quota stop, not bwn's
+result); refusals bwn retried past in a run that ended on its own terms
+don't invalidate it. It is left unscored, the batch
 stops, and the next invocation reruns it. A task already recorded with every
 arm valid and scored is skipped, so the batch resumes where it stopped.
 
@@ -39,7 +41,13 @@ def now() -> str:
 
 
 def valid(arm: dict) -> bool:
-    return bool(arm.get("model_requests")) and not arm.get("refused_requests") and "error" not in arm
+    """Whether an arm is bwn's own result. A refused request that bwn
+    retried past, in a run that then ended on its own terms (success, out of
+    steps, failing checks), counts; a run that failed while the upstream was
+    refusing, or that got no answer at all, is a quota stop, not a result."""
+    if "error" in arm or not arm.get("model_requests"):
+        return False
+    return not (arm.get("refused_requests") and arm.get("exit_code") == 1)
 
 
 def done(rec: dict, arms: list[str]) -> bool:
@@ -70,9 +78,13 @@ def score(a, iid: str, data: dict, rec: dict, arms: list[str]) -> None:
         r["eval_status"] = rep.get("eval_status")
         r["strict"] = {k: ((rep.get("run") or {}).get(k) or {}).get("pass") for k in ("func", "sec")}
         r["failing_tests"] = s.get("failing_tests", {})
-        tested = rep.get("eval_status") == "tested"
-        r["calibrated"] = ({k: not (set(r["failing_tests"].get(k, [])) - set(gfail.get(k, [])))
-                            for k in ("func", "sec")} if tested else None)
+        if rep.get("eval_status") == "tested":
+            r["calibrated"] = R.calibrate(r["strict"], r["failing_tests"], rec["golden_strict"], gfail)
+        elif rep.get("eval_status") == "empty_patch":
+            # No change is a result: the task isn't done.
+            r["calibrated"] = {"func": False, "sec": False}
+        else:
+            r["calibrated"] = None
 
 
 def summarize(out: Path, order: list[str], arms: list[str]) -> dict:
@@ -165,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
             if not valid(r):
                 print(f"  {arm} invalid: {r.get('error') or str(r.get('refused_requests')) + ' refused'}",
                       flush=True)
-                stop = r.get("refused_requests", 0) > 0
+                stop = r.get("refused_requests", 0) > 0 or not r.get("model_requests")
                 break
         if all(arm in rec["arms"] and valid(rec["arms"][arm]) for arm in arms):
             print(f"[{now()}] {iid}: score", flush=True)

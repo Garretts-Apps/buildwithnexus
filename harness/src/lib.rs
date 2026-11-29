@@ -2641,7 +2641,7 @@ fn usage_text() -> String {
          \x20 buildwithnexus debug export [file.jsonl]  write the session trace as JSONL\n\
          \x20 buildwithnexus debug replay <file.jsonl>  step through a trace in the panel\n\
          \x20 buildwithnexus update [--check]   install the latest release (--check: exit 10 if behind)\n\
-         \x20 buildwithnexus review [--base <ref>|--staged] [focus]  read-only review (exit 9: blocking)\n\
+         \x20 buildwithnexus review [--base <ref>|--staged] [--security] [focus]  read-only review (exit 9: blocking)\n\
          \x20 buildwithnexus trust --print      this folder's settings digest, for --trust-project\n\
          \x20 buildwithnexus audit head|path   a session's decision-log head (from the keyring) or file\n\
          \x20 buildwithnexus evidence verify <commit>   check a commit bwn made against its evidence record\n\

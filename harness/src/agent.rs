@@ -2412,7 +2412,10 @@ fn on_text_reply(
                 out.content
             )));
     }
-    if let Some(input) = auto_static_artifact_input(task_for_recovery, &reply.text) {
+    if let Some(input) = (!matches!(perm, Permission::ReadOnly))
+        .then(|| auto_static_artifact_input(task_for_recovery, &reply.text))
+        .flatten()
+    {
         msgs.push(Msg::Assistant {
             text: reply.text.clone(),
             calls: vec![],
@@ -2451,7 +2454,10 @@ fn on_text_reply(
         }
         return TextReply::Done(Ok(out.content));
     }
-    if static_artifact_requested(task_for_recovery) {
+    // A read-only turn (a review, a read-only helper) can't build an
+    // artifact, and its task may quote a diff that merely mentions a demo
+    // or a website: never steer it toward building one.
+    if !matches!(perm, Permission::ReadOnly) && static_artifact_requested(task_for_recovery) {
         msgs.push(Msg::Assistant {
             text: reply.text.clone(),
             calls: vec![],
@@ -2595,7 +2601,10 @@ fn build_turn(
             Some(a) => agent_system(a),
             None => String::from(role(role_id).system),
         };
-        if let Some(guidance) = artifact_guidance(&task_for_recovery) {
+        if let Some(guidance) = (!matches!(perm, Permission::ReadOnly))
+            .then(|| artifact_guidance(&task_for_recovery))
+            .flatten()
+        {
             sys.push_str("\n\n");
             sys.push_str(&guidance);
         }
@@ -3970,6 +3979,7 @@ mod unrun_call_tests {
 }
 
 mod review;
+pub(crate) use review::{security_review_task, security_review_verdict};
 
 /// A worktree on a new branch from HEAD for work done apart from this
 /// checkout (roadmap 5.2): its path, branch and base commit. Made without

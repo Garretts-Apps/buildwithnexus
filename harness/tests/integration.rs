@@ -6325,6 +6325,40 @@ fn review_is_read_only_even_in_auto_and_reports_findings() {
     assert!(last_user_text(&posts.lock().unwrap()[0]).contains("now edited"));
 }
 
+// `review --security` is the `review` gate's own review: its prompt, and its
+// verdict (a blocking finding on a changed file blocks; one on another file
+// doesn't; no verdict blocks). The diff mentions a "demo" and the prompt says
+// "code": a read-only review used to be pushed to build a web artifact then,
+// and re-asked the model instead of taking its findings.
+#[test]
+fn review_security_uses_the_gates_prompt_and_verdict() {
+    let run = |answer: &str| {
+        let home = tmp("home");
+        let cwd = git_repo();
+        std::fs::write(cwd.join("README.md"), "# demo, now edited\n").unwrap();
+        let (port, posts) = serve_recording(vec![text(answer)]);
+        write_config(&home, "ollama", "auto", port);
+        let r = run_args(&home, &cwd, &["--json", "review", "--security"]);
+        let first = posts.lock().unwrap()[0].clone();
+        (r, first)
+    };
+    let (r, req) = run("- [blocking] README.md:1 — the title is attacker-controlled");
+    assert!(
+        last_user_text(&req).contains("security vulnerabilities only"),
+        "{req}"
+    );
+    assert_eq!(r.code, Some(9), "{:?}", r.events);
+    assert!(r.text_of("notice").contains("security review blocks"));
+    let (r, _) = run("- [blocking] src/elsewhere.py:3 — an old issue");
+    assert_eq!(r.code, Some(0), "{:?}", r.events);
+    let (r, _) = run("Looked at it. No findings.");
+    assert_eq!(r.code, Some(0), "{:?}", r.events);
+    assert!(r.text_of("notice").contains("security review: passed"));
+    let (r, _) = run("seems fine");
+    assert_eq!(r.code, Some(9), "{:?}", r.events);
+    assert!(r.text_of("notice").contains("no verdict"));
+}
+
 // The review prompt asks for findings at the end of the reply. A model that
 // answers from the diff alone, without a tool call, gave them in plain text,
 // and the act-don't-explain nudge used to replace that reply with another.

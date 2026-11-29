@@ -275,7 +275,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         WORK,
         "/review",
         &[],
-        "[--base <ref>|--staged] [focus]",
+        "[--base <ref>|--staged] [--security] [focus]",
         "read-only review of your changes",
         &["--base", "--staged"],
     ),

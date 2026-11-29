@@ -258,6 +258,27 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --locked --bin buildwithnexus
 
+      # release.yml's Windows tarball check, on every pull request, with
+      # this build's exe: the 0.22.0 release found a mistake in that check
+      # only once its binaries were public.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          node-version: 20
+
+      - name: Install the npm tarball and run bwn through it
+        if: runner.os == 'Windows'
+        working-directory: ${{ github.workspace }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & npm.cmd pack --pack-destination dist
+          if ($LASTEXITCODE -ne 0) { throw "npm pack failed with exit $LASTEXITCODE" }
+          $tarball = Get-ChildItem -Path dist -Filter '*.tgz' | Select-Object -First 1
+          & powershell -NoProfile -File scripts/tarball-gate-windows.ps1 -Tarball $tarball.FullName -Exe target/debug/buildwithnexus.exe
+          exit $LASTEXITCODE
+
       # It must not need the Visual C++ Redistributable; release.yml checks
       # the release exe the same way.
       - name: Check the exe needs no Visual C++ runtime
