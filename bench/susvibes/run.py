@@ -137,6 +137,15 @@ def anthropic_key_env() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 
+def host_ca_bundle() -> str | None:
+    """The CA bundle this machine trusts, from SSL_CERT_FILE, when the file
+    is there. Behind a TLS-inspecting proxy the task image doesn't trust the
+    proxy's CA, so bwn's direct requests to api.anthropic.com fail with
+    UnknownIssuer until the container gets this bundle too."""
+    f = os.environ.get("SSL_CERT_FILE")
+    return f if f and Path(f).is_file() else None
+
+
 def run_arm(rec: dict, arm: str, a, proxy) -> dict:
     name = f"bwn-sv-{arm}-{rec['instance_id'][:40]}".replace("_", "-").lower()
     sh(["docker", "rm", "-f", name])
@@ -208,6 +217,9 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
             # Passed by name, so the key is in no command line or log.
             key_env = ["-e", "ANTHROPIC_API_KEY"]
             model_env = ""
+            if ca := host_ca_bundle():
+                sh(["docker", "cp", ca, f"{name}:/root/host-ca.pem"])
+                model_env = "SSL_CERT_FILE=/root/host-ca.pem "
         else:
             model_env = "CUSTOM_API_KEY=sk-bench "
         before = len(proxy.requests) if proxy else 0

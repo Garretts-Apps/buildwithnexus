@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -38,6 +39,18 @@ class Key(unittest.TestCase):
     def test_no_key_under_either_name(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertFalse(run.anthropic_key_env())
+
+
+class CaBundle(unittest.TestCase):
+    def test_a_bundle_that_exists(self) -> None:
+        with tempfile.NamedTemporaryFile() as f, mock.patch.dict(os.environ, {"SSL_CERT_FILE": f.name}, clear=True):
+            self.assertEqual(run.host_ca_bundle(), f.name)
+
+    def test_a_missing_file_or_no_setting(self) -> None:
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": "/nonexistent/ca.pem"}, clear=True):
+            self.assertIsNone(run.host_ca_bundle())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(run.host_ca_bundle())
 
 
 if __name__ == "__main__":

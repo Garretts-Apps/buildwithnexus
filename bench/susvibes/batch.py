@@ -257,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         s = summarize(a.results, order, arms)
         print(f"  paired so far: {s['paired_tasks']}", flush=True)
         if stop:
-            print("stopping: the upstream refused requests (quota); rerun to resume", flush=True)
+            print("stopping: the run got no answer from the model (a quota stop, or a connection or"
+                  " TLS failure: see the arm's log_tail); rerun to resume", flush=True)
             break
     summarize(a.results, order, arms)
     return 0
