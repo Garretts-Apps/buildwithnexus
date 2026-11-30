@@ -2337,6 +2337,18 @@ fn on_text_reply(
     // One empty response is retried before ending the run; a second
     // empty response ends it.
     if reply.text.trim().is_empty() {
+        // A model that declined (stop reason `refusal`) declines again when
+        // nudged: say so, and end the turn as a failure. A helper's refusal
+        // is an error to its caller, so a review that declines blocks.
+        if reply.stop_reason.as_deref() == Some("refusal") {
+            report::notice("  ⚠ the model declined to answer (stop reason: refusal)");
+            if depth == 0 {
+                stopped_short(Outcome::Failed);
+            }
+            return TextReply::Done(Err(
+                "the model declined to answer (stop reason: refusal)".to_string()
+            ));
+        }
         // No assistant turn is recorded here: an empty assistant
         // message would serialize to an empty content array (API 400).
         if !st.empty_reply_retried {
@@ -2345,7 +2357,10 @@ fn on_text_reply(
             msgs.push(Msg::User(EMPTY_REPLY_NUDGE.to_string()));
             return TextReply::Again;
         }
-        report::notice("  ⚠ model returned no output");
+        report::notice(&match reply.stop_reason.as_deref() {
+            Some(r) => format!("  ⚠ model returned no output (stop reason: {r})"),
+            None => "  ⚠ model returned no output".to_string(),
+        });
         // An empty ending after a change skips the checks and gates as a
         // text ending would, so it gets the same ask for `finish`. Nothing
         // is recorded for the empty reply, so the ask follows the nudge
@@ -2364,7 +2379,9 @@ fn on_text_reply(
             stopped_short(Outcome::CheckWorkFailed);
             return TextReply::Done(Ok(reply.text));
         }
-        if depth == 0 && (!st.any_tool_ran || st.last_unrun.is_some()) {
+        // Two empty replies are no answer: a top-level turn that ends on
+        // them hasn't done its task, whatever it read on the way.
+        if depth == 0 {
             stopped_short(Outcome::Failed);
         }
         return TextReply::Done(Ok(reply.text));

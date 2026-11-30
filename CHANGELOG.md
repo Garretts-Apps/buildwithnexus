@@ -41,6 +41,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the command was refused and no allow rule could pass it. The shell expands
   only unquoted globs, so a quoted one is now left to the program; `cat ~/.*`
   and literal paths such as `cat '/root/.ssh/id_rsa'` are still refused.
+- **A refusal is reported as one.** A reply the model declined (stop
+  reason `refusal`, or OpenAI's `content_filter`) used to read as empty
+  output: bwn nudged once and, after the second empty reply, ended a turn
+  that had run any tool as a success. It now says the model declined and
+  fails the run, and a review gate whose reviewer declines blocks.
+- **Two empty replies fail a top-level turn,** whatever it read first. A
+  Sonnet run on SusVibes ended this way with no change and reported
+  success.
 - **A review that blocks and then passes ends the run as a pass** with
   `"checks": []`. With no project checks, the later round's verdict was
   dropped and the earlier block stood (exit 7).

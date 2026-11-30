@@ -14472,6 +14472,38 @@ fn threat_model_and_attack_tests_gate_the_change() {
     );
 }
 
+// A reply the model declined (stop reason `refusal`, OpenAI's
+// `content_filter`) ends the run as a failure at once, naming the refusal;
+// two empty replies end it as a failure too, even after the turn read
+// files. Neither is an answer.
+#[test]
+fn a_refusal_or_two_empty_replies_is_not_success() {
+    let run = |script: Vec<String>| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        std::fs::write(cwd.join("a.txt"), "x\n").unwrap();
+        let (port, posts) = serve_recording(script);
+        write_config(&home, "ollama", "auto", port);
+        let r = run_env(&home, &cwd, &["--json", "run", "explain a.txt"], &[]);
+        let n = posts.lock().unwrap().len();
+        (r, n)
+    };
+    let read = || tool_call("r", "read_file", json!({"path": "a.txt"}));
+    let refused =
+        json!({"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+            .to_string();
+    let (r, n) = run(vec![read(), refused, text("unreached")]);
+    assert!(!r.success, "{:?}", r.code);
+    assert!(
+        r.text_of("notice").contains("declined to answer"),
+        "{}",
+        r.text_of("notice")
+    );
+    assert_eq!(n, 2, "a refusal is not retried");
+    let (r, _) = run(vec![read(), text(""), text("")]);
+    assert!(!r.success, "two empty replies passed: {:?}", r.code);
+}
+
 // Evidence covers the whole commit, and a merge covers the merged result.
 // (1) A commit that changes a file its record doesn't list doesn't verify:
 // the record's files matched, and the extra file rode along unchecked.

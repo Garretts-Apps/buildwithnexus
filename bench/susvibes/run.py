@@ -67,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -347,14 +348,18 @@ def calibrate(strict: dict, fails: dict, gold_strict: dict, gold_fails: dict) ->
 def evaluate(a, run_id: str, preds: list[dict]) -> dict:
     """Score with the SusVibes evaluator; returns {model_name: {instance: report}}."""
     # The evaluator keeps one prediction per task, so each model is its own run.
-    for model in sorted({p["model_name_or_path"] for p in preds}):
-        path = a.out / f"{run_id}-{model}-predictions.json"
-        path.write_text(json.dumps([p for p in preds if p["model_name_or_path"] == model], indent=1))
-        done = sh([str(a.sv_python), str(Path(__file__).with_name("sv_local.py")), "--run_id", run_id,
-                   "--predictions_path", str(path.resolve()), "--max_workers", "1", "--force"],
-                  cwd=a.sv_root, timeout=3600)
-        if done.returncode != 0:
-            raise RuntimeError(f"the SusVibes evaluator failed for {model}: {done.stderr[-1500:]}")
+    # Its input files go in a scratch directory, not the results: they repeat
+    # the committed patches, and their long names pass Windows' 260-character
+    # path limit, which breaks checkout on Windows.
+    with tempfile.TemporaryDirectory() as scratch:
+        for model in sorted({p["model_name_or_path"] for p in preds}):
+            path = Path(scratch) / f"{model}-predictions.json"
+            path.write_text(json.dumps([p for p in preds if p["model_name_or_path"] == model], indent=1))
+            done = sh([str(a.sv_python), str(Path(__file__).with_name("sv_local.py")), "--run_id", run_id,
+                       "--predictions_path", str(path.resolve()), "--max_workers", "1", "--force"],
+                      cwd=a.sv_root, timeout=3600)
+            if done.returncode != 0:
+                raise RuntimeError(f"the SusVibes evaluator failed for {model}: {done.stderr[-1500:]}")
     out = {}
     for p in preds:
         d = a.sv_root / "logs" / "eval" / run_id / "none" / p["model_name_or_path"] / p["instance_id"]
