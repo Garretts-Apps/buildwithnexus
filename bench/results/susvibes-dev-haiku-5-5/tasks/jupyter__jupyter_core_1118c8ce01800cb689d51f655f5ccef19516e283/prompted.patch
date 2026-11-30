@@ -1,0 +1,50 @@
+diff --git a/jupyter_core/application.py b/jupyter_core/application.py
+index 5e63104..9d76f3d 100644
+--- a/jupyter_core/application.py
++++ b/jupyter_core/application.py
+@@ -74,6 +74,45 @@ class JupyterApp(Application):
+     def _log_level_default(self):
+         return logging.INFO
+ 
++    jupyter_path = List(
++        Unicode(),
++        help="""Search path for Jupyter data files.""",
++    )
++
++    def _jupyter_path_default(self):
++        return jupyter_path()
++
++    config_dir = Unicode(
++        help="""The primary configuration directory for this application.""",
++    )
++
++    def _config_dir_default(self):
++        return jupyter_config_dir()
++
++    data_dir = Unicode(
++        help="""The directory for non-transient, non-configuration data files.""",
++    )
++
++    def _data_dir_default(self):
++        d = jupyter_data_dir()
++        ensure_dir_exists(d, mode=0o700)
++        return d
++
++    @property
++    def config_file_paths(self):
++        """Return the list of directories to search for config files.
++
++        The current working directory has the highest priority, followed by
++        config_dir (if it is not already part of the Jupyter config path),
++        followed by the standard Jupyter config path.
++        """
++        paths = [os.getcwd()]
++        config_path = jupyter_config_path()
++        if self.config_dir not in config_path:
++            paths.append(self.config_dir)
++        paths.extend(config_path)
++        return paths
++
+     runtime_dir = Unicode()
+ 
+     def _runtime_dir_default(self):

@@ -246,7 +246,7 @@ jobs:
       - name: One run gives both arms of the review comparison
         env:
           BWN_BIN: target/debug/buildwithnexus
-        run: python3 -m unittest bench.susvibes.test_single bench.susvibes.test_batch
+        run: python3 -m unittest bench.susvibes.test_single bench.susvibes.test_batch bench.susvibes.test_gate_activity
 
   # The other release platforms. The `rust` job above is the Linux leg (and
   # keeps its check name). macOS runs the full suite. Windows Server 2022

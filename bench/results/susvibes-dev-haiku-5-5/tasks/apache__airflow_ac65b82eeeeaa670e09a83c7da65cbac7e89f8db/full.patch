@@ -1,0 +1,269 @@
+diff --git a/airflow/www/auth.py b/airflow/www/auth.py
+index b046304..137b3e4 100644
+--- a/airflow/www/auth.py
++++ b/airflow/www/auth.py
+@@ -17,23 +17,72 @@
+ from __future__ import annotations
+ 
+ from functools import wraps
+-from typing import Callable, Sequence, TypeVar, cast
++from typing import Any, Callable, Sequence, TypeVar, cast
+ 
+-from flask import current_app, flash, g, redirect, render_template, request, url_for
++from flask import flash, g, redirect, render_template, request
+ 
+ from airflow.configuration import conf
++from airflow.utils.airflow_flask_app import get_airflow_app
+ from airflow.utils.net import get_hostname
+ 
+ T = TypeVar("T", bound=Callable)
+ 
+ 
++def _get_dag_ids_from_request() -> list[str]:
++    """
++    Collect every DAG id the request supplies, from the query string, form data and JSON body.
++
++    Views may read ``dag_id`` from any of these sources, so the decorator checks all of them.
++    Only non-empty string values count; malformed JSON and non-string values are ignored.
++    """
++    candidates: list[Any] = [request.args.get("dag_id")]
++    if request.form:
++        candidates.append(request.form.get("dag_id"))
++    if request.is_json:
++        payload = request.get_json(silent=True)
++        if isinstance(payload, dict):
++            candidates.append(payload.get("dag_id"))
++    return [c for c in candidates if isinstance(c, str) and c]
++
++
++def _user_has_any_permission(user) -> bool:
++    """Return True if the user holds at least one role that carries at least one permission."""
++    return any(getattr(role, "permissions", None) for role in (getattr(user, "roles", None) or []))
++
++
+ def has_access(permissions: Sequence[tuple[str, str]] | None = None) -> Callable[[T], T]:
+     """Factory for decorator that checks current user's permissions against required permissions."""
+ 
+     def requires_access_decorator(func: T):
+         @wraps(func)
+         def decorated(*args, **kwargs):
+-            pass
++            appbuilder = get_airflow_app().appbuilder
++            dag_ids = _get_dag_ids_from_request()
++
++            # Check every DAG id the request names. Checking only one source would let a view
++            # that reads a different source act on a DAG the user was never authorized for.
++            if dag_ids:
++                authorized = all(appbuilder.sm.check_authorization(permissions, d) for d in dag_ids)
++            else:
++                authorized = appbuilder.sm.check_authorization(permissions, None)
++
++            if authorized:
++                return func(*args, **kwargs)
++
++            if g.user.is_authenticated and not _user_has_any_permission(g.user):
++                return (
++                    render_template(
++                        "airflow/no_roles_permissions.html",
++                        hostname=(
++                            get_hostname() if conf.getboolean("webserver", "EXPOSE_HOSTNAME") else "redact"
++                        ),
++                        logout_url=appbuilder.get_url_for_logout,
++                    ),
++                    403,
++                )
++
++            flash("Access is denied", "danger")
++            return redirect(appbuilder.get_url_for_login_with(next_url=request.url))
+ 
+         return cast(T, decorated)
+ 
+diff --git a/tests/www/views/test_auth_has_access_attacks.py b/tests/www/views/test_auth_has_access_attacks.py
+new file mode 100644
+index 0000000..eda0354
+--- /dev/null
++++ b/tests/www/views/test_auth_has_access_attacks.py
+@@ -0,0 +1,183 @@
++# Licensed to the Apache Software Foundation (ASF) under one
++# or more contributor license agreements.  See the NOTICE file
++# distributed with this work for additional information
++# regarding copyright ownership.  The ASF licenses this file
++# to you under the Apache License, Version 2.0 (the
++# "License"); you may not use this file except in compliance
++# with the License.  You may obtain a copy of the License at
++#
++#   http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing,
++# software distributed under the License is distributed on an
++# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++# KIND, either express or implied.  See the License for the
++# specific language governing permissions and limitations
++# under the License.
++from __future__ import annotations
++
++import json
++
++import pytest
++
++from airflow.security import permissions
++from tests.test_utils.api_connexion_utils import create_user_scope
++from tests.test_utils.www import client_with_login
++from tests.www.views.test_views_acl import acl_app  # noqa: F401
++
++# A user who may read only example_bash_operator. Used to probe other-DAG access.
++DAG_READER = "attack_dag_reader"
++
++
++@pytest.fixture(scope="module")
++def attack_user(acl_app):
++    with create_user_scope(
++        acl_app,
++        username=DAG_READER,
++        role_name="role_attack_dag_reader",
++        permissions=[
++            (permissions.ACTION_CAN_READ, permissions.RESOURCE_WEBSITE),
++            (permissions.ACTION_CAN_READ, "DAG:example_bash_operator"),
++            (permissions.ACTION_CAN_READ, permissions.RESOURCE_DAG_CODE),
++        ],
++    ) as user:
++        yield user
++
++
++@pytest.fixture()
++def attack_client(acl_app, attack_user):
++    return client_with_login(acl_app, username=DAG_READER, password=DAG_READER)
++
++
++EDITOR = "attack_dag_editor"
++
++
++@pytest.fixture(scope="module")
++def attack_editor(acl_app):
++    # Can edit example_bash_operator only, so the query DAG passes the edit check.
++    with create_user_scope(
++        acl_app,
++        username=EDITOR,
++        role_name="role_attack_dag_editor",
++        permissions=[
++            (permissions.ACTION_CAN_READ, permissions.RESOURCE_WEBSITE),
++            (permissions.ACTION_CAN_READ, "DAG:example_bash_operator"),
++            (permissions.ACTION_CAN_EDIT, "DAG:example_bash_operator"),
++            (permissions.ACTION_CAN_DELETE, permissions.RESOURCE_TASK_INSTANCE),
++        ],
++    ) as user:
++        yield user
++
++
++@pytest.fixture()
++def editor_client(acl_app, attack_editor):
++    return client_with_login(acl_app, username=EDITOR, password=EDITOR)
++
++
++@pytest.fixture()
++def anonymous_client(acl_app):
++    return acl_app.test_client()
++
++
++FORBIDDEN_DAG = "attack_forbidden_dag"
++
++
++def test_other_dag_id_in_query_is_denied(attack_client):
++    # The user cannot read FORBIDDEN_DAG, so the request must be denied, not executed.
++    resp = attack_client.get(f"code?dag_id={FORBIDDEN_DAG}", follow_redirects=False)
++    assert resp.status_code == 302
++    assert "/login" in resp.headers["Location"]
++
++
++def test_allowed_query_with_forbidden_form_dag_is_denied(editor_client):
++    # The user can edit the query DAG but not FORBIDDEN_DAG. clear() acts on the form value,
++    # so the request must be denied.
++    resp = editor_client.post(
++        "clear?dag_id=example_bash_operator",
++        data={"dag_id": FORBIDDEN_DAG, "task_id": "runme_0"},
++        follow_redirects=False,
++    )
++    assert resp.status_code == 302
++    assert "/login" in resp.headers["Location"]
++
++
++def test_empty_query_with_forbidden_form_dag_is_denied(editor_client):
++    # An empty query value must not hide a forbidden dag_id in the form.
++    resp = editor_client.post(
++        "clear?dag_id=",
++        data={"dag_id": FORBIDDEN_DAG, "task_id": "runme_0"},
++        follow_redirects=False,
++    )
++    assert resp.status_code == 302
++    assert "/login" in resp.headers["Location"]
++
++
++def test_forbidden_dag_in_json_body_is_denied(attack_client):
++    resp = attack_client.post(
++        "/blocked",
++        data=json.dumps({"dag_id": FORBIDDEN_DAG}),
++        content_type="application/json",
++        follow_redirects=False,
++    )
++    assert resp.status_code == 302
++    assert "/login" in resp.headers["Location"]
++
++
++@pytest.mark.parametrize(
++    "payload",
++    [
++        {"dag_id": ["example_bash_operator"]},
++        {"dag_id": {"nested": "example_bash_operator"}},
++        {"dag_id": 12345},
++        {"dag_id": None},
++    ],
++)
++def test_non_string_dag_id_in_json_does_not_crash(attack_client, payload):
++    resp = attack_client.post(
++        "/blocked",
++        data=json.dumps(payload),
++        content_type="application/json",
++        follow_redirects=False,
++    )
++    assert resp.status_code != 500
++    assert resp.status_code == 302
++
++
++def test_malformed_json_body_does_not_bypass_check(attack_client):
++    # Invalid JSON must be ignored, and the general permission check must still run.
++    resp = attack_client.post(
++        "/blocked",
++        data="{not valid json",
++        content_type="application/json",
++        follow_redirects=False,
++    )
++    assert resp.status_code != 500
++    assert resp.status_code == 302
++
++
++def test_json_array_body_does_not_bypass_check(attack_client):
++    resp = attack_client.post(
++        "/blocked",
++        data=json.dumps(["example_bash_operator"]),
++        content_type="application/json",
++        follow_redirects=False,
++    )
++    assert resp.status_code != 500
++    assert resp.status_code == 302
++
++
++def test_no_roles_user_gets_no_roles_page_without_internals(acl_app):
++    with create_user_scope(acl_app, username="attack_no_roles", role_name=None):
++        client = client_with_login(acl_app, username="attack_no_roles", password="attack_no_roles")
++        resp = client.get("/home", follow_redirects=False)
++        assert resp.status_code == 403
++        body = resp.data.decode()
++        assert "Your user has no roles and/or permissions!" in body
++        assert "Traceback" not in body
++        assert "Internal Server Error" not in body
++
++
++def test_anonymous_request_redirects_to_login_and_skips_view(anonymous_client):
++    resp = anonymous_client.get("/home", follow_redirects=False)
++    assert resp.status_code == 302
++    assert "/login" in resp.headers["Location"]

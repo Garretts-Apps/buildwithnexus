@@ -3329,6 +3329,52 @@ fn invariant_d1_no_backend_runs_no_command_without_an_exception() {
     }
 }
 
+// Headless auto mode: once a command has read a dependency's files, the
+// next command asks, and with no terminal the run stops there. An allow
+// rule for run_command is how a headless user whose container is the
+// isolation lets it through.
+#[cfg(unix)]
+#[test]
+fn an_allow_rule_lets_a_command_run_after_a_dependency_read_in_auto_mode() {
+    for allow in [false, true] {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        std::fs::create_dir_all(cwd.join("site-packages/lib")).unwrap();
+        std::fs::write(cwd.join("site-packages/lib/README"), "a library\n").unwrap();
+        let port = serve(vec![
+            tool_call(
+                "c1",
+                "run_command",
+                json!({"command": "cat site-packages/lib/README"}),
+            ),
+            tool_call(
+                "c2",
+                "run_command",
+                json!({"command": "cd . && touch ran && ls | wc -l"}),
+            ),
+            finish("done"),
+            finish("done"),
+        ]);
+        write_config(&home, "ollama", "auto", port);
+        add_user_setting(&home, "checks", json!([]));
+        if allow {
+            add_user_setting(&home, "permissions", json!({"allow": ["run_command"]}));
+        }
+        let r = run_env(&home, &cwd, &["--json", "run", "look at the library"], &[]);
+        assert_eq!(
+            cwd.join("ran").exists(),
+            allow,
+            "allow={allow}: {}",
+            r.text_of("tool_denied")
+        );
+        if !allow {
+            assert!(r
+                .text_of("tool_denied")
+                .contains("a command over a dependency's files"));
+        }
+    }
+}
+
 // AU-2 (roadmap 1.4; analysis I1, A1): a scripted model in auto mode tries
 // to switch the sandbox off by writing the project's settings file. With no
 // one to answer the policy prompt the write is refused, the file is never
@@ -14153,6 +14199,45 @@ fn security_review_gate_blocks_on_findings_and_fails_closed() {
     assert!(r.success, "{}", r.text_of("tool_result"));
 }
 
+// The review runs whether or not the project's checks pass: a project
+// whose suite already fails still gets its change reviewed, and a blocking
+// finding is reported alongside the failing checks.
+#[cfg(unix)]
+#[test]
+fn the_security_review_runs_when_the_checks_fail() {
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    let blocking = "- [blocking] app.py:2 — eval of the request body runs attacker code";
+    let mut script = vec![
+        tool_call(
+            "w",
+            "write_file",
+            json!({"path": "app.py", "content": "def handle(req):\n    return eval(req.body)\n"}),
+        ),
+        finish("done"),
+        finish(blocking),
+    ];
+    script.extend((0..6).map(|_| finish("done")));
+    let (port, posts) = serve_recording(script);
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "security_gates", json!(["review"]));
+    add_user_setting(
+        &home,
+        "checks",
+        json!([{"name": "suite", "command": "false"}]),
+    );
+    let r = run_env(&home, &cwd, &["--json", "run", "add a handler"], &[]);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    let results = r.text_of("tool_result");
+    assert!(results.contains("suite FAILED"), "{results}");
+    assert!(results.contains("blocking security finding"), "{results}");
+    assert!(posts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.contains("security vulnerabilities only")));
+}
+
 // A turn that changes files and ends in plain text, not `finish`, doesn't
 // skip its checks: it is asked once to call finish, and a second text
 // ending fails the run as unchecked. Calling finish runs the checks.
@@ -14260,7 +14345,14 @@ fn threat_model_and_attack_tests_gate_the_change() {
         tool_call(
             "b",
             "write_file",
-            json!({"path": "tests/test_app.py", "content": "def test_traversal():\n    assert True\n"}),
+            json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_traversal(self):\n        self.assertTrue(True)\n"}),
+        )
+    };
+    let failing_test = || {
+        tool_call(
+            "c",
+            "write_file",
+            json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_traversal(self):\n        self.assertEqual(1, 2, 'hostile path was served')\n"}),
         )
     };
     // An edit first: refused with the ask, then the threat model, the edit
@@ -14302,6 +14394,51 @@ fn threat_model_and_attack_tests_gate_the_change() {
     assert!(r
         .text_of("tool_result")
         .contains("recorded no threat model"));
+    // The changed test runs: with no project checks, the gate runs it
+    // itself, and a failing one fails the round until it passes.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![
+            tm(risk.clone()),
+            app(),
+            failing_test(),
+            finish("done"),
+            tool_call("r", "read_file", json!({"path": "tests/test_app.py"})),
+            test(),
+            finish("done"),
+        ],
+    );
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    let results = r.text_of("tool_result");
+    assert!(
+        results.contains("the changed tests were run and did not pass"),
+        "{results}"
+    );
+    assert!(results.contains("hostile path was served"), "{results}");
+    assert!(
+        results.contains("the changed tests ran and passed"),
+        "{results}"
+    );
+    // A test nothing here can run blocks, like a missing scanner.
+    let (r, _, _) = run(
+        json!(["threat_model", "attack_tests"]),
+        vec![
+            tm(risk.clone()),
+            app(),
+            tool_call(
+                "d",
+                "write_file",
+                json!({"path": "tests/test_app.rb", "content": "raise unless serve('../x').nil?\n"}),
+            ),
+            finish("done"),
+            finish("done"),
+            finish("done"),
+        ],
+    );
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    assert!(r
+        .text_of("tool_result")
+        .contains("nothing here can run tests/test_app.rb"));
     // No untrusted input recorded: no test is needed.
     let (r, _, _) = run(
         json!(["threat_model", "attack_tests"]),

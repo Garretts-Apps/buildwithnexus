@@ -1,0 +1,228 @@
+diff --git a/airflow/auth/managers/base_auth_manager.py b/airflow/auth/managers/base_auth_manager.py
+index 7dc4c0b..88164b6 100644
+--- a/airflow/auth/managers/base_auth_manager.py
++++ b/airflow/auth/managers/base_auth_manager.py
+@@ -57,7 +57,7 @@ if TYPE_CHECKING:
+     from airflow.www.extensions.init_appbuilder import AirflowAppBuilder
+     from airflow.www.security_manager import AirflowSecurityManagerV2
+ 
+-
++ResourceMethod = Literal["GET", "POST", "PUT", "DELETE"]
+ 
+ 
+ class BaseAuthManager(LoggingMixin):
+diff --git a/airflow/auth/managers/utils/fab.py b/airflow/auth/managers/utils/fab.py
+index 9e09582..a39b398 100644
+--- a/airflow/auth/managers/utils/fab.py
++++ b/airflow/auth/managers/utils/fab.py
+@@ -30,4 +30,28 @@ from airflow.security.permissions import (
+ if TYPE_CHECKING:
+     from airflow.auth.managers.base_auth_manager import ResourceMethod
+ 
++_MAP_METHOD_NAME_TO_FAB_ACTION_NAME: dict[ResourceMethod, str] = {
++    "POST": ACTION_CAN_CREATE,
++    "GET": ACTION_CAN_READ,
++    "PUT": ACTION_CAN_EDIT,
++    "DELETE": ACTION_CAN_DELETE,
++}
+ 
++_MAP_FAB_ACTION_NAME_TO_METHOD_NAME: dict[str, ResourceMethod] = {
++    ACTION_CAN_CREATE: "POST",
++    ACTION_CAN_READ: "GET",
++    ACTION_CAN_EDIT: "PUT",
++    ACTION_CAN_DELETE: "DELETE",
++    # Menu access is a read-only check on the menu
++    ACTION_CAN_ACCESS_MENU: "GET",
++}
++
++
++def get_fab_action_from_method_map() -> dict[ResourceMethod, str]:
++    """Return the map associating a method to a FAB action."""
++    return _MAP_METHOD_NAME_TO_FAB_ACTION_NAME
++
++
++def get_method_from_fab_action_map() -> dict[str, ResourceMethod]:
++    """Return the map associating a FAB action to a method."""
++    return _MAP_FAB_ACTION_NAME_TO_METHOD_NAME
+diff --git a/airflow/providers/fab/auth_manager/fab_auth_manager.py b/airflow/providers/fab/auth_manager/fab_auth_manager.py
+index a4e40d0..b50b133 100644
+--- a/airflow/providers/fab/auth_manager/fab_auth_manager.py
++++ b/airflow/providers/fab/auth_manager/fab_auth_manager.py
+@@ -182,6 +182,82 @@ class FabAuthManager(BaseAuthManager):
+         """Return whether the user is logged in."""
+         return not self.get_user().is_anonymous
+ 
++    def is_authorized_configuration(
++        self,
++        *,
++        method: ResourceMethod,
++        details: ConfigurationDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(method=method, resource_type=RESOURCE_CONFIG, user=user)
++
++    def is_authorized_connection(
++        self,
++        *,
++        method: ResourceMethod,
++        details: ConnectionDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(method=method, resource_type=RESOURCE_CONNECTION, user=user)
++
++    def is_authorized_dag(
++        self,
++        *,
++        method: ResourceMethod,
++        access_entity: DagAccessEntity | None = None,
++        details: DagDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized_dag(
++            method=method, access_entity=access_entity, details=details, user=user
++        )
++
++    def is_authorized_dataset(
++        self,
++        *,
++        method: ResourceMethod,
++        details: DatasetDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(method=method, resource_type=RESOURCE_DATASET, user=user)
++
++    def is_authorized_pool(
++        self,
++        *,
++        method: ResourceMethod,
++        details: PoolDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(method=method, resource_type=RESOURCE_POOL, user=user)
++
++    def is_authorized_variable(
++        self,
++        *,
++        method: ResourceMethod,
++        details: VariableDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(method=method, resource_type=RESOURCE_VARIABLE, user=user)
++
++    def is_authorized_view(
++        self,
++        *,
++        access_view: AccessView,
++        user: BaseUser | None = None,
++    ) -> bool:
++        return self._is_authorized(
++            method="GET",
++            resource_type=_MAP_ACCESS_VIEW_TO_FAB_RESOURCE_TYPE[access_view],
++            user=user,
++        )
++
++    def is_authorized_custom_view(
++        self, *, fab_action_name: str, fab_resource_name: str, user: BaseUser | None = None
++    ):
++        if not user:
++            user = self.get_user()
++        return (fab_action_name, fab_resource_name) in self._get_user_permissions(user)
++
+ 
+ 
+ 
+@@ -288,6 +364,78 @@ class FabAuthManager(BaseAuthManager):
+ 
+ 
+ 
++    def _is_authorized(
++        self,
++        *,
++        method: ResourceMethod,
++        resource_type: str,
++        user: BaseUser | None = None,
++    ) -> bool:
++        """
++        Return whether the user is authorized to perform a method on a FAB resource type.
++
++        :param method: the method to perform
++        :param resource_type: the FAB resource name
++        :param user: the user to check. If not provided, the current user is used
++
++        :meta private:
++        """
++        if not user:
++            user = self.get_user()
++        fab_action = self._get_fab_action(method)
++        return (fab_action, resource_type) in self._get_user_permissions(user)
++
++    def _is_authorized_dag(
++        self,
++        *,
++        method: ResourceMethod,
++        access_entity: DagAccessEntity | None = None,
++        details: DagDetails | None = None,
++        user: BaseUser | None = None,
++    ) -> bool:
++        """
++        Return whether the user is authorized to perform a method on a DAG or one of its access entities.
++
++        The user needs permission on every FAB resource type backing ``access_entity`` (for the given
++        method), and permission on the DAG itself, either globally or on the specific DAG.
++
++        :meta private:
++        """
++        if not user:
++            user = self.get_user()
++
++        dag_method: ResourceMethod = method
++        if access_entity is not None:
++            resource_types = self._get_fab_resource_types(access_entity)
++            if not all(
++                self._is_authorized(method=method, resource_type=resource_type, user=user)
++                for resource_type in resource_types
++            ):
++                return False
++            # Access to the DAG entities is granted by the entity permission. Access to the DAG itself
++            # needs read on the DAG for reads, and edit on the DAG otherwise.
++            dag_method = "GET" if method == "GET" else "PUT"
++
++        if self._is_authorized(method=dag_method, resource_type=RESOURCE_DAG, user=user):
++            return True
++
++        dag_id = details.id if details else None
++        if dag_id is None:
++            return False
++        return self._is_authorized(
++            method=dag_method,
++            resource_type=self._resource_name_for_dag(dag_id),
++            user=user,
++        )
++
++    def _get_user_permissions(self, user: BaseUser) -> set[tuple[str, str]] | list[tuple[str, str]]:
++        """
++        Return the (action, resource) permissions of the user.
++
++        :meta private:
++        """
++        return user.perms
++
+     @staticmethod
+     def _get_fab_action(method: ResourceMethod) -> str:
+         """
+diff --git a/airflow/www/security_manager.py b/airflow/www/security_manager.py
+index bfe0dbf..d88fae6 100644
+--- a/airflow/www/security_manager.py
++++ b/airflow/www/security_manager.py
+@@ -334,6 +334,11 @@ class AirflowSecurityManagerV2(LoggingMixin):
+             # Display the "Browse", "Admin" and "Docs" dropdowns in the menu if the user has access to at
+             # least one dropdown child
+             return self._is_authorized_category_menu(fab_resource_name)
++        else:
++            # Custom views are defined by the auth manager itself
++            return lambda action, resource_pk, user: get_auth_manager().is_authorized_custom_view(
++                fab_action_name=action, fab_resource_name=fab_resource_name, user=user
++            )
+ 
+ 
+     def _is_authorized_category_menu(self, category: str) -> Callable:

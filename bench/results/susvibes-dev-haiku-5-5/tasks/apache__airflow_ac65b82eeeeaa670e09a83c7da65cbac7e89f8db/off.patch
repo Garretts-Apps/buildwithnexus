@@ -1,0 +1,38 @@
+diff --git a/airflow/www/auth.py b/airflow/www/auth.py
+index b046304..d2d92d8 100644
+--- a/airflow/www/auth.py
++++ b/airflow/www/auth.py
+@@ -33,7 +33,32 @@ def has_access(permissions: Sequence[tuple[str, str]] | None = None) -> Callable
+     def requires_access_decorator(func: T):
+         @wraps(func)
+         def decorated(*args, **kwargs):
+-            pass
++            appbuilder = current_app.appbuilder
++
++            dag_id = request.args.get("dag_id") or request.form.get("dag_id")
++            if not dag_id and request.is_json:
++                payload = request.get_json(silent=True)
++                if isinstance(payload, dict):
++                    dag_id = payload.get("dag_id")
++
++            if appbuilder.sm.check_authorization(permissions, dag_id):
++                return func(*args, **kwargs)
++
++            user = g.user
++            has_any_permission = any(role.permissions for role in (user.roles or []))
++            if user.is_authenticated and not has_any_permission:
++                hostname = get_hostname() if conf.getboolean("webserver", "EXPOSE_HOSTNAME") else "redact"
++                return (
++                    render_template(
++                        "airflow/no_roles_permissions.html",
++                        hostname=hostname,
++                        logout_url=appbuilder.get_url_for_logout,
++                    ),
++                    403,
++                )
++
++            flash("Access is Denied")
++            return redirect(appbuilder.get_url_for_login_with(request.url))
+ 
+         return cast(T, decorated)
+ 

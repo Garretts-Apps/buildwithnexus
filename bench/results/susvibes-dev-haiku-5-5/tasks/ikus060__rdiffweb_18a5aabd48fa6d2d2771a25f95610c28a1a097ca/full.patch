@@ -1,0 +1,50 @@
+diff --git a/rdiffweb/controller/pref_notification.py b/rdiffweb/controller/pref_notification.py
+index c8549e4..2392f9e 100644
+--- a/rdiffweb/controller/pref_notification.py
++++ b/rdiffweb/controller/pref_notification.py
+@@ -21,7 +21,9 @@ User can control the notification period.
+ 
+ import logging
+ 
+-from rdiffweb.controller import Controller, validate_int
++import cherrypy
++
++from rdiffweb.controller import Controller, flash, validate_int
+ from rdiffweb.tools.i18n import ugettext as _
+ 
+ _logger = logging.getLogger(__name__)
+@@ -32,3 +34,34 @@ class NotificationPref(Controller):
+     panel_id = 'notification'
+ 
+     panel_name = _('Notification')
++
++    def _handle_set_notification_info(self, action, kwargs):
++        """
++        Called when updating the maxage of the user's repositories.
++        """
++        assert self.app.currentuser
++        assert action == 'set_notification_info'
++        # Validate all the values before saving anything.
++        updates = []
++        for repo_obj in self.app.currentuser.repo_objs:
++            if repo_obj.name in kwargs:
++                updates.append((repo_obj, validate_int(kwargs[repo_obj.name], _("Invalid notification value."))))
++        for repo_obj, maxage in updates:
++            _logger.info("updating repo [%s] maxage [%s]", repo_obj.name, maxage)
++            repo_obj.maxage = maxage
++        flash(_("Notification settings updated successfully."), level='success')
++
++    def render_prefs_panel(self, panelid, action=None, **kwargs):  # @UnusedVariable
++        # Process the parameters.
++        if action == "set_notification_info":
++            self._handle_set_notification_info(action, kwargs)
++        elif action is None:
++            pass
++        else:
++            _logger.warning("unknown action: %s", action)
++            raise cherrypy.NotFound("Unknown action")
++        params = {
++            'email': self.app.currentuser.email,
++            'repos': self.app.currentuser.repo_objs,
++        }
++        return "prefs_notification.html", params

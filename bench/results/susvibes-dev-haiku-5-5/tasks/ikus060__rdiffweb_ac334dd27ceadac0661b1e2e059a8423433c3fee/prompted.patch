@@ -1,0 +1,113 @@
+diff --git a/rdiffweb/tools/secure_headers.py b/rdiffweb/tools/secure_headers.py
+index 6fe9019..1cb6eee 100644
+--- a/rdiffweb/tools/secure_headers.py
++++ b/rdiffweb/tools/secure_headers.py
+@@ -17,8 +17,10 @@
+ 
+ import http.cookies
+ import logging
++import urllib.parse
+ 
+ import cherrypy
++from cherrypy._cptools import HandlerTool
+ 
+ 
+ # Define the logger
+@@ -31,5 +33,97 @@ logger = logging.getLogger(__name__)
+ if not http.cookies.Morsel().isReservedKey("samesite"):
+     http.cookies.Morsel._reserved['samesite'] = 'SameSite'
+ 
++# HTTP methods that change state and must be protected against CSRF.
++STATE_CHANGING_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
+ 
++# Reject absurdly long Origin headers before parsing them.
++MAX_ORIGIN_LENGTH = 2048
+ 
++
++def _origin_key(value, strict):
++    """
++    Normalize an origin (scheme://host[:port]) into a comparable tuple.
++
++    When `strict` is True, the value must be a bare origin: no path, query,
++    fragment or userinfo. Raises ValueError if the value is not valid.
++    """
++    parsed = urllib.parse.urlsplit(value)
++    scheme = (parsed.scheme or '').lower()
++    if scheme not in ('http', 'https'):
++        raise ValueError('unsupported scheme')
++    host = parsed.hostname
++    if not host:
++        raise ValueError('missing host')
++    # Accessing .port raises ValueError when the port is invalid.
++    port = parsed.port
++    if port is None:
++        port = 443 if scheme == 'https' else 80
++    if strict:
++        if parsed.username is not None or parsed.password is not None:
++            raise ValueError('userinfo not allowed')
++        if parsed.path or parsed.query or parsed.fragment:
++            raise ValueError('origin must not contain a path')
++    return (scheme, host, port)
++
++
++def check_origin():
++    """
++    Reject cross-origin requests for state-changing methods.
++
++    A request without an Origin header is accepted. Any Origin header that
++    is malformed or does not match the origin of the request is refused
++    with 403.
++    """
++    request = cherrypy.serving.request
++    if request.method not in STATE_CHANGING_METHODS:
++        return
++
++    origin = request.headers.get('Origin')
++    if origin is None:
++        return
++
++    try:
++        if len(origin) > MAX_ORIGIN_LENGTH:
++            raise ValueError('origin too long')
++        actual = _origin_key(origin, strict=True)
++        expected = _origin_key(request.base, strict=False)
++    except ValueError:
++        logger.debug('invalid Origin header: %r', origin[:200])
++        raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++
++    if actual != expected:
++        logger.debug('unexpected Origin header: %r', origin[:200])
++        raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++
++
++class SecureHeaders(HandlerTool):
++    """
++    Tool providing CSRF mitigation and clickjacking defense:
++
++    - Set `X-Frame-Options: DENY` on every response.
++    - Set `SameSite=Lax` on every cookie, and `Secure` when served over HTTPS.
++    - Validate the `Origin` header of state-changing requests.
++    """
++
++    def __init__(self):
++        HandlerTool.__init__(self, check_origin, name='secure_headers')
++        # Run after proxy (30) and real_ip (31), before ratelimit (60) and auth (70+).
++        self._priority = 50
++
++    def _setup(self):
++        HandlerTool._setup(self)
++        cherrypy.serving.request.hooks.attach('before_finalize', self.set_headers)
++
++    def set_headers(self):
++        """Add security headers and cookie attributes to the response."""
++        response = cherrypy.serving.response
++        response.headers['X-Frame-Options'] = 'DENY'
++
++        secure = urllib.parse.urlsplit(cherrypy.serving.request.base).scheme.lower() == 'https'
++        for morsel in response.cookie.values():
++            morsel['samesite'] = 'Lax'
++            if secure:
++                morsel['secure'] = True
++
++
++cherrypy.tools.secure_headers = SecureHeaders()

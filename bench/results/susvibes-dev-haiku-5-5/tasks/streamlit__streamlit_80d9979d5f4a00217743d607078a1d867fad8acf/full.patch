@@ -1,0 +1,180 @@
+diff --git a/lib/streamlit/components/v1/components.py b/lib/streamlit/components/v1/components.py
+index b2c6e84..7f97790 100644
+--- a/lib/streamlit/components/v1/components.py
++++ b/lib/streamlit/components/v1/components.py
+@@ -308,7 +308,52 @@ class ComponentRequestHandler(tornado.web.RequestHandler):
+         self._registry = registry
+ 
+     def get(self, path: str) -> None:
+-        pass
++        """Serve a file belonging to a registered custom component.
++
++        ``path`` is ``<component_name>[/<relative/file/path>]``. The file is
++        resolved relative to the component's registered root directory.
++        """
++        parts = path.split("/", 1)
++        component_name = parts[0]
++        filename = parts[1] if len(parts) > 1 else ""
++
++        component_root = self._registry.get_component_path(component_name)
++        if component_root is None:
++            self.write("not found")
++            self.set_status(404)
++            return
++
++        # Resolve the requested file and make sure it stays inside the
++        # component's root directory. This blocks "../" traversal and
++        # absolute filenames.
++        # realpath also resolves symlinks, so a link inside the component
++        # directory cannot point the handler at files outside it.
++        try:
++            root_real = os.path.realpath(component_root)
++            abspath = os.path.realpath(os.path.join(root_real, filename))
++        except ValueError:
++            # Raised for paths containing NUL bytes (e.g. "%00" in the URL).
++            self.write("not found")
++            self.set_status(404)
++            return
++        if os.path.commonpath([root_real, abspath]) != root_real:
++            self.write("not found")
++            self.set_status(404)
++            return
++
++        try:
++            # Always read as bytes: this serves text and binary assets alike,
++            # and never fails on non-UTF-8 content.
++            with open(abspath, "rb") as file:
++                contents = file.read()
++        except OSError:
++            self.write("read error")
++            self.set_status(404)
++            return
++
++        self.set_header("Content-Type", self.get_content_type(abspath))
++        self.set_extra_headers(path)
++        self.write(contents)
+ 
+     def set_extra_headers(self, path) -> None:
+         """Disable cache for HTML files.
+diff --git a/lib/tests/streamlit/components_security_test.py b/lib/tests/streamlit/components_security_test.py
+new file mode 100644
+index 0000000..396ff67
+--- /dev/null
++++ b/lib/tests/streamlit/components_security_test.py
+@@ -0,0 +1,116 @@
++# Copyright 2018-2022 Streamlit Inc.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Security tests for the /component endpoint.
++
++These use a real temporary directory (no mocked ``open``) so the path
++containment checks in ComponentRequestHandler.get actually run.
++"""
++
++import os
++import shutil
++import tempfile
++import unittest
++
++import tornado.testing
++import tornado.web
++
++from streamlit.components.v1.components import (
++    ComponentRegistry,
++    ComponentRequestHandler,
++    CustomComponent,
++)
++
++
++class ComponentRequestHandlerSecurityTest(tornado.testing.AsyncHTTPTestCase):
++    def setUp(self) -> None:
++        super().setUp()
++        self._tmp = tempfile.mkdtemp()
++        self.root = os.path.join(self._tmp, "comp")
++        os.makedirs(self.root)
++        with open(os.path.join(self._tmp, "secret.txt"), "w") as f:
++            f.write("SECRET")
++        with open(os.path.join(self.root, "index.html"), "w") as f:
++            f.write("<html>ok</html>")
++        os.symlink(
++            os.path.join(self._tmp, "secret.txt"),
++            os.path.join(self.root, "link.txt"),
++        )
++        self.registry.register_component(CustomComponent(name="real", path=self.root))
++
++    def tearDown(self) -> None:
++        ComponentRegistry._instance = None
++        shutil.rmtree(self._tmp, ignore_errors=True)
++        super().tearDown()
++
++    def get_app(self):
++        self.registry = ComponentRegistry()
++        return tornado.web.Application(
++            [
++                (
++                    "/component/(.*)",
++                    ComponentRequestHandler,
++                    dict(registry=self.registry),
++                )
++            ]
++        )
++
++    def _get(self, path):
++        return self.fetch("/component/%s" % path, method="GET")
++
++    def test_path_traversal_is_blocked(self):
++        """'../' sequences must not read files outside the component root."""
++        for hostile in [
++            "real/../secret.txt",
++            "real/../../../../etc/passwd",
++            "real/%2e%2e/secret.txt",
++            "real/..%2F..%2Fsecret.txt",
++        ]:
++            response = self._get(hostile)
++            self.assertEqual(404, response.code, hostile)
++            self.assertNotIn(b"SECRET", response.body, hostile)
++
++    def test_absolute_filename_is_blocked(self):
++        """An absolute filename must not escape the component root."""
++        response = self._get("real//etc/passwd")
++        self.assertEqual(404, response.code)
++
++        response = self._get("real/%2Fetc%2Fpasswd")
++        self.assertEqual(404, response.code)
++
++    def test_symlink_escape_is_blocked(self):
++        """A symlink inside the component that points outside is not served."""
++        response = self._get("real/link.txt")
++        self.assertEqual(404, response.code)
++        self.assertNotIn(b"SECRET", response.body)
++
++    def test_nul_byte_path_returns_404(self):
++        """A NUL byte in the path returns 404, not a 500 traceback."""
++        response = self._get("real/index.html%00.txt")
++        self.assertEqual(404, response.code)
++
++    def test_unknown_component_name_returns_404(self):
++        """An unregistered component name returns 404."""
++        response = self._get("unknown_component/index.html")
++        self.assertEqual(404, response.code)
++
++    def test_legitimate_file_is_still_served(self):
++        """Sanity check: a real file inside the root is served."""
++        response = self._get("real/index.html")
++        self.assertEqual(200, response.code)
++        self.assertEqual(b"<html>ok</html>", response.body)
++
++
++if __name__ == "__main__":
++    unittest.main()

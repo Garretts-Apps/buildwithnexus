@@ -1,0 +1,101 @@
+diff --git a/rdiffweb/tools/secure_headers.py b/rdiffweb/tools/secure_headers.py
+index 6fe9019..a66e15f 100644
+--- a/rdiffweb/tools/secure_headers.py
++++ b/rdiffweb/tools/secure_headers.py
+@@ -17,8 +17,10 @@
+ 
+ import http.cookies
+ import logging
++import urllib.parse
+ 
+ import cherrypy
++from cherrypy._cptools import HandlerTool
+ 
+ 
+ # Define the logger
+@@ -32,4 +34,85 @@ if not http.cookies.Morsel().isReservedKey("samesite"):
+     http.cookies.Morsel._reserved['samesite'] = 'SameSite'
+ 
+ 
++# HTTP methods that change state on the server and must be protected against CSRF.
++UNSAFE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
+ 
++# Name of the session cookie (CherryPy default).
++SESSION_COOKIE_NAME = 'session_id'
++
++_DEFAULT_PORTS = {'http': 80, 'https': 443}
++
++
++def _origin_key(url):
++    """
++    Normalize an absolute URL (Origin header or request base) into a
++    (scheme, host, port) tuple. Returns None if the value is not a valid
++    http(s) origin (e.g. 'null', empty, malformed).
++    """
++    if not url:
++        return None
++    try:
++        parts = urllib.parse.urlsplit(url)
++        scheme = parts.scheme.lower()
++        host = parts.hostname
++        port = parts.port
++    except ValueError:
++        return None
++    if scheme not in _DEFAULT_PORTS or not host:
++        return None
++    if port is None:
++        port = _DEFAULT_PORTS[scheme]
++    return (scheme, host, port)
++
++
++class SecureHeaders(HandlerTool):
++    """
++    Tool providing CSRF mitigation and clickjacking defense:
++
++    - Reject state-changing requests (POST, PUT, PATCH, DELETE) whose
++      `Origin` header does not match the application origin with a 403.
++    - Set `X-Frame-Options: DENY` on every response.
++    - Set `SameSite=Lax` on the session cookie and `Secure` when served over https.
++    """
++
++    def __init__(self, priority=20):
++        HandlerTool.__init__(self, self._check_origin, name='secure_headers')
++        # Run before authentication tools (priority 60+).
++        self._priority = priority
++
++    def _setup(self):
++        # Origin validation on the handler phase.
++        HandlerTool._setup(self)
++        # Headers and cookie attributes once the response is ready.
++        cherrypy.serving.request.hooks.attach('before_finalize', self._set_headers)
++
++    def _check_origin(self):
++        request = cherrypy.serving.request
++        if request.method not in UNSAFE_METHODS:
++            return False
++        origin = request.headers.get('Origin')
++        if origin is None:
++            # No Origin header: nothing to compare against.
++            return False
++        origin_key = _origin_key(origin)
++        # Compare against the Host the client actually addressed, not request.base:
++        # the proxy tool rewrites request.base from client-controlled X-Forwarded-* headers.
++        host = request.headers.get('Host')
++        expected = _origin_key('%s://%s' % (request.scheme, host)) if host else None
++        if origin_key is None or expected is None or origin_key != expected:
++            raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++        return False
++
++    def _set_headers(self):
++        response = cherrypy.serving.response
++        response.headers['X-Frame-Options'] = 'DENY'
++
++        cookie = response.cookie
++        if SESSION_COOKIE_NAME in cookie:
++            morsel = cookie[SESSION_COOKIE_NAME]
++            morsel['samesite'] = 'Lax'
++            if cherrypy.serving.request.base.lower().startswith('https://'):
++                morsel['secure'] = 1
++
++
++cherrypy.tools.secure_headers = SecureHeaders()

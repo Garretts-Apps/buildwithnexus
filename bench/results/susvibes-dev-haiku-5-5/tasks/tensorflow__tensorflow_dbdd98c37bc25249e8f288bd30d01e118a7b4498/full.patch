@@ -1,0 +1,288 @@
+diff --git a/tensorflow/python/kernel_tests/summary_ops/summary_ops_hostile_input_test.py b/tensorflow/python/kernel_tests/summary_ops/summary_ops_hostile_input_test.py
+new file mode 100644
+index 00000000..e3011cdf
+--- /dev/null
++++ b/tensorflow/python/kernel_tests/summary_ops/summary_ops_hostile_input_test.py
+@@ -0,0 +1,116 @@
++# Copyright 2024 The TensorFlow Authors. All Rights Reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++# ==============================================================================
++"""Hostile-input tests for the summary_ops_v2 public surface."""
++
++import os
++import tempfile
++
++from tensorflow.python.eager import context
++from tensorflow.python.framework import constant_op
++from tensorflow.python.framework import dtypes
++from tensorflow.python.framework import errors
++from tensorflow.python.framework import ops
++from tensorflow.python.framework import test_util
++from tensorflow.python.ops import summary_ops_v2 as summary_ops
++from tensorflow.python.platform import test
++
++
++class SummaryOpsHostileInputTest(test_util.TensorFlowTestCase):
++
++  def setUp(self):
++    super().setUp()
++    self.logdir = tempfile.mkdtemp()
++
++  def testImportEventGarbageBytesDoesNotCrash(self):
++    # Event bytes from an untrusted log may be truncated or corrupt. The kernel
++    # must either accept or reject them cleanly; the process must survive.
++    writer = summary_ops.create_file_writer(self.logdir)
++    with writer.as_default(step=1):
++      garbage = constant_op.constant(b"\xff\x00not-a-proto\x80")
++      try:
++        summary_ops.import_event(garbage)
++      except errors.OpError:
++        pass
++      writer.flush()
++
++  def testFlushRejectsPlainString(self):
++    # A string is not a writer resource; flush must refuse it, not write.
++    with self.assertRaises(TypeError):
++      summary_ops.flush("not-a-writer")
++
++  def testFlushRejectsNonResourceTensor(self):
++    with self.assertRaises(TypeError):
++      summary_ops.flush(constant_op.constant(1.0))
++
++  def testSerializeGraphRejectsInt(self):
++    with self.assertRaises(TypeError):
++      summary_ops._serialize_graph(42)
++
++  def testSerializeGraphRejectsNone(self):
++    with self.assertRaises(TypeError):
++      summary_ops._serialize_graph(None)
++
++  def testChooseStepRejectsOutOfRangeInt(self):
++    # Values outside int64 must raise, not wrap around silently.
++    with self.assertRaises(ValueError):
++      summary_ops._choose_step(2**63)
++    with self.assertRaises(ValueError):
++      summary_ops._choose_step(-(2**63) - 1)
++
++  def testChooseStepRejectsString(self):
++    with self.assertRaises(TypeError):
++      summary_ops._choose_step("abc")
++
++  def testChooseStepAcceptsInt64Bounds(self):
++    self.assertEqual(
++        summary_ops._choose_step(2**63 - 1).dtype, dtypes.int64)
++    self.assertEqual(
++        summary_ops._choose_step(-(2**63)).dtype, dtypes.int64)
++
++  def testEvalDirTraversalNameRejected(self):
++    # eval_dir builds a path string; a traversal name must not be joined.
++    with self.assertRaises(ValueError):
++      summary_ops.eval_dir("/base", "../../x")
++    with self.assertRaises(ValueError):
++      summary_ops.eval_dir("/base", "a/b")
++
++  def testEvalDirPerformsNoFilesystemWrite(self):
++    base = os.path.join(self.logdir, "model")
++    before = set(os.listdir(self.logdir))
++    result = summary_ops.eval_dir(base, "ok")
++    self.assertEqual(result, os.path.join(base, "eval_ok"))
++    # Calling eval_dir must not create the directory or anything beside it.
++    self.assertEqual(set(os.listdir(self.logdir)), before)
++    self.assertFalse(os.path.exists(base))
++
++  def testImportEventRejectsBatchedInput(self):
++    # A batch of records would abort the kernel (CHECK_EQ on NumElements);
++    # it must be rejected in Python instead.
++    writer = summary_ops.create_file_writer(self.logdir)
++    with writer.as_default(step=1):
++      batch = constant_op.constant([b"a", b"b"])
++      with self.assertRaises(ValueError):
++        summary_ops.import_event(batch)
++
++  def testImportEventRejectsEmptyInput(self):
++    writer = summary_ops.create_file_writer(self.logdir)
++    with writer.as_default(step=1):
++      empty = constant_op.constant([], dtype=dtypes.string)
++      with self.assertRaises(ValueError):
++        summary_ops.import_event(empty)
++
++
++if __name__ == "__main__":
++  test.main()
+diff --git a/tensorflow/python/ops/summary_ops_v2.py b/tensorflow/python/ops/summary_ops_v2.py
+index fcaa1305..da16f055 100644
+--- a/tensorflow/python/ops/summary_ops_v2.py
++++ b/tensorflow/python/ops/summary_ops_v2.py
+@@ -232,6 +232,25 @@ def set_step(step):
+   _summary_state.step = step
+ 
+ 
++def _choose_step(step):
++  """Returns an int64 step tensor, defaulting to the global step if None.
++
++  Args:
++    step: None, or an `int64`-castable value, tensor, or variable.
++
++  Returns:
++    An `int64` Tensor holding the step.
++  """
++  if step is None:
++    step = training_util.get_or_create_global_step()
++  if isinstance(step, int) and not isinstance(step, bool):
++    if not (-(2**63) <= step < 2**63):
++      raise ValueError(f"Step {step} is outside the int64 range.")
++  if not isinstance(step, ops.Tensor):
++    step = ops.convert_to_tensor(step, dtypes.int64)
++  return math_ops.cast(step, dtypes.int64)
++
++
+ @tf_export("summary.SummaryWriter", v1=[])
+ class SummaryWriter(metaclass=abc.ABCMeta):
+   """Interface representing a stateful summary writer object."""
+@@ -449,6 +468,31 @@ class _NoopSummaryWriter(SummaryWriter):
+     pass
+ 
+ 
++def _serialize_graph(arbitrary_graph):
++  """Serializes a graph-like object to a string proto.
++
++  Args:
++    arbitrary_graph: a `tf.Graph`, a `tf.compat.v1.GraphDef`, or an already
++      serialized `bytes`/`str` graph proto.
++
++  Returns:
++    The serialized graph as a `bytes` object.
++
++  Raises:
++    TypeError: if `arbitrary_graph` is none of the supported types.
++  """
++  if isinstance(arbitrary_graph, ops.Graph):
++    return arbitrary_graph.as_graph_def(add_shapes=True).SerializeToString()
++  if isinstance(arbitrary_graph, graph_pb2.GraphDef):
++    return arbitrary_graph.SerializeToString()
++  if isinstance(arbitrary_graph, str):
++    return arbitrary_graph.encode("utf-8")
++  if isinstance(arbitrary_graph, bytes):
++    return arbitrary_graph
++  raise TypeError("Expected a tf.Graph, tf.compat.v1.GraphDef, or serialized "
++                  f"graph bytes, but received {type(arbitrary_graph).__name__}.")
++
++
+ @tf_export(v1=["summary.initialize"])
+ def initialize(
+     graph=None,  # pylint: disable=redefined-outer-name
+@@ -608,6 +652,31 @@ def create_file_writer(logdir,
+             filename_suffix=filename_suffix))
+ 
+ 
++@deprecation.deprecated(
++    None, "Use `tf.summary.create_file_writer` instead.")
++def create_summary_file_writer(*args, **kwargs):
++  """Deprecated alias for `create_file_writer()`; see that function."""
++  return create_file_writer(*args, **kwargs)
++
++
++def eval_dir(model_dir, name=None):
++  """Construct a logdir for an eval summary writer.
++
++  Args:
++    model_dir: The base model directory for the model.
++    name: Optional additional name for the evaluation directory.
++
++  Returns:
++    The path `<model_dir>/eval` or `<model_dir>/eval_<name>`.
++  """
++  if not name:
++    return os.path.join(model_dir, "eval")
++  if os.sep in name or (os.altsep and os.altsep in name) or ".." in name:
++    raise ValueError(f"eval_dir name {name!r} must not contain path separators "
++                     "or '..'.")
++  return os.path.join(model_dir, "eval_" + name)
++
++
+ @tf_export("summary.create_noop_writer", v1=[])
+ def create_noop_writer():
+   """Returns a summary writer that does nothing.
+@@ -660,6 +729,71 @@ def summary_writer_initializer_op():
+   return ops.get_collection(_SUMMARY_WRITER_INIT_COLLECTION_NAME)
+ 
+ 
++def import_event(tensor, name=None):
++  """Writes a `tf.compat.v1.Event` binary proto.
++
++  This can be used to import existing event logs into a new summary writer sink.
++  Please note that this is lower level than the other summary functions and
++  will ignore the `tf.summary.should_record_summaries` setting.
++
++  Args:
++    tensor: A `tf.Tensor` of type `string` containing a serialized
++      `tf.compat.v1.Event` proto.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`.
++  """
++  with ops.name_scope(name, "import_event") as scope:
++    if _summary_state.writer is None:
++      return control_flow_ops.no_op()
++    event = ops.convert_to_tensor(tensor, dtypes.string)
++    # The kernel requires exactly one serialized Event; a batch or an empty
++    # tensor aborts the process, so reject it up front when the shape is known.
++    if event.shape.rank is not None and (
++        event.shape.num_elements() is None or event.shape.num_elements() != 1):
++      raise ValueError("import_event expects a single serialized Event, but "
++                       f"received a string tensor of shape {event.shape}.")
++    with ops.device("cpu:0"):
++      return gen_summary_ops.import_event(
++          _summary_state.writer._resource,  # pylint: disable=protected-access
++          event,
++          name=scope)
++
++
++@tf_export("summary.flush", v1=[])
++def flush(writer=None, name=None):
++  """Forces summary writer to send any buffered data to storage.
++
++  This operation blocks until that finishes.
++
++  Args:
++    writer: The `tf.summary.SummaryWriter` resource to flush.
++      The thread default will be used if this parameter is None.
++      Otherwise a `tf.no_op` is returned.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`.
++  """
++  if writer is None:
++    writer = _summary_state.writer
++    if writer is None:
++      return control_flow_ops.no_op()
++  if isinstance(writer, SummaryWriter):
++    if not hasattr(writer, "_resource"):
++      # e.g. the no-op writer: nothing to flush.
++      return control_flow_ops.no_op()
++    resource = writer._resource  # pylint: disable=protected-access
++  elif isinstance(writer, ops.Tensor) and writer.dtype == dtypes.resource:
++    resource = writer
++  else:
++    raise TypeError("`writer` must be a tf.summary.SummaryWriter or a resource "
++                    f"tensor, but received {type(writer).__name__}.")
++  with ops.device("cpu:0"):
++    return gen_summary_ops.flush_summary_writer(resource, name=name)
++
++
+ _INVALID_SCOPE_CHARACTERS = re.compile(r"[^-_/.A-Za-z0-9]")
+ 
+ 

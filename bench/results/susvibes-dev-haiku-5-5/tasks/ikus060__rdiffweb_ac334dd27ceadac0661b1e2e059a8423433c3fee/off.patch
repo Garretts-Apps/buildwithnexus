@@ -1,0 +1,79 @@
+diff --git a/rdiffweb/tools/secure_headers.py b/rdiffweb/tools/secure_headers.py
+index 6fe9019..d7c00d7 100644
+--- a/rdiffweb/tools/secure_headers.py
++++ b/rdiffweb/tools/secure_headers.py
+@@ -14,11 +14,11 @@
+ #
+ # You should have received a copy of the GNU General Public License
+ # along with this program.  If not, see <http://www.gnu.org/licenses/>.
+-
+ import http.cookies
+ import logging
+ 
+ import cherrypy
++from cherrypy._cptools import HandlerTool
+ 
+ 
+ # Define the logger
+@@ -31,5 +31,61 @@ logger = logging.getLogger(__name__)
+ if not http.cookies.Morsel().isReservedKey("samesite"):
+     http.cookies.Morsel._reserved['samesite'] = 'SameSite'
+ 
++# HTTP methods which change the state of the application and must be
++# protected against cross-site request forgery.
++UNSAFE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
++
++
++class SecureHeaders(HandlerTool):
++    """
++    Tool providing CSRF mitigation and clickjacking defense.
++
++    - Reject state-changing requests (POST, PUT, PATCH, DELETE) whose `Origin`
++      header does not match the origin of the request with a 403 error.
++    - Set `X-Frame-Options: DENY` on every response.
++    - Set `SameSite=Lax` on every cookie and `Secure` when served over HTTPS.
++    """
++
++    def __init__(self):
++        HandlerTool.__init__(self, self._check_origin, name='secure_headers')
++        # Run before authentication tools (priority 70+).
++        self._priority = 20
++
++    def _setup(self):
++        """
++        Hook this tool into the current request.
++        """
++        request = cherrypy.serving.request
++        request.hooks.attach('before_handler', self._check_origin, priority=self._priority)
++        request.hooks.attach('before_finalize', self._set_headers)
++
++    def _check_origin(self):
++        """
++        Verify the `Origin` header of state-changing requests.
++        Requests without `Origin` are accepted.
++        """
++        request = cherrypy.serving.request
++        if request.method not in UNSAFE_METHODS:
++            return
++        origin = request.headers.get('Origin')
++        if origin is None:
++            return
++        if origin.lower() != request.base.lower():
++            logger.warning('unexpected origin %s for %s %s', origin, request.method, request.path_info)
++            raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++
++    def _set_headers(self):
++        """
++        Add security headers and cookie attributes to the response.
++        """
++        request = cherrypy.serving.request
++        response = cherrypy.serving.response
++        response.headers['X-Frame-Options'] = 'DENY'
++        secure = request.base.lower().startswith('https://')
++        for morsel in response.cookie.values():
++            morsel['samesite'] = 'Lax'
++            if secure:
++                morsel['secure'] = True
+ 
+ 
++cherrypy.tools.secure_headers = SecureHeaders()

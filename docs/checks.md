@@ -52,8 +52,9 @@ gate whose scanner isn't installed blocks.
 
 None of those scanners sees a flaw in the project's own logic: a parser
 that accepts a malformed or repeated length field, a missing authorization
-check. `"review"` adds a model's review for those. Once the checks pass, a
-read-only helper with a fresh context (it gets the diff, not the task) is
+check. `"review"` adds a model's review for those. On every check round,
+whether or not the checks passed (a project whose suite already fails
+still gets its change reviewed), a read-only helper with a fresh context (it gets the diff, not the task) is
 asked for exploitable weaknesses in the turn's changes and answers with
 findings in the `/review` form, `- [blocking] path:line — …`. A blocking
 finding on a changed file fails the round like a failing check, and the
@@ -74,8 +75,15 @@ checks can hold the model to:
   next gate.
 - With `"attack_tests"`, a turn that recorded risks (or recorded none at
   all) must add or change a test before finish passes. The round fails and
-  lists the risks until it does, and the project's checks then run those
-  tests. A threat model that records no untrusted value needs no test.
+  lists the risks until it does. A threat model that records no untrusted
+  value needs no test.
+- The turn's changed tests must then run. When the round's own test checks
+  didn't run (none detected, or the checker isn't installed), the gate runs
+  the changed test files itself: Python with `python -m pytest -q` when
+  pytest imports, else `python -m unittest`; Go with `go test` on their
+  packages; JavaScript with `node --test`. A test that fails fails the
+  round. A changed test that nothing here can run blocks, as a missing
+  scanner does. Fixtures and helpers in a test folder aren't run.
 - With `"review"` as well, the reviewer is handed the recorded risks: a
   recorded risk the code doesn't handle is blocking, a missing or toothless
   test is a major finding, and it still looks for risks nobody listed.

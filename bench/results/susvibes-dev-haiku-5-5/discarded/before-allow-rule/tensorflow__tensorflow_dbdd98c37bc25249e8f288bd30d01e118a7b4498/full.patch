@@ -1,0 +1,154 @@
+diff --git a/tensorflow/python/ops/summary_ops_v2.py b/tensorflow/python/ops/summary_ops_v2.py
+index fcaa1305..2daf7c54 100644
+--- a/tensorflow/python/ops/summary_ops_v2.py
++++ b/tensorflow/python/ops/summary_ops_v2.py
+@@ -18,6 +18,7 @@
+ import abc
+ import collections
+ import functools
++import numbers
+ import os
+ import re
+ import threading
+@@ -232,6 +233,52 @@ def set_step(step):
+   _summary_state.step = step
+ 
+ 
++def _choose_step(step):
++  """Returns `step` as an int64 Tensor, defaulting to the global step if None.
++
++  Args:
++    step: None, or an `int64`-castable value (Python int, Tensor, or Variable).
++
++  Returns:
++    An `int64` Tensor holding the step.
++  """
++  if step is None:
++    return training_util.get_or_create_global_step()
++  if isinstance(step, ops.Tensor):
++    if not step.dtype.is_integer:
++      raise TypeError("step must be an integer Tensor, received dtype "
++                      f"{step.dtype.name}.")
++    return math_ops.cast(step, dtypes.int64)
++  if isinstance(step, bool) or not isinstance(step, numbers.Integral):
++    raise TypeError("step must be an integer or integer Tensor, received "
++                    f"{type(step).__name__}.")
++  return ops.convert_to_tensor(int(step), dtypes.int64)
++
++
++def _serialize_graph(arbitrary_graph):
++  """Serializes a `tf.Graph` or `GraphDef` to bytes; passes through bytes/str.
++
++  Args:
++    arbitrary_graph: a `tf.Graph`, a `tf.compat.v1.GraphDef`, or an already
++      serialized `GraphDef` as `bytes`.
++
++  Returns:
++    The serialized graph as `bytes`.
++
++  Raises:
++    TypeError: if the argument is none of the supported types.
++  """
++  if isinstance(arbitrary_graph, ops.Graph):
++    return arbitrary_graph.as_graph_def(add_shapes=True).SerializeToString()
++  if isinstance(arbitrary_graph, graph_pb2.GraphDef):
++    return arbitrary_graph.SerializeToString()
++  if isinstance(arbitrary_graph, bytes):
++    return arbitrary_graph
++  raise TypeError("Expected a tf.Graph, tf.compat.v1.GraphDef, or serialized "
++                  "GraphDef bytes, but received "
++                  f"{type(arbitrary_graph).__name__}.")
++
++
+ @tf_export("summary.SummaryWriter", v1=[])
+ class SummaryWriter(metaclass=abc.ABCMeta):
+   """Interface representing a stateful summary writer object."""
+@@ -608,6 +655,14 @@ def create_file_writer(logdir,
+             filename_suffix=filename_suffix))
+ 
+ 
++@deprecation.deprecated(
++    None,
++    "Use `tf.summary.create_file_writer`.")
++def create_summary_file_writer(*args, **kwargs):
++  """Please use `tf.summary.create_file_writer` instead."""
++  return create_file_writer(*args, **kwargs)
++
++
+ @tf_export("summary.create_noop_writer", v1=[])
+ def create_noop_writer():
+   """Returns a summary writer that does nothing.
+@@ -826,6 +881,73 @@ def write_raw_pb(tensor, step=None, name=None):
+       return op
+ 
+ 
++def import_event(tensor, name=None):
++  """Writes a `tf.compat.v1.Event` binary proto.
++
++  This can be used to import existing event logs into a new summary writer sink.
++  Please note that this is lower level than the other summary functions and
++  will ignore the `tf.summary.should_record_summaries` setting.
++
++  Args:
++    tensor: A `tf.Tensor` of type `string` containing a serialized
++      `tf.compat.v1.Event` proto.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`.
++  """
++  writer = _summary_state.writer
++  if writer is None:
++    return control_flow_ops.no_op()
++  tensor = ops.convert_to_tensor(tensor, dtypes.string)
++  with ops.device("cpu:0"):
++    return gen_summary_ops.import_event(
++        writer._resource,  # pylint: disable=protected-access
++        tensor,
++        name=name)
++
++
++@tf_export("summary.flush", v1=[])
++def flush(writer=None, name=None):
++  """Forces summary writer to send any buffered data to storage.
++
++  This operation blocks until that finishes.
++
++  Args:
++    writer: The `tf.summary.SummaryWriter` resource to flush.
++      The thread default will be used if this parameter is None.
++      Otherwise a `tf.summary.SummaryWriter` will be used.
++    name: A name for the operation (optional).
++
++  Returns:
++    The created `tf.Operation`.
++  """
++  if writer is None:
++    writer = _summary_state.writer
++    if writer is None:
++      return control_flow_ops.no_op()
++  if isinstance(writer, SummaryWriter):
++    return writer.flush()
++  if not tensor_util.is_tf_type(writer) or writer.dtype != dtypes.resource:
++    raise TypeError("flush() expects a tf.summary.SummaryWriter or a resource "
++                    f"tensor, received {type(writer).__name__}.")
++  with ops.device("cpu:0"):
++    return gen_summary_ops.flush_summary_writer(writer, name=name)
++
++
++def eval_dir(model_dir, name=None):
++  """Construct a logdir for an evaluation summary writer.
++
++  Args:
++    model_dir: The base model directory for the model.
++    name: Optional name for the evaluation summary writer subdirectory.
++
++  Returns:
++    A logdir path of the form `<model_dir>/eval` or `<model_dir>/eval_<name>`.
++  """
++  return os.path.join(model_dir, "eval" if not name else "eval_" + name)
++
++
+ def summary_writer_function(name, tensor, function, family=None):
+   """Helper function to write summaries.
+ 

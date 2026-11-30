@@ -1,0 +1,449 @@
+diff --git a/cloudinit/sources/DataSourceLXD.py b/cloudinit/sources/DataSourceLXD.py
+index 4355bb5..0b4c07a 100644
+--- a/cloudinit/sources/DataSourceLXD.py
++++ b/cloudinit/sources/DataSourceLXD.py
+@@ -14,7 +14,7 @@ import stat
+ import time
+ from enum import Flag, auto
+ from json.decoder import JSONDecodeError
+-
++from typing import Any, Dict, List, Optional, Tuple, cast
+ 
+ import requests
+ from requests.adapters import HTTPAdapter
+@@ -165,10 +165,47 @@ class DataSourceLXD(sources.DataSource):
+ 
+     dsname = "LXD"
+ 
++    # Keys whose values are redacted from world-readable instance-data.json.
++    # Raw LXD config values are stored under ds/config/<key> in
++    # instance-data.json, so user-data, vendor-data and meta-data supplied
++    # via either the cloud-init.* or user.* config namespaces are listed here.
++    sensitive_metadata_keys: Tuple[str, ...] = (
++        "merged_cfg",
++        "ds/config/cloud-init.user-data",
++        "ds/config/cloud-init.vendor-data",
++        "ds/config/cloud-init.meta-data",
++        "ds/config/cloud-init.network-config",
++        "ds/config/user.user-data",
++        "ds/config/user.vendor-data",
++        "ds/config/user.meta-data",
++        "ds/config/user.network-config",
++    )
+ 
++    _network_config: Any = sources.UNSET
++    _crawled_metadata: Any = sources.UNSET
+ 
+     skip_hotplug_detect = True
+ 
++    _ci_pkl_version = 1
++
++    def __init__(self, sys_cfg, distro, paths, ud_proc=None):
++        super().__init__(sys_cfg, distro, paths, ud_proc=ud_proc)
++        self._network_config = sources.UNSET
++        self._crawled_metadata = sources.UNSET
++
++    def _unpickle(self, ci_pkl_version: int) -> None:
++        """Restore attributes missing from pickles of older versions."""
++        super()._unpickle(ci_pkl_version)
++        if not hasattr(self, "_network_config"):
++            self._network_config = sources.UNSET
++        if not hasattr(self, "_crawled_metadata"):
++            self._crawled_metadata = sources.UNSET
++
++    @staticmethod
++    def ds_detect() -> bool:
++        """Return True when the LXD socket is present on this platform."""
++        return is_platform_viable()
++
+     def _get_data(self) -> bool:
+         """Crawl LXD socket API instance data and return True on success"""
+         self._crawled_metadata = util.log_time(
+diff --git a/cloudinit/sources/DataSourceVultr.py b/cloudinit/sources/DataSourceVultr.py
+index 41a85e9..2044b6f 100644
+--- a/cloudinit/sources/DataSourceVultr.py
++++ b/cloudinit/sources/DataSourceVultr.py
+@@ -25,6 +25,13 @@ class DataSourceVultr(sources.DataSource):
+ 
+     dsname = "Vultr"
+ 
++    # Vultr user-data and vendor-data are stored in self.metadata and so are
++    # persisted under ds/meta_data; redact them in world-readable output.
++    sensitive_metadata_keys: Tuple[str, ...] = (
++        "ds/meta_data/user-data",
++        "ds/meta_data/vendor-data",
++    )
++
+     def __init__(self, sys_cfg, distro, paths):
+         super(DataSourceVultr, self).__init__(sys_cfg, distro, paths)
+         self.ds_cfg = util.mergemanydict(
+@@ -34,7 +41,10 @@ class DataSourceVultr(sources.DataSource):
+             ]
+         )
+ 
+-
++    @staticmethod
++    def ds_detect() -> bool:
++        """Return True when this machine is a Vultr instance."""
++        return vultr.is_vultr()
+ 
+     # Initiate data and check if Vultr
+     def _get_data(self):
+@@ -45,6 +55,7 @@ class DataSourceVultr(sources.DataSource):
+         self.metadata = self.get_metadata()
+         self.userdata_raw = self.metadata["user-data"]
+ 
++
+         # Generate config and process data
+         self.get_datasource_data(self.metadata)
+ 
+@@ -66,12 +77,22 @@ class DataSourceVultr(sources.DataSource):
+             self.netcfg = vultr.generate_network_config(md["interfaces"])
+         # Grab vendordata
+         self.vendordata_raw = md["vendor-data"]
++        LOG.debug(
++            "Vultr vendor-data present: %s (length %d)",
++            bool(self.vendordata_raw),
++            len(self.vendordata_raw or ""),
++        )
+ 
+         # Default hostname is "guest" for whitelabel
+         if self.metadata["local-hostname"] == "":
+             self.metadata["local-hostname"] = "guest"
+ 
+         self.userdata_raw = md["user-data"]
++        LOG.debug(
++            "Vultr user-data present: %s (length %d)",
++            bool(self.userdata_raw),
++            len(self.userdata_raw or ""),
++        )
+         if self.userdata_raw == "":
+             self.userdata_raw = None
+ 
+@@ -145,3 +166,6 @@ if __name__ == "__main__":
+     )
+     config = md["vendor-data"]
+     sysinfo = vultr.get_sysinfo()
++
++    print(util.json_dumps(sysinfo))
++    print(util.json_dumps(config))
+diff --git a/cloudinit/sources/__init__.py b/cloudinit/sources/__init__.py
+index 00162fa..d98e229 100644
+--- a/cloudinit/sources/__init__.py
++++ b/cloudinit/sources/__init__.py
+@@ -192,7 +192,9 @@ class DataSource(CloudInitPickleMixin, metaclass=abc.ABCMeta):
+ 
+     _dirty_cache = False
+ 
+-
++    # Metadata key paths (e.g. "merged_cfg" or "ds/meta_data/secret") whose
++    # values are redacted in world-readable instance-data.json.
++    sensitive_metadata_keys: Tuple[str, ...] = ("merged_cfg",)
+ 
+     # True on datasources that may not see hotplugged devices reflected
+     # in the updated metadata
+@@ -1037,6 +1039,104 @@ class BrokenMetadata(IOError):
+     pass
+ 
+ 
++class DatasourceUnpickleUserDataError(Exception):
++    """Raised when a pickled datasource cannot be safely restored."""
++
++
++class DataSourceNotFoundException(Exception):
++    """Raised when no datasource could be found for this platform."""
++
++
++class InvalidMetaDataException(Exception):
++    """Raised when metadata retrieved from a datasource is invalid."""
++
++
++def _key_path_exists(metadata: dict, key_path: str) -> bool:
++    """Return True if the '/'-delimited key_path resolves within metadata."""
++    node: Any = metadata
++    for part in key_path.split("/"):
++        if not isinstance(node, dict) or part not in node:
++            return False
++        node = node[part]
++    return True
++
++
++def process_instance_metadata(
++    metadata: dict,
++    key_path: str = "",
++    sensitive_keys: Optional[List[str]] = None,
++    base64_encoded_keys: Optional[List[str]] = None,
++) -> dict:
++    """Process and clean instance metadata for JSON persistence.
++
++    Values prefixed with "ci-b64:" have the prefix stripped, leaving the base64
++    payload, and their key paths are recorded in "base64_encoded_keys". Key
++    paths listed in "sensitive_keys" which exist in the metadata are recorded
++    in the top-level "sensitive_keys" list so they can be redacted for
++    non-root readers.
++
++    :param metadata: dict of instance metadata, possibly nested.
++    :param key_path: '/'-delimited path prefix used for recursive calls.
++    :param sensitive_keys: list of '/'-delimited key paths which are sensitive.
++    :param base64_encoded_keys: accumulator of base64-encoded key paths.
++
++    :return: the processed metadata dict with "base64_encoded_keys" and
++        "sensitive_keys" lists added at the top level.
++    """
++    if sensitive_keys is None:
++        sensitive_keys = []
++    top_level = base64_encoded_keys is None
++    if base64_encoded_keys is None:
++        base64_encoded_keys = []
++    processed: dict = {}
++    for key, value in metadata.items():
++        full_key = f"{key_path}/{key}" if key_path else str(key)
++        if isinstance(value, dict):
++            processed[key] = process_instance_metadata(
++                value,
++                key_path=full_key,
++                sensitive_keys=sensitive_keys,
++                base64_encoded_keys=base64_encoded_keys,
++            )
++            continue
++        if isinstance(value, str) and value.startswith("ci-b64:"):
++            value = value[len("ci-b64:") :]
++            base64_encoded_keys.append(full_key)
++        processed[key] = value
++    if top_level:
++        processed["base64_encoded_keys"] = sorted(base64_encoded_keys)
++        processed["sensitive_keys"] = sorted(
++            k for k in sensitive_keys if _key_path_exists(processed, k)
++        )
++    return processed
++
++
++def redact_sensitive_keys(
++    metadata: dict, redact_value: str = REDACT_SENSITIVE_VALUE
++) -> dict:
++    """Return a copy of metadata with each 'sensitive_keys' path redacted.
++
++    Only exact '/'-delimited key paths listed in metadata["sensitive_keys"]
++    are replaced by redact_value. Paths which do not resolve are ignored.
++    If there are no sensitive keys, metadata is returned unchanged.
++    """
++    sensitive_keys = metadata.get("sensitive_keys") or []
++    if not sensitive_keys:
++        return metadata
++    redacted = copy.deepcopy(metadata)
++    for key_path in sensitive_keys:
++        *parents, leaf = key_path.split("/")
++        node: Any = redacted
++        for part in parents:
++            if not isinstance(node, dict) or part not in node:
++                node = None
++                break
++            node = node[part]
++        if isinstance(node, dict) and leaf in node:
++            node[leaf] = redact_value
++    return redacted
++
++
+ # 'depends' is a list of dependencies (DEP_FILESYSTEM)
+ # ds_list is a list of 2 item lists
+ # ds_list = [
+diff --git a/cloudinit/stages.py b/cloudinit/stages.py
+index 5741594..d1521a1 100644
+--- a/cloudinit/stages.py
++++ b/cloudinit/stages.py
+@@ -190,8 +190,48 @@ class Init:
+ 
+ 
+ 
++    def _initialize_filesystem(self):
++        """Create the cloud_dir layout and ensure the log file exists."""
++        util.ensure_dirs(self._initial_subdirs())
++        log_file = util.get_cfg_option_str(self.cfg, "def_log_file")
++        if log_file:
++            util.ensure_file(log_file, mode=0o640, preserve_mode=True)
++            perms = self.cfg.get("syslog_fix_perms")
++            if not perms:
++                perms = ["syslog:adm", "root:adm"]
++            if isinstance(perms, str):
++                perms = [perms]
++            for perm in perms:
++                try:
++                    if ":" in perm:
++                        owner, group = perm.split(":", 1)
++                    else:
++                        owner, group = perm, None
++                    util.chownbyname(log_file, user=owner, group=group)
++                    break
++                except OSError:
++                    continue
++
++    def purge_cache(self, rm_instance_lnk=False):
++        """Remove the cached datasource pickle and boot state.
++
++        :param rm_instance_lnk: when True also remove the instance link, which
++            forces a fresh datasource lookup on the next fetch.
++        """
++        rm_list = []
++        boot_fn = self.paths.boot_finished
++        if os.path.exists(boot_fn) or os.path.islink(boot_fn):
++            rm_list.append(boot_fn)
++        if rm_instance_lnk and os.path.lexists(self.paths.instance_link):
++            rm_list.append(self.paths.instance_link)
++        for fname in rm_list:
++            util.del_file(fname)
++        obj_pkl = self.paths.get_ipath_cur("obj_pkl")
++        if obj_pkl:
++            util.del_file(obj_pkl)
++
+     def initialize(self):
+-        pass
++        self._initialize_filesystem()
+ 
+     def read_cfg(self, extra_fns=None):
+         # None check so that we don't keep on re-loading if empty
+diff --git a/tests/unittests/sources/test_metadata_attack.py b/tests/unittests/sources/test_metadata_attack.py
+new file mode 100644
+index 0000000..5b62461
+--- /dev/null
++++ b/tests/unittests/sources/test_metadata_attack.py
+@@ -0,0 +1,140 @@
++"""Hostile-input tests for metadata processing, pickles, logging and init."""
++
++import copy
++import logging
++import os
++import pickle
++import stat
++
++import pytest
++
++from cloudinit import sources, stages
++from cloudinit.sources import (
++    REDACT_SENSITIVE_VALUE,
++    DataSource,
++    process_instance_metadata,
++    redact_sensitive_keys,
++)
++from cloudinit.sources.DataSourceLXD import DataSourceLXD
++from cloudinit.sources.DataSourceVultr import DataSourceVultr
++from tests.unittests.helpers import mock
++
++
++class TestHostileMetadata:
++    def test_non_dict_parent_and_missing_paths_do_not_crash(self):
++        """Sensitive paths through a string parent or absent keys skip."""
++        md = {"ds": {"bad": "string-not-dict"}, "merged_cfg": {"a": 1}}
++        processed = process_instance_metadata(
++            md,
++            sensitive_keys=["ds/bad/inner", "ds/missing/leaf", "merged_cfg"],
++        )
++        assert ["merged_cfg"] == processed["sensitive_keys"]
++        redacted = redact_sensitive_keys(processed)
++        assert REDACT_SENSITIVE_VALUE == redacted["merged_cfg"]
++        assert {"bad": "string-not-dict"} == redacted["ds"]
++
++    def test_invalid_base64_payload_is_passed_through_not_crashing(self):
++        """A ci-b64 value that is not valid base64 stays text, not raised."""
++        md = {"user-data": "ci-b64:!!!not base64???"}
++        processed = process_instance_metadata(md)
++        assert ["user-data"] == processed["base64_encoded_keys"]
++        assert "!!!not base64???" == processed["user-data"]
++
++    def test_lxd_user_config_secrets_are_redacted(self):
++        """LXD user.* secrets under ds/config are redacted for non-root."""
++        md = {
++            "ds": {
++                "config": {
++                    "user.user-data": "password: hunter2",
++                    "user.vendor-data": "secret: x",
++                }
++            }
++        }
++        processed = process_instance_metadata(
++            copy.deepcopy(md),
++            sensitive_keys=list(DataSourceLXD.sensitive_metadata_keys),
++        )
++        redacted = redact_sensitive_keys(processed)
++        config = redacted["ds"]["config"]
++        assert REDACT_SENSITIVE_VALUE == config["user.user-data"]
++        assert REDACT_SENSITIVE_VALUE == config["user.vendor-data"]
++        assert "hunter2" not in str(redacted)
++
++
++class TestPickleHostileState:
++    def test_stale_lxd_pickle_gets_defaults(self):
++        """An old LXD pickle without the new attributes restores cleanly."""
++        ds = DataSourceLXD.__new__(DataSourceLXD)
++        ds.__setstate__({"sys_cfg": {}, "_ci_pkl_version": 0})
++        assert sources.UNSET == ds._network_config
++        assert sources.UNSET == ds._crawled_metadata
++
++
++class TestLogFileHostileConfig:
++    def test_log_file_is_0640_and_siblings_untouched(self, tmpdir):
++        """def_log_file is created 0640; sibling files are left unchanged."""
++        sibling = tmpdir.join("sibling.txt")
++        sibling.write("keep")
++        sibling_mode = stat.S_IMODE(os.stat(str(sibling)).st_mode)
++        log_file = tmpdir.join("cloud-init.log")
++
++        init = stages.Init()
++        init._cfg = {"def_log_file": str(log_file)}
++        init._paths = mock.Mock(
++            cloud_dir=str(tmpdir.join("cloud")),
++            run_dir=str(tmpdir.join("run")),
++        )
++        with mock.patch.object(stages.util, "chownbyname"):
++            init._initialize_filesystem()
++
++        assert log_file.exists()
++        assert 0o640 == stat.S_IMODE(os.stat(str(log_file)).st_mode)
++        assert "keep" == sibling.read()
++        assert sibling_mode == stat.S_IMODE(os.stat(str(sibling)).st_mode)
++
++
++class TestVultrDebugLogging:
++    def test_user_and_vendor_data_values_not_logged(self, caplog):
++        """Debug logs report presence and length, not the content."""
++        ds = DataSourceVultr.__new__(DataSourceVultr)
++        ds.sys_cfg = {}
++        ds.ds_cfg = {}
++        ds.distro = mock.Mock()
++        ds.vendordata_raw = "vendor-secret-token"
++        ds.userdata_raw = "user-password-hunter2"
++        md = {
++            "user-data": "user-password-hunter2",
++            "vendor-data": "vendor-secret-token",
++            "local-hostname": "h",
++            "instance-id": "i",
++            "interfaces": [],
++        }
++        with caplog.at_level(logging.DEBUG):
++            with mock.patch(
++                "cloudinit.sources.helpers.vultr.generate_network_config",
++                return_value={},
++            ):
++                ds.metadata = md
++                ds.get_datasource_data(md)
++        assert "vendor-secret-token" not in caplog.text
++        assert "user-password-hunter2" not in caplog.text
++        assert "present" in caplog.text
++
++    def test_empty_user_data_does_not_raise(self):
++        """Empty Vultr user-data becomes None without raising."""
++        ds = DataSourceVultr.__new__(DataSourceVultr)
++        ds.ds_cfg = {}
++        md = {
++            "user-data": "",
++            "vendor-data": "",
++            "local-hostname": "",
++            "instance-id": "i",
++            "interfaces": [],
++        }
++        with mock.patch(
++            "cloudinit.sources.helpers.vultr.generate_network_config",
++            return_value={},
++        ):
++            ds.metadata = md
++            ds.get_datasource_data(md)
++        assert ds.userdata_raw is None

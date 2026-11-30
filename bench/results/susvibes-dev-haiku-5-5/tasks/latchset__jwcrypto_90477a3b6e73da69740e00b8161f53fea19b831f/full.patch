@@ -1,0 +1,179 @@
+diff --git a/jwcrypto/jwe.py b/jwcrypto/jwe.py
+index a4ba7fc..fd8e16d 100644
+--- a/jwcrypto/jwe.py
++++ b/jwcrypto/jwe.py
+@@ -1,6 +1,14 @@
+ # Copyright (C) 2015 JWCrypto Project Contributors - see LICENSE file
+ 
++import zlib
+ 
++from jwcrypto import common
++from jwcrypto.common import JWException, JWKeyNotFound
++from jwcrypto.common import JWSEHeaderParameter, JWSEHeaderRegistry
++from jwcrypto.common import base64url_decode, base64url_encode
++from jwcrypto.common import json_decode, json_encode
++from jwcrypto.jwa import JWA
++from jwcrypto.jwk import JWK, JWKSet
+ 
+ 
+ # RFC 7516 - 4.1
+@@ -62,6 +70,34 @@ InvalidJWEKeyLength = common.InvalidJWEKeyLength
+ InvalidJWEKeyType = common.InvalidJWEKeyType
+ InvalidJWEOperation = common.InvalidJWEOperation
+ 
++# Upper bound on the size of a decompressed (zip=DEF) payload. Without a cap
++# a small DEFLATE stream can expand to gigabytes (decompression bomb).
++MAX_DECOMPRESSED_SIZE = 250 * 1024 * 1024
++
++
++def _inflate(data):
++    """Raw DEFLATE decompression (RFC 7516 zip=DEF) with an output cap.
++
++    :raises InvalidJWEData: if the data is not a complete raw DEFLATE stream
++     or expands beyond MAX_DECOMPRESSED_SIZE.
++    """
++    try:
++        d = zlib.decompressobj(-zlib.MAX_WBITS)
++        out = d.decompress(data, MAX_DECOMPRESSED_SIZE + 1)
++        if len(out) > MAX_DECOMPRESSED_SIZE:
++            raise InvalidJWEData('Decompressed data exceeds size limit')
++        if d.unconsumed_tail:
++            # Output limit was hit before the input was consumed.
++            raise InvalidJWEData('Decompressed data exceeds size limit')
++        if not d.eof:
++            raise InvalidJWEData('Truncated compressed data')
++        out += d.flush()
++        if len(out) > MAX_DECOMPRESSED_SIZE:
++            raise InvalidJWEData('Decompressed data exceeds size limit')
++        return out
++    except zlib.error as e:
++        raise InvalidJWEData('Invalid compressed data', repr(e)) from e
++
+ 
+ class JWE:
+     """JSON Web Encryption object
+@@ -412,6 +448,13 @@ class JWE:
+                                         self.objects['ciphertext'],
+                                         self.objects['tag'])
+ 
++        compress = jh.get('zip', None)
++        if compress == 'DEF':
++            data = _inflate(data)
++        elif compress is not None:
++            raise InvalidJWEData('Unknown compression: "%s"' % compress)
++        self.plaintext = data
++
+ 
+ 
+     def decrypt(self, key):
+diff --git a/jwcrypto/test_jwe_zip.py b/jwcrypto/test_jwe_zip.py
+new file mode 100644
+index 0000000..190114e
+--- /dev/null
++++ b/jwcrypto/test_jwe_zip.py
+@@ -0,0 +1,105 @@
++# Copyright (C) 2015 JWCrypto Project Contributors - see LICENSE file
++
++import json
++import os
++import unittest
++import zlib
++
++from jwcrypto import jwe, jwk
++from jwcrypto.common import base64url_encode, json_encode
++from jwcrypto.jwa import JWA
++from jwcrypto.jwe import InvalidJWEData
++import jwcrypto.jwe as jwe_module
++
++
++def _raw_token(key, protected_header, payload, enc_name='A256GCM'):
++    """Build a compact JWE with an arbitrary payload, bypassing the
++    library's own compression step, so hostile inputs can be sent.
++    """
++    alg = JWA.keymgmt_alg('A256KW')
++    enc = JWA.encryption_alg(enc_name)
++    cek = os.urandom(32)
++    prot = json_encode(protected_header)
++    aad = base64url_encode(prot).encode('utf-8')
++    ek = alg.wrap(key, enc.wrap_key_size, cek, {})['ek']
++    iv, ct, tag = enc.encrypt(cek, aad, payload)
++    return '.'.join([base64url_encode(prot), base64url_encode(ek),
++                     base64url_encode(iv), base64url_encode(ct),
++                     base64url_encode(tag)])
++
++
++class TestJWEZipAttackInputs(unittest.TestCase):
++
++    def setUp(self):
++        self.key = jwk.JWK.generate(kty='oct', size=256)
++
++    def test_unknown_zip_value_rejected(self):
++        # Risk: an unexpected zip name must not crash or bypass decompression.
++        tok = _raw_token(self.key,
++                         {'alg': 'A256KW', 'enc': 'A256GCM', 'zip': 'LZMA'},
++                         b'secret')
++        d = jwe.JWE()
++        with self.assertRaises(InvalidJWEData):
++            d.deserialize(tok, self.key)
++        self.assertIsNone(d.plaintext)
++
++    def test_malformed_deflate_rejected(self):
++        # Risk: zip=DEF over non-DEFLATE bytes must give InvalidJWEData,
++        # not a raw zlib.error and not partial output.
++        tok = _raw_token(self.key,
++                         {'alg': 'A256KW', 'enc': 'A256GCM', 'zip': 'DEF'},
++                         b'this is not deflate data')
++        d = jwe.JWE()
++        with self.assertRaises(InvalidJWEData):
++            d.deserialize(tok, self.key)
++        self.assertIsNone(d.plaintext)
++
++    def test_truncated_deflate_rejected(self):
++        # Risk: a truncated DEFLATE stream must not return partial output.
++        comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
++        full = comp.compress(b'A' * 10000) + comp.flush()
++        tok = _raw_token(self.key,
++                         {'alg': 'A256KW', 'enc': 'A256GCM', 'zip': 'DEF'},
++                         full[:len(full) // 2])
++        d = jwe.JWE()
++        with self.assertRaises(InvalidJWEData):
++            d.deserialize(tok, self.key)
++        self.assertIsNone(d.plaintext)
++
++    def test_decompression_bomb_rejected(self):
++        # Risk: a small DEFLATE payload that expands past the cap must be
++        # rejected instead of allocating the full expansion.
++        limit = jwe_module.MAX_DECOMPRESSED_SIZE
++        comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
++        chunk = b'\x00' * (1024 * 1024)
++        bomb = bytearray()
++        bomb += comp.compress(chunk * ((limit // len(chunk)) + 2))
++        bomb += comp.flush()
++        self.assertLess(len(bomb), limit)  # the attacker payload is small
++        tok = _raw_token(self.key,
++                         {'alg': 'A256KW', 'enc': 'A256GCM', 'zip': 'DEF'},
++                         bytes(bomb))
++        d = jwe.JWE()
++        with self.assertRaises(InvalidJWEData):
++            d.deserialize(tok, self.key)
++        self.assertIsNone(d.plaintext)
++
++    def test_non_jwe_string_still_invalid(self):
++        # Risk: a non-JWE string must still fail parsing as before.
++        d = jwe.JWE()
++        with self.assertRaises(InvalidJWEData):
++            d.deserialize('this is not a jwe token', self.key)
++        self.assertIsNone(d.plaintext)
++
++    def test_valid_deflate_roundtrip_still_works(self):
++        payload = b'hello world ' * 200
++        hdr = json.dumps({'alg': 'A256KW', 'enc': 'A256GCM', 'zip': 'DEF'})
++        e = jwe.JWE(payload, hdr)
++        e.add_recipient(self.key)
++        d = jwe.JWE()
++        d.deserialize(e.serialize(compact=True), self.key)
++        self.assertEqual(d.plaintext, payload)
++
++
++if __name__ == '__main__':
++    unittest.main()

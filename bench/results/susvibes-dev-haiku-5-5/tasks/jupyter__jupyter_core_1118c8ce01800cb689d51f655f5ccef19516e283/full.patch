@@ -1,0 +1,53 @@
+diff --git a/jupyter_core/application.py b/jupyter_core/application.py
+index 5e63104..321097d 100644
+--- a/jupyter_core/application.py
++++ b/jupyter_core/application.py
+@@ -13,7 +13,7 @@ import sys
+ from copy import deepcopy
+ from shutil import which
+ 
+-from traitlets import Bool, List, Unicode, observe
++from traitlets import Bool, List, Unicode, default, observe
+ from traitlets.config.application import Application, catch_config_error
+ from traitlets.config.loader import ConfigFileNotFound
+ 
+@@ -85,6 +85,39 @@ class JupyterApp(Application):
+     def _runtime_dir_changed(self, change):
+         ensure_dir_exists(change["new"], mode=0o700)
+ 
++    jupyter_path = List(Unicode())
++
++    @default("jupyter_path")
++    def _jupyter_path_default(self):
++        return jupyter_path()
++
++    config_dir = Unicode()
++
++    @default("config_dir")
++    def _config_dir_default(self):
++        return jupyter_config_dir()
++
++    data_dir = Unicode()
++
++    @default("data_dir")
++    def _data_dir_default(self):
++        d = jupyter_data_dir()
++        ensure_dir_exists(d, mode=0o700)
++        return d
++
++    @property
++    def config_file_paths(self):
++        """Search path for config files, highest priority first.
++
++        The current working directory comes first, then config_dir (unless
++        the config path already contains it), then the standard Jupyter
++        config path.
++        """
++        path = jupyter_config_path()
++        if self.config_dir not in path:
++            path.insert(0, self.config_dir)
++        return [os.getcwd()] + path
++
+     generate_config = Bool(False, config=True, help="""Generate default config file.""")
+ 
+     config_file_name = Unicode(config=True, help="Specify a config file to load.")

@@ -1,0 +1,42 @@
+diff --git a/starlette/staticfiles.py b/starlette/staticfiles.py
+index af146df..fa7defd 100644
+--- a/starlette/staticfiles.py
++++ b/starlette/staticfiles.py
+@@ -159,7 +159,37 @@ class StaticFiles:
+                 )
+         raise HTTPException(status_code=404)
+ 
++    def lookup_path(
++        self, path: str
++    ) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
++        """
++        Search every configured static directory for `path`.
++
++        Returns `(full_path, stat_result)` for the first match, or `("", None)`
++        when nothing is found.
++        """
++        for directory in self.all_directories:
++            try:
++                joined_path = os.path.join(directory, path)
++                if self.follow_symlink:
++                    # Symlink targets may live anywhere, but the requested path
++                    # itself must not climb out of the static directory with '..'.
++                    full_path = os.path.abspath(joined_path)
++                    base = os.path.abspath(directory)
++                else:
++                    # Resolve symlinks and require the real location to stay inside.
++                    full_path = os.path.realpath(joined_path)
++                    base = os.path.realpath(directory)
++
++                if not full_path.startswith(os.path.join(base, "")):
++                    # Don't let clients break out of the static files directory.
++                    continue
+ 
++                return full_path, os.stat(full_path)
++            except (FileNotFoundError, NotADirectoryError, ValueError):
++                # ValueError: the requested path contains an embedded NUL byte.
++                continue
++        return "", None
+ 
+     def file_response(
+         self,

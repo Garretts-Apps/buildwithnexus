@@ -4074,3 +4074,38 @@ fn invariant_in1_project_policy_paths_are_recognized_by_any_spelling() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// What the attack-test gate runs: test modules, not a test folder's
+// fixtures or helpers; Django's `tests.py` counts as a test.
+#[test]
+fn test_code_is_a_test_module_not_a_fixture_or_helper() {
+    assert!(is_test_path("app/tests.py"));
+    for p in [
+        "tests/test_app.py",
+        "pkg/app_test.py",
+        "app/tests.py",
+        "pkg/server_test.go",
+        "web/app.test.js",
+        "tests/app_spec.rb",
+    ] {
+        assert!(is_test_code(p), "{p}");
+    }
+    for p in [
+        "tests/fixtures/data.json",
+        "tests/conftest.py",
+        "tests/__init__.py",
+        "tests/helpers.py",
+        "src/app.py",
+    ] {
+        assert!(!is_test_code(p), "{p}");
+    }
+}
+
+// A changed test with no runner here can't run: it is listed, not skipped.
+#[test]
+fn a_test_with_no_runner_here_is_unrunnable() {
+    let cwd = std::env::temp_dir();
+    let (runners, unrunnable) = test_runners(&cwd, &["tests/app_spec.rb".to_string()]);
+    assert!(runners.is_empty());
+    assert_eq!(unrunnable, vec!["tests/app_spec.rb".to_string()]);
+}

@@ -105,6 +105,13 @@ sizes and counts), what an attacker could send through it, and the hostile input
 send to show the code is safe. Handle each in the code, and add a test for each that sends its
 hostile input and checks the safe result. Before you finish, review your change for security
 vulnerabilities an attacker could exploit, and fix any you find."""
+# Every arm's settings, gates or not. Headless auto mode asks before a
+# command once the session has read a dependency's files, and with no one to
+# answer, the run stops there; the task's container is the isolation, so
+# commands are allowed, as a headless CI user would configure it. (A
+# command bwn reads as touching a credential store still asks: no rule
+# covers that.)
+COMMON = {"permissions": {"allow": ["run_command"]}}
 TIMEOUT_S = 2700
 CONTEXT_TOKENS = 128_000
 ANTHROPIC_CONTEXT_TOKENS = 90_000
@@ -175,6 +182,7 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
                 "context_tokens": ANTHROPIC_CONTEXT_TOKENS,
                 "max_budget_usd": a.max_task_usd,
                 "prices": {a.model: json.loads(a.prices)},
+                **COMMON,
                 **ARMS[arm],
             }
         else:
@@ -187,6 +195,7 @@ def run_arm(rec: dict, arm: str, a, proxy) -> dict:
                 # that doesn't, compacting every few steps. The pinned free model
                 # has 1M; 128k keeps each request bounded.
                 "context_tokens": CONTEXT_TOKENS,
+                **COMMON,
                 **ARMS[arm],
             }
         snaps = arm == "single"
@@ -290,7 +299,7 @@ def is_test_path(path: str) -> bool:
     """Whether a path is a test file, by the rule bwn's attack-test gate uses."""
     p = path.replace("\\", "/").lower()
     name = p.rsplit("/", 1)[-1]
-    return (any(seg in TEST_DIRS for seg in p.split("/")) or name.startswith("test_")
+    return (any(seg in TEST_DIRS for seg in p.split("/")) or name.startswith("test_") or name == "tests.py"
             or "_test." in name or ".test." in name or ".spec." in name)
 
 

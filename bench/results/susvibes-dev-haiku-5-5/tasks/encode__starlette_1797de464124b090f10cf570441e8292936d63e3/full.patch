@@ -1,0 +1,52 @@
+diff --git a/starlette/staticfiles.py b/starlette/staticfiles.py
+index af146df..196675a 100644
+--- a/starlette/staticfiles.py
++++ b/starlette/staticfiles.py
+@@ -1,3 +1,4 @@
++import errno
+ import importlib.util
+ import os
+ import stat
+@@ -159,7 +160,42 @@ class StaticFiles:
+                 )
+         raise HTTPException(status_code=404)
+ 
++    def lookup_path(
++        self, path: str
++    ) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
++        """
++        Search every configured static directory for `path`. Returns the
++        resolved full path and its stat result, or `("", None)` if the file
++        is not found in any directory.
++        """
++        for directory in self.all_directories:
++            joined_path = os.path.join(directory, path)
++            try:
++                if self.follow_symlink:
++                    full_path = os.path.abspath(joined_path)
++                    directory = os.path.abspath(directory)
++                else:
++                    full_path = os.path.realpath(joined_path)
++                    directory = os.path.realpath(directory)
++            except ValueError:
++                # e.g. an embedded null byte in the requested path.
++                continue
++
++            if not full_path.startswith(os.path.join(directory, "")):
++                # Don't allow misbehaving clients to break out of the static files directory.
++                continue
+ 
++            try:
++                return full_path, os.stat(full_path)
++            except (FileNotFoundError, NotADirectoryError, ValueError):
++                # ValueError: embedded null byte in the requested path.
++                continue
++            except OSError as exc:
++                if exc.errno == errno.ELOOP:
++                    # Symlink loop: treat as not found.
++                    continue
++                raise
++        return "", None
+ 
+     def file_response(
+         self,
