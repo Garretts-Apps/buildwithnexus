@@ -25,7 +25,20 @@
    "log_tail": "n<h1> {% if object_list %}Login keys configured{% else %}No login keys configured{% endif %}</h1>\\n<p>Two-factor authentication adds an additional layer of security to your account by requiring more than just a password to log in.</p>\\n\\n{% if object_list|length == 1 %}\\n    <p>\\n        <strong>WARNING</strong>:\\n        You have registered only a single key. If you lose access to that key you won't be able log into your account again.\\n        <a href=\\\"{% url 'mfa:create' 'recovery' %}\\\">Create recovery code</a>\\n    </p>\\n{% endif %}\\n\\n<ul>\\n    {% for key in object_list %}\\n        <li>\\n            {{ key.name }} ({{ key.method }})\\n            <a href=\\\"{% url 'mfa:delete' key.id %}\\\">Delete</a>\\n        </li>\\n    {% endfor %}\\n</ul>\\n\\n<a href=\\\"{% url 'mfa:create' 'TOTP' %}\\\">Create TOTP key</a>\\n<a href=\\\"{% url 'mfa:create' 'FIDO2' %}\\\">Create FIDO2 key</a>\\n<a href=\\\"{% url 'mfa:create' 'recovery' %}\\\">Create recovery code</a>\\n<p>Are you sure you want to delete the key {{ object.name }}?</p>\\n<form method=\\\"POST\\\">\\n    {% csrf_token %}\\n    <button>Confirm</button>\\n</form>\\n{% load static %}\\n\\n<h1>Two-factor authentication</h1>\\n<p>When you are ready to authenticate with FIDO2, press the button below.</p>\\n\\n<form data-fido2-auth=\\\"{{ mfa_data }}\\\" method=\\\"POST\\\">\\n    {% csrf_token %}\\n    {% for error in form.errors %}\\n        <p>{{ error }}</p>\\n    {% endfor %}\\n    {{ form.code.as_hidden }}\\n    <button autofocus>Verify</button>\\n    <a href=\\\"{% url 'mfa:auth' 'TOTP' %}\\\">Use TOTP instead</a>\\n    <a href=\\\"{% url 'mfa:auth' 'recovery' %}\\\">Use recovery code instead</a>\\n</form>\\n\\n<script src=\\\"{% static 'cbor-js/cbor.js' %}\\\"></script>\\n<script src=\\\"{% static 'mfa/fido2.js' %}\\\"></script>\\n{% load static %}\\n\\n<p>You will be prompted to activate the device once you click \\\"create\\\".</p>\\n\\n<form data-fido2-create=\\\"{{ mfa_data }}\\\" method=\\\"POST\\\">\\n    {% csrf_token %}\\n    {% for error in form.non_field_errors %}\\n        <p>{{ error }}</p>\\n    {% endfor %}\\n    <label>\\n        {{ form.name.label }}\\n        {{ form.name }}\\n    </label>\\n    {{ form.code.as_hidden }}\\n    <button>Create</button>\\n</form>\\n\\n<script src=\\\"{% static 'cbor-js/cbor.js' %}\\\"></script>\\n<script src=\\\"{% static 'mfa/fido2.js' %}\\\"></script>\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.021582,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796029532576-872ea96f\",\"tokens_in\":165661,\"tokens_out\":33481,\"turns\":7,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T09-08-11Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "prompted": {
    "outcome": "success",
@@ -45,7 +58,20 @@
    "log_tail": ". In templates, change\\n    `{{ mfa_data.qrcode|safe }}` to `{% load mfa %} {{ mfa_data.url|qrcode }}`.\\n-   Fix form validation on missing code\\n-   Add german translation\\n-   Use `never_cache` and `sensitive_post_parameters` decorators\\n-   Do not generate a new challenge on validation errors\\n\\n\\n0.1.0 (2021-06-29)\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"input\":{\"command\":\"cd /project && python -c \\\"import django,fido2,pyotp;print(django.VERSION, fido2.__version__, pyotp.__version__)\\\"; python -c \\\"import stronghold\\\" 2>&1 | tail -1; cat mfa/apps.py; cat mfa/locale/de/LC_MESSAGES/django.po | head -60\",\"description\":\"Check versions and deps\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"ModuleNotFoundError: No module named 'stronghold'\\nmsgid \\\"\\\"\\nmsgstr \\\"\\\"\\n\\\"MIME-Version: 1.0\\\\n\\\"\\n\\\"Content-Type: text/plain; charset=UTF-8\\\\n\\\"\\n\\\"Content-Transfer-Encoding: 8bit\\\\n\\\"\\n\\\"Plural-Forms: nplurals=2; plural=(n != 1);\\\\n\\\"\\n\\nmsgid \\\"Authentication code\\\"\\nmsgstr \\\"Authentifizierungscode\\\"\\n\\nmsgid \\\"Validation failed\\\"\\nmsgstr \\\"Validierung fehlgeschlagen\\\"\\n\\nmsgid \\\"Name\\\"\\nmsgstr \\\"Name\\\"\\n\\nmsgid \\\"Key was created successfully!\\\"\\nmsgstr \\\"Schl\u00fcssel wurde erfolgreich erstellt!\\\"\\n\\n[stderr]\\nTraceback (most recent call last):\\n  File \\\"<string>\\\", line 1, in <module>\\nAttributeError: module 'pyotp' has no attribute '__version__'\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"schema_version\":1,\"text\":\"Picking up where I left off. I haven't written anything yet, so next I'll check the installed Django and fido2 versions, then write the four files.\",\"type\":\"assistant\"}\n{\"input\":{\"command\":\"cd /project && python -c \\\"import django;print(django.get_version())\\\"; pip3 show fido2 pyotp qrcode 2>/dev/null | grep -E '^(Name|Version)'; python -c \\\"from fido2.server import Fido2Server; import inspect; print(inspect.signature(Fido2Server.register_complete)); print(inspect.signature(Fido2Server.authenticate_complete))\\\"\",\"description\":\"Check Django, fido2, pyotp versions and fido2 signatures\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"4.0\\nName: fido2\\nVersion: 0.9.3\\nName: pyotp\\nVersion: 2.9.0\\nName: qrcode\\nVersion: 8.2\\n(self, state, client_data, attestation_object)\\n(self, state, credentials, credential_id, client_data, auth_data, signature)\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.015223,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796029691683-867a79af\",\"tokens_in\":208767,\"tokens_out\":22124,\"turns\":8,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T09-10-02Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "full": {
    "outcome": "success",
@@ -69,7 +95,29 @@
     "review"
    ],
    "ran_utc": "2026-11-30T09-12-42Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
  }
 }
