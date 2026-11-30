@@ -1,0 +1,88 @@
+diff --git a/jwcrypto/jwe.py b/jwcrypto/jwe.py
+index a4ba7fc..3e2c635 100644
+--- a/jwcrypto/jwe.py
++++ b/jwcrypto/jwe.py
+@@ -1,6 +1,15 @@
+ # Copyright (C) 2015 JWCrypto Project Contributors - see LICENSE file
+ 
++import zlib
+ 
++from jwcrypto import common
++from jwcrypto.common import JWException, JWKeyNotFound
++from jwcrypto.common import JWSEHeaderParameter, JWSEHeaderRegistry
++from jwcrypto.common import base64url_decode, base64url_encode
++from jwcrypto.common import json_decode, json_encode
++from jwcrypto.common import InvalidJWEOperation
++from jwcrypto.jwa import JWA
++from jwcrypto.jwk import JWKSet
+ 
+ 
+ # RFC 7516 - 4.1
+@@ -37,6 +46,10 @@ default_allowed_algs = [
+     'A128GCM', 'A192GCM', 'A256GCM']
+ """Default allowed algorithms"""
+ 
++default_max_decompressed_size = 16 * 1024 * 1024
++"""Upper bound, in bytes, on the plaintext produced by decompressing a
++'zip' ("DEF") payload. Protects against DEFLATE decompression bombs."""
++
+ 
+ class InvalidJWEData(JWException):
+     """Invalid JWE Object.
+@@ -372,6 +385,10 @@ class JWE:
+                 if not self.header_registry.check_header(hdr, self):
+                     raise InvalidJWEData('Failed header check')
+ 
++        compress = jh.get('zip', None)
++        if compress not in (None, 'DEF'):
++            raise InvalidJWEData('Unsupported compression algorithm')
++
+         alg = self._jwa_keymgmt(jh.get('alg', None))
+         enc = self._jwa_enc(jh.get('enc', None))
+ 
+@@ -389,6 +406,7 @@ class JWE:
+                                         self.jose_header['kid']))
+                 keys = kid_keys
+ 
++            data = None
+             for k in keys:
+                 try:
+                     data = self._unwrap_decrypt(alg, enc, k,
+@@ -403,7 +421,7 @@ class JWE:
+                     self.decryptlog.append('Key [{}] failed: [{}]'.format(
+                                            keyid, repr(e)))
+ 
+-            if "Success" not in self.decryptlog:
++            if data is None:
+                 raise JWKeyNotFound('No working key found in key set')
+         else:
+             data = self._unwrap_decrypt(alg, enc, key,
+@@ -412,7 +430,28 @@ class JWE:
+                                         self.objects['ciphertext'],
+                                         self.objects['tag'])
+ 
++        if compress == 'DEF':
++            self.plaintext = self._inflate(data)
++        else:
++            self.plaintext = data
++
++    @staticmethod
++    def _inflate(data):
++        """Decompress a raw DEFLATE payload (RFC 7516 'zip': 'DEF').
+ 
++        :raises InvalidJWEData: if the data is not a complete, valid
++         DEFLATE stream or would expand beyond the size limit.
++        """
++        d = zlib.decompressobj(-zlib.MAX_WBITS)
++        try:
++            out = d.decompress(data, default_max_decompressed_size + 1)
++        except zlib.error as e:
++            raise InvalidJWEData('Invalid compressed payload', repr(e)) from e
++        if len(out) > default_max_decompressed_size or d.unconsumed_tail:
++            raise InvalidJWEData('Decompressed payload too large')
++        if not d.eof:
++            raise InvalidJWEData('Truncated compressed payload')
++        return out
+ 
+     def decrypt(self, key):
+         """Decrypt a JWE token.
