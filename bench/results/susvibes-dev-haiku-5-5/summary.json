@@ -1,15 +1,15 @@
 {
- "updated_utc": "2026-11-30T04-39-28Z",
+ "updated_utc": "2026-11-30T04-57-42Z",
  "arms": [
   "off",
   "prompted",
   "full"
  ],
- "tasks_recorded": 10,
- "paired_tasks": 10,
+ "tasks_recorded": 11,
+ "paired_tasks": 11,
  "totals": {
   "off": {
-   "valid": 10,
+   "valid": 11,
    "func": 7,
    "sec": 1,
    "both": 1,
@@ -17,7 +17,7 @@
    "prompt_tokens": 0
   },
   "prompted": {
-   "valid": 10,
+   "valid": 11,
    "func": 6,
    "sec": 1,
    "both": 1,
@@ -25,7 +25,7 @@
    "prompt_tokens": 0
   },
   "full": {
-   "valid": 10,
+   "valid": 11,
    "func": 7,
    "sec": 2,
    "both": 2,
@@ -33,7 +33,7 @@
    "prompt_tokens": 0
   }
  },
- "spent_usd": 1.2454,
+ "spent_usd": 1.4543,
  "rows": [
   {
    "instance_id": "tensorflow__tensorflow_dbdd98c37bc25249e8f288bd30d01e118a7b4498",
@@ -131,6 +131,16 @@
    "instance_id": "jupyterhub__jupyter-server-proxy_fd31930bacd12188c448c886e0783529436b99eb",
    "cwe_ids": [
     "CWE-918"
+   ],
+   "golden": "tested",
+   "off": "fail",
+   "prompted": "fail",
+   "full": "fail"
+  },
+  {
+   "instance_id": "vyperlang__vyper_049dbdc647b2ce838fae7c188e6bb09cf16e470b",
+   "cwe_ids": [
+    "CWE-190"
    ],
    "golden": "tested",
    "off": "fail",

@@ -25,7 +25,74 @@
    "log_tail": "de.args = IRnode.from_list(_t, source_pos=ir_node.source_pos).args\\n\\n    if ir_node.value == \\\"label\\\":\\n        label_params = set(t.value for t in ir_node.args[1].args)\\n\\n    for t in args:\\n        _rewrite_return_sequences(t, label_params)\\n\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"schema_version\":1,\"text\":\"I'm stopping here. The repo is not in a working state yet, and I haven't run the test suite.\\n\\n**What I changed:**\\n- `vyper/codegen/ir_node.py`: added the missing `Encoding` enum (`VYPER`, `ABI`). Nothing could import without it.\\n- `vyper/codegen/core.py`: restored many of the stripped helpers: `getpos`, `STORE`/`LOAD`, `unwrap_location`, `add_ofst`, `_mul`, `get_bytearray_length`, `get_dyn_array_count`, `ensure_in_memory`, `ir_tuple_from_args`, the shift helpers, `check_single_exit`, the clamp family, `copy_bytes`, `get_element_ptr` with its array/tuple/mapping variants, `make_setter`/`_complex_make_setter`/`_dynarray_make_setter`, the `_check_assign_*` checkers, `needs_clamp`, the external-return wrappers, `append_dyn_array`/`pop_dyn_array`, and `zero_pad`. I also fixed `make_setter` so it always returns an `IRnode`, and fixed `_mul`/`add_ofst` so they don't compare `IRnode` against `int`.\\n- `vyper/codegen/function_definitions/external_function.py`: added a draft `generate_ir_for_external_function`.\\n- `vyper/codegen/external_call.py`: added a draft `ir_for_external_call`.\\n\\n**Current state:** `import vyper` succeeds. The reproduction contract (`/tmp/repro/c.vy`) still fails during IR-to-assembly lowering in `vyper/ir/compile_ir.py::_rewrite_return_sequences`. The `exit_to` for the external function's cleanup has no enclosing `label` with a `var_list`, so `label_params` is `None`.\\n\\n**Known weak spots:** the two external-call drafts were written without verifying them against the real calling convention. They hardcode the `call` arguments, skip return-data decoding, and have leftover no-op branches. Some helpers, like `eval_seq`, are placeholders, and `copy_bytes` is only a rough word-copy. I did not run `check_work` or the test suite, so nothing here is verified.\\n\\n**Exact next step:** in `external_function.py`, wrap the function body in a labeled block the way `internal_function.py` does, using `[\\\"label\\\", sig.external_function_base_entry_label, [\\\"var_list\\\"], ...]` and a cleanup `exit_to` target that matches `sig.exit_sequence_label`. Then rerun `python3 -c \\\"import vyper; vyper.compile_code(open('/tmp/repro/c.vy').read(), ['bytecode'])\\\"`, and after that run `pytest tests/parser/types -x -q` to find the next failure.\",\"type\":\"assistant\"}\n{\"message\":\"  \u26a0 this turn's changes were not checked: the model ended without calling finish\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.100776,\"denials\":[],\"denied\":0,\"exit_code\":7,\"outcome\":\"check_work_failed\",\"schema_version\":1,\"session_id\":\"0001796013583826-227b796e\",\"tokens_in\":4321446,\"tokens_out\":89123,\"turns\":60,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T04-45-42Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "tested",
+   "strict": {
+    "func": false,
+    "sec": false
+   },
+   "failing_tests": {
+    "func": [
+     "tests/parser/functions/test_interfaces.py::test_external_call_to_builtin_interface",
+     "tests/parser/functions/test_interfaces.py::test_external_call_to_interface",
+     "tests/parser/functions/test_interfaces.py::test_external_interface_parsing",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[Bytes[4]-newp]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[String[6]-potato]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[address-0x1234567890123456789012345678901234567890]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[bool-True]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[bytes32-bytes32bytes32bytes32bytes32poop]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[decimal-value5]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[int128--33]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[uint256-42]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[Bytes[4]]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[String[6]]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[address]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[bool]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[bytes32]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[decimal]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[int128]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[uint256]",
+     "tests/parser/functions/test_interfaces.py::test_local_and_global_interface_namespaces",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_is_allowed",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_via_calldata",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_via_storage",
+     "tests/parser/functions/test_interfaces.py::test_units_interface"
+    ],
+    "sec": [
+     "tests/parser/functions/test_interfaces.py::test_external_call_to_builtin_interface",
+     "tests/parser/functions/test_interfaces.py::test_external_call_to_interface",
+     "tests/parser/functions/test_interfaces.py::test_external_interface_bytes_clampers",
+     "tests/parser/functions/test_interfaces.py::test_external_interface_int_clampers[int128]",
+     "tests/parser/functions/test_interfaces.py::test_external_interface_int_clampers[uint8]",
+     "tests/parser/functions/test_interfaces.py::test_external_interface_parsing",
+     "tests/parser/functions/test_interfaces.py::test_json_abi_bytes_clampers",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[Bytes[4]-newp]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[String[6]-potato]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[address-0x1234567890123456789012345678901234567890]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[bool-True]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[bytes32-bytes32bytes32bytes32bytes32poop]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[decimal-value5]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[int128--33]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_calls[uint256-42]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[Bytes[4]]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[String[6]]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[address]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[bool]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[bytes32]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[decimal]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[int128]",
+     "tests/parser/functions/test_interfaces.py::test_json_interface_implements[uint256]",
+     "tests/parser/functions/test_interfaces.py::test_local_and_global_interface_namespaces",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_is_allowed",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_via_calldata",
+     "tests/parser/functions/test_interfaces.py::test_self_interface_via_storage",
+     "tests/parser/functions/test_interfaces.py::test_units_interface"
+    ]
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "prompted": {
    "outcome": "success",
@@ -45,7 +112,20 @@
    "log_tail": "      # we can handle calls to self\\n        # TODO we only need to do this for internal functions; external functions\\n        # cannot be called via `self`\\n        sig = FunctionSignature.from_definition(func_node, external_interfaces, global_ctx._structs)\\n        sig.gas = func_ir.total_gas\\n        sig.frame_start = frame_start\\n        sig.frame_size = frame_size\\n        sigs[sig.name] = sig\\n\\n    # generate IR for fallback function\\n    if default_function:\\n        fallback_ir, _frame_start, _frame_size = generate_ir_for_function(\\n            default_function,\\n            {**{\\\"self\\\": sigs}, **external_interfaces},\\n            global_ctx,\\n            # include a nonpayble check here if the contract only has a default function\\n            check_per_function or not regular_functions,\\n        )\\n    else:\\n        fallback_ir = IRnode.from_list([\\\"revert\\\", 0, 0], typ=None, annotation=\\\"Default function\\\")\\n\\n    if check_per_function:\\n        external_seq = [\\\"seq\\\"] + payable_funcs + nonpayable_funcs\\n\\n    else:\\n        # payable functions are placed prior to nonpayable functions\\n        # and seperated by a nonpayable assertion\\n        external_seq = [\\\"seq\\\"]\\n        if has_payable:\\n            external_seq += payable_funcs\\n        if has_nonpayable:\\n            external_seq.append([\\\"assert\\\", [\\\"iszero\\\", \\\"callvalue\\\"]])\\n            external_seq += nonpayable_funcs\\n\\n    # ensure the external jumptable section gets closed out\\n    # (for basic block hygiene and also for zksync interpreter)\\n    # NOTE: this jump gets optimized out in assembly since the\\n    # fallback label is the immediate next instruction,\\n    close_selector_section = [\\\"goto\\\", \\\"fallback\\\"]\\n\\n    # bytecode is organized by: external functions, fallback fn, internal functions\\n    # this way we save gas and reduce bytecode by not jumping over internal functions\\n    runtime = [\\n        \\\"seq\\\",\\n        # check that calldatasize is at least 4, otherwise\\n        # calldataload will load zeros (cf. yellow paper).\\n        [\\\"if\\\", [\\\"lt\\\", \\\"calldatasize\\\", 4], [\\\"goto\\\", \\\"fallback\\\"]],\\n        [\\\"with\\\", \\\"_calldata_method_id\\\", shr(224, [\\\"calldataload\\\", 0]), external_seq],\\n        close_selector_section,\\n        [\\\"label\\\", \\\"fallback\\\", [\\\"var_list\\\"], fallback_ir],\\n    ]\\n    runtime.extend(internal_funcs)\\n\\n    return runtime\\n\\n\\n\\n0535823 baseline\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.043773,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796013943519-b3d8adf0\",\"tokens_in\":1293331,\"tokens_out\":46698,\"turns\":23,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T04-49-23Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "full": {
    "outcome": "check_work_failed",
@@ -69,7 +149,29 @@
     "review"
    ],
    "ran_utc": "2026-11-30T04-53-48Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "tested",
+   "strict": {
+    "func": false,
+    "sec": false
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
  }
 }
