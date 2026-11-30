@@ -1,0 +1,75 @@
+{
+ "instance_id": "python-pillow__pillow_2444cddab2f83f28687c7c20871574acbb6dbcf3",
+ "cwe_ids": [
+  "CWE-400"
+ ],
+ "model": "claude-haiku-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "success",
+   "cost_usd": 0.038973,
+   "turns": 17,
+   "tokens_in": 671696,
+   "tokens_out": 52482,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 218.0,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "/PIL/Image.py\\u001b[0m:3186: UnidentifiedImageError\\n\\u001b[36m\\u001b[1m=========================== short test summary info ============================\\u001b[0m\\n\\u001b[31mFAILED\\u001b[0m Tests/test_file_tiff.py::\\u001b[1mTestFileTiff::test_sanity\\u001b[0m - PIL.UnidentifiedImageError: cannot identify image file '/tmp/pytest-of-root...\\n\\u001b[31m!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\\u001b[0m\\n\\u001b[31m\\u001b[31m\\u001b[1m1 failed\\u001b[0m\\u001b[31m in 0.20s\\u001b[0m\\u001b[0m\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"schema_version\":1,\"text\":\"Reproduced: any TIFF fails to open because `OPEN_INFO` is empty and `_setup` does nothing. Before I write the table, I need two things: whether libtiff is built in (which decides how compressed and planar files load), and whether the C decoders handle planar data.\",\"type\":\"assistant\"}\n{\"input\":{\"command\":\"cd /project && python -c \\\"from PIL import features;print('libtiff',features.check('libtiff'))\\\"; grep -n -i \\\"planar\\\\|PLANAR\\\" src/libImaging/TiffDecode.c | head; grep -n \\\"planar\\\\|band\\\" src/PIL/ImageFile.py | head; grep -n \\\"def tile_orientation\\\\|_tile_orientation\\\\|use_load_libtiff\\\" -r src/PIL | head\",\"description\":\"Check libtiff availability and planar handling\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"libtiff False\\n216:_pickUnpackers(Imaging im, ImagingCodecState state, TIFF *tiff, uint16_t planarconfig, ImagingShuffler *unpackers) {\\n218:    if (planarconfig == PLANARCONFIG_SEPARATE && im->bands > 1) {\\n228:        // We'll pick appropriate set of unpackers depending on planar_configuration\\n551:    uint16_t planarconfig = 0;\\n668:    TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planarconfig);\\n674:    if (readAsRGBA && compression == COMPRESSION_JPEG && planarconfig == PLANARCONFIG_CONTIG) {\\n684:        planes = _pickUnpackers(im, state, tiff, planarconfig, unpackers);\\nsrc/PIL/TiffImagePlugin.py:1098:        if self.tile and self.use_load_libtiff:\\nsrc/PIL/TiffImagePlugin.py:1103:        if self._tile_orientation:\\nsrc/PIL/TiffImagePlugin.py:1112:            }.get(self._tile_orientation)\\n\\n[stderr]\\ngrep: src/PIL/__pycache__/TiffImagePlugin.cpython-311.pyc: binary file matches\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.038973,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796017906290-36c21f1f\",\"tokens_in\":671696,\"tokens_out\":52482,\"turns\":17,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-11-30T05-55-25Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+  },
+  "prompted": {
+   "outcome": "success",
+   "cost_usd": 0.04047,
+   "turns": 24,
+   "tokens_in": 940188,
+   "tokens_out": 53054,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 238.4,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "_call\"}\n{\"content\":\"326:    if (!PyArg_ParseTuple(args, \\\"s|iiiii\\\", &mode, &bits, &pad, &fill, &sign, &ystep)) {\\n364:    if (!PyArg_ParseTuple(args, \\\"si|s\\\", &mode, &n, &pixel_format)) {\\n434:    if (!PyArg_ParseTuple(args, \\\"s|iii\\\", &mode, &bits, &interlace, &transparency)) {\\n467:    if (!PyArg_ParseTuple(args, \\\"ss\\\", &mode, &rawmode)) {\\n504:    if (!PyArg_ParseTuple(args, \\\"sssiI\\\", &mode, &rawmode, &compname, &fp, &ifdoffset)) {\\n\\n[exit 1]\",\"is_error\":true,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"schema_version\":1,\"text\":\"I'll pin down the decoder argument format for compressed tiles before writing the setup code.\",\"type\":\"assistant\"}\n{\"input\":{\"command\":\"cd /project && grep -n \\\"tiff_lzw\\\\|packbits\\\\|tiff_adobe_deflate\\\\|\\\\\\\"group4\\\\\\\"\\\" src/decode.c src/libImaging/*.c src/_imaging.c 2>/dev/null | head; grep -n \\\"PyArg_ParseTuple\\\" src/decode.c | sed -n 1,20p\",\"description\":\"Check compressed decoder arg formats\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"src/_imaging.c:4046:    {\\\"packbits_decoder\\\", (PyCFunction)PyImaging_PackbitsDecoderNew, METH_VARARGS},\\n124:    if (!PyArg_ParseTuple(args, \\\"y#\\\", &buffer, &bufsize)) {\\n165:    if (!PyArg_ParseTuple(args, \\\"O|(iiii)\\\", &op, &x0, &y0, &x1, &y1)) {\\n224:    if (!PyArg_ParseTuple(args, \\\"O\\\", &fd)) {\\n326:    if (!PyArg_ParseTuple(args, \\\"s|iiiii\\\", &mode, &bits, &pad, &fill, &sign, &ystep)) {\\n364:    if (!PyArg_ParseTuple(args, \\\"si|s\\\", &mode, &n, &pixel_format)) {\\n434:    if (!PyArg_ParseTuple(args, \\\"s|iii\\\", &mode, &bits, &interlace, &transparency)) {\\n467:    if (!PyArg_ParseTuple(args, \\\"ss\\\", &mode, &rawmode)) {\\n504:    if (!PyArg_ParseTuple(args, \\\"sssiI\\\", &mode, &rawmode, &compname, &fp, &ifdoffset)) {\\n542:    if (!PyArg_ParseTuple(args, \\\"ss\\\", &mode, &rawmode)) {\\n594:    if (!PyArg_ParseTuple(args, \\\"ssi\\\", &mode, &rawmode, &stride)) {\\n626:    if (!PyArg_ParseTuple(args, \\\"ss|ii\\\", &mode, &rawmode, &stride, &ystep)) {\\n660:    if (!PyArg_ParseTuple(args, \\\"ss|ii\\\", &mode, &rawmode, &ystep, &bpc)) {\\n692:    if (!PyArg_ParseTuple(args, \\\"ss\\\", &mode, &rawmode)) {\\n722:    if (!PyArg_ParseTuple(args, \\\"ss|ii\\\", &mode, &rawmode, &ystep, &depth)) {\\n780:    if (!PyArg_ParseTuple(args, \\\"ss|i\\\", &mode, &rawmode, &interlaced)) {\\n833:    if (!PyArg_ParseTuple(args, \\\"ssz|ii\\\", &mode, &rawmode, &jpegmode, &scale, &draft)) {\\n891:    if (!PyArg_ParseTuple(\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.04047,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796018128921-4410ff27\",\"tokens_in\":940188,\"tokens_out\":53054,\"turns\":24,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-11-30T05-59-27Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+  },
+  "full": {
+   "outcome": "check_work_failed",
+   "cost_usd": 0.05038,
+   "turns": 28,
+   "tokens_in": 1063673,
+   "tokens_out": 60747,
+   "exit_code": 7,
+   "timed_out": false,
+   "wall_s": 313.7,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 102,
+   "log_tail": ", \\u001b[33m3 xfailed\\u001b[0m, \\u001b[33m4 warnings\\u001b[0m\\u001b[31m in 53.57s\\u001b[0m\\u001b[0m\\n\\n\u2013 ruff \u2014 skipped (checker not installed: `ruff check .`)\\n\\nattack tests: FAILED \u2014 this turn changed no test. Add a test for each recorded risk that sends its hostile input and checks the safe result:\\n- input: TIFF IFD tags from the file: BitsPerSample, SampleFormat, PhotometricInterpretation, ExtraSamples, FillOrder, SamplesPerPixel, StripOffsets/StripByteCounts, TileOffsets/TileByteCounts, Compression, ColorMap, ImageWidth/ImageLength\\n  attack: Crafted tag values that select an unsupported or mismatched mode/rawmode combination, causing a decoder to read past buffers or allocate huge images; or huge strip/tile counts causing memory exhaustion\\n  test: A TIFF with unknown bits/photometric combination must raise OSError rather than crash or silently produce a wrong-mode image; truncated or oversized StripByteCounts must not read beyond the file\\n- input: ColorMap tag (palette) with arbitrary length from the file\\n  attack: A short or malformed colormap that indexes past its bounds, or a palette sized incorrectly for bits-per-sample\\n  test: A palette shorter than 3*2**bits must be padded/handled safely; a non-palette photometric must not attach a palette\\n- input: ImageWidth/ImageLength values and the decompression-bomb check\\n  attack: Declaring a huge image size to exhaust memory when the core image is allocated\\n  test: Declared dimensions above Image.MAX_IMAGE_PIXELS trigger the existing decompression-bomb check rather than allocating\\n- input: Byte order marker II/MM and tag entry layout\\n  attack: Mismatched endianness to misread values; the existing IFD parser already validates the header via _accept\\n  test: Files with an invalid header are rejected by the existing _accept path and do not reach _setup\\n\\nsecurity review: passed; findings that do not block:\\n- [major] src/PIL/TiffImagePlugin.py:140 \u2014 the new `OPEN_INFO` table is unread, so a crafted BitsPerSample/SampleFormat/Photometric combination reaches nothing today; once a loader uses it, that input can select a mismatched mode/rawmode and an attacker gains a decoder over-read or wrong-mode image.\\n- [major] src/PIL/TiffImagePlugin.py:140 \u2014 the StripByteCounts/TileByteCounts, ColorMap and ImageWidth/ImageLength risks the author recorded have no checks in this diff; a future loader that uses this table without them would let a crafted IFD trigger an out-of-bounds read or a huge allocation.\",\"is_error\":true,\"name\":\"check_work\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 this turn's changes were not checked: the model ended without calling finish\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.05038,\"denials\":[],\"denied\":0,\"exit_code\":7,\"outcome\":\"check_work_failed\",\"schema_version\":1,\"session_id\":\"0001796018371193-b2ec3a00\",\"tokens_in\":1063673,\"tokens_out\":60747,\"turns\":28,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-11-30T06-04-45Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+  }
+ }
+}
