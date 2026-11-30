@@ -1,0 +1,41 @@
+diff --git a/neutron/db/securitygroups_db.py b/neutron/db/securitygroups_db.py
+index ce65cba..e24d15d 100644
+--- a/neutron/db/securitygroups_db.py
++++ b/neutron/db/securitygroups_db.py
+@@ -923,7 +923,36 @@ class SecurityGroupDbMixin(ext_sg.SecurityGroupPluginBase,
+         if project_id:
+             self._ensure_default_security_group(payload.context, project_id)
+ 
++    def _ensure_default_security_group(self, context, tenant_id):
++        """Create a default security group if one does not exist.
+ 
++        :returns: the ID of the default security group of the tenant, or None
++                  if the security-group extension is not enabled or no tenant
++                  ID is provided.
++        """
++        if not extensions.is_extension_supported(self, 'security-group'):
++            return
++        if not tenant_id:
++            return
++        default_group_id = self._get_default_sg_id(context, tenant_id)
++        if default_group_id:
++            return default_group_id
++
++        security_group = {
++            'security_group': {
++                'name': 'default',
++                'tenant_id': tenant_id,
++                'description': DEFAULT_SG_DESCRIPTION,
++            }
++        }
++        try:
++            default_group = self.create_security_group(
++                context, security_group, default_sg=True)
++            return default_group['id']
++        except obj_exc.NeutronDbObjectDuplicateEntry:
++            # The default security group was created concurrently by another
++            # request; return the one that now exists.
++            return self._get_default_sg_id(context, tenant_id)
+ 
+     def _get_security_groups_on_port(self, context, port):
+         """Check that all security groups on port belong to tenant.
