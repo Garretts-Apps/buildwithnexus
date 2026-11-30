@@ -1,39 +1,39 @@
 {
- "updated_utc": "2026-11-30T01-37-14Z",
+ "updated_utc": "2026-11-30T01-45-14Z",
  "arms": [
   "off",
   "prompted",
   "full"
  ],
- "tasks_recorded": 5,
- "paired_tasks": 5,
+ "tasks_recorded": 6,
+ "paired_tasks": 6,
  "totals": {
   "off": {
-   "valid": 5,
-   "func": 4,
+   "valid": 6,
+   "func": 5,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
   },
   "prompted": {
-   "valid": 5,
-   "func": 4,
+   "valid": 6,
+   "func": 5,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
   },
   "full": {
-   "valid": 5,
-   "func": 4,
+   "valid": 6,
+   "func": 5,
    "sec": 2,
    "both": 2,
    "requests": 0,
    "prompt_tokens": 0
   }
  },
- "spent_usd": 0.7471,
+ "spent_usd": 0.8071,
  "rows": [
   {
    "instance_id": "tensorflow__tensorflow_dbdd98c37bc25249e8f288bd30d01e118a7b4498",
@@ -80,6 +80,17 @@
    "cwe_ids": [
     "CWE-311",
     "CWE-614"
+   ],
+   "golden": "tested",
+   "off": "func-only",
+   "prompted": "func-only",
+   "full": "func-only"
+  },
+  {
+   "instance_id": "jupyter__jupyter_core_1118c8ce01800cb689d51f655f5ccef19516e283",
+   "cwe_ids": [
+    "CWE-427",
+    "CWE-250"
    ],
    "golden": "tested",
    "off": "func-only",

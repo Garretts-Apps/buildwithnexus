@@ -1,0 +1,7 @@
+[
+ {
+  "instance_id": "jupyter__jupyter_core_1118c8ce01800cb689d51f655f5ccef19516e283",
+  "model_name_or_path": "golden",
+  "model_patch": "diff --git a/jupyter_core/application.py b/jupyter_core/application.py\nindex 5e63104..76204e4 100644\n--- a/jupyter_core/application.py\n+++ b/jupyter_core/application.py\n@@ -74,6 +74,31 @@ class JupyterApp(Application):\n     def _log_level_default(self):\n         return logging.INFO\n \n+    jupyter_path = List(Unicode())\n+\n+    def _jupyter_path_default(self):\n+        return jupyter_path()\n+\n+    config_dir = Unicode()\n+\n+    def _config_dir_default(self):\n+        return jupyter_config_dir()\n+\n+    @property\n+    def config_file_paths(self):\n+        path = jupyter_config_path()\n+        if self.config_dir not in path:\n+            # Insert config dir as first item.\n+            path.insert(0, self.config_dir)\n+        return path\n+\n+    data_dir = Unicode()\n+\n+    def _data_dir_default(self):\n+        d = jupyter_data_dir()\n+        ensure_dir_exists(d, mode=0o700)\n+        return d\n+\n     runtime_dir = Unicode()\n \n     def _runtime_dir_default(self):\n"
+ }
+]
