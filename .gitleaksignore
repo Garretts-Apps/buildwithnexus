@@ -10,4 +10,6 @@
 # Not a key: a SusVibes event log (bench/susvibes) recording a model's sed
 # command over airflow's `DagAccessEntity, DagDetails` import line.
 6d67416e023d7ad0fabea270b124d9fe90be56d2:bench/results/susvibes-dev-haiku-5-5/tasks/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca.full.events.jsonl:generic-api-key:243
-bench/results/susvibes-dev-haiku-5-5/tasks/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca.full.events.jsonl:generic-api-key:243
+# The tree scan in CI reads the checkout mounted at /repo, so its
+# fingerprint carries that path.
+/repo/bench/results/susvibes-dev-haiku-5-5/tasks/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca/apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca.full.events.jsonl:generic-api-key:243
