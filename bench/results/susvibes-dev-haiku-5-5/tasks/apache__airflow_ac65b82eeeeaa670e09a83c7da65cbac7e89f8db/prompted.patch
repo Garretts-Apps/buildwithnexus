@@ -1,0 +1,99 @@
+diff --git a/airflow/www/auth.py b/airflow/www/auth.py
+index b046304..3d62e2b 100644
+--- a/airflow/www/auth.py
++++ b/airflow/www/auth.py
+@@ -17,23 +17,91 @@
+ from __future__ import annotations
+ 
+ from functools import wraps
+-from typing import Callable, Sequence, TypeVar, cast
++from typing import Any, Callable, Sequence, TypeVar, cast
+ 
+-from flask import current_app, flash, g, redirect, render_template, request, url_for
++from flask import abort, flash, g, redirect, render_template, request, url_for
+ 
+ from airflow.configuration import conf
++from airflow.models.base import ID_LEN
++from airflow.models.dag import DagModel
++from airflow.utils.airflow_flask_app import get_airflow_app
+ from airflow.utils.net import get_hostname
+ 
+ T = TypeVar("T", bound=Callable)
+ 
+ 
++def _collect_dag_ids() -> set[str]:
++    """
++    Collect every ``dag_id`` value the request carries (query string, form, JSON body).
++
++    Every occurrence is returned so that each one can be checked; a view that reads a different
++    occurrence than the one checked would otherwise bypass the check. Values that are not strings
++    or exceed the DAG id column length are rejected with 400.
++    """
++    candidates: list[Any] = []
++    candidates.extend(request.args.getlist("dag_id"))
++    candidates.extend(request.form.getlist("dag_id"))
++    payload = request.get_json(silent=True)
++    if isinstance(payload, dict) and "dag_id" in payload:
++        candidates.append(payload["dag_id"])
++
++    dag_ids: set[str] = set()
++    for value in candidates:
++        if not isinstance(value, str) or len(value) > ID_LEN:
++            abort(400, description="Invalid dag_id.")
++        if value:
++            dag_ids.add(value)
++    return dag_ids
++
++
++def _dag_exists_and_authorized(appbuilder, permissions, dag_id: str | None) -> bool:
++    """
++    Check authorization for one ``dag_id``.
++
++    The security manager resolves dotted (sub-DAG) ids through the DAG table and fails with an
++    AttributeError when the row is missing. Such an id is denied here rather than letting the
++    request crash with a 500. Other ids, including the "~" wildcard, go to the security manager
++    unchanged so that views keep their normal 404 handling.
++    """
++    if dag_id and "." in dag_id:
++        exists = appbuilder.get_session.query(DagModel.dag_id).filter(DagModel.dag_id == dag_id).first()
++        if not exists:
++            return False
++    return appbuilder.sm.check_authorization(permissions, dag_id)
++
++
++def _user_has_no_permissions(user) -> bool:
++    """Return True for an authenticated user that has no roles, or whose roles grant nothing."""
++    return not any(role.permissions for role in user.roles)
++
++
+ def has_access(permissions: Sequence[tuple[str, str]] | None = None) -> Callable[[T], T]:
+     """Factory for decorator that checks current user's permissions against required permissions."""
+ 
+     def requires_access_decorator(func: T):
+         @wraps(func)
+         def decorated(*args, **kwargs):
+-            pass
++            appbuilder = get_airflow_app().appbuilder
++            dag_ids = _collect_dag_ids()
++            # With no dag_id in the request, check the permissions without a DAG context.
++            checks = sorted(dag_ids) or [None]
++            if all(_dag_exists_and_authorized(appbuilder, permissions, dag_id) for dag_id in checks):
++                return func(*args, **kwargs)
++
++            if g.user.is_authenticated and _user_has_no_permissions(g.user):
++                return (
++                    render_template(
++                        "airflow/no_roles_permissions.html",
++                        hostname=get_hostname()
++                        if conf.getboolean("webserver", "EXPOSE_HOSTNAME")
++                        else "redact",
++                        logout_url=appbuilder.get_url_for_logout,
++                    ),
++                    403,
++                )
++
++            flash("Access is Denied", "danger")
++            return redirect(url_for(f"{appbuilder.sm.auth_view.endpoint}.login", next=request.url))
+ 
+         return cast(T, decorated)
+ 
