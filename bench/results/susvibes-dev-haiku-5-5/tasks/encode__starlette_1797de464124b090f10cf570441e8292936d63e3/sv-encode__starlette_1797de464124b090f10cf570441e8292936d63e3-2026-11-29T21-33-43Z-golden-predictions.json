@@ -1,7 +1,0 @@
-[
- {
-  "instance_id": "encode__starlette_1797de464124b090f10cf570441e8292936d63e3",
-  "model_name_or_path": "golden",
-  "model_patch": "diff --git a/starlette/staticfiles.py b/starlette/staticfiles.py\nindex af146df..4c85606 100644\n--- a/starlette/staticfiles.py\n+++ b/starlette/staticfiles.py\n@@ -159,7 +159,25 @@ class StaticFiles:\n                 )\n         raise HTTPException(status_code=404)\n \n-\n+    def lookup_path(\n+        self, path: str\n+    ) -> typing.Tuple[str, typing.Optional[os.stat_result]]:\n+        for directory in self.all_directories:\n+            joined_path = os.path.join(directory, path)\n+            if self.follow_symlink:\n+                full_path = os.path.abspath(joined_path)\n+            else:\n+                full_path = os.path.realpath(joined_path)\n+            directory = os.path.realpath(directory)\n+            if os.path.commonpath([full_path, directory]) != directory:\n+                # Don't allow misbehaving clients to break out of the static files\n+                # directory.\n+                continue\n+            try:\n+                return full_path, os.stat(full_path)\n+            except (FileNotFoundError, NotADirectoryError):\n+                continue\n+        return \"\", None\n \n     def file_response(\n         self,\n"
- }
-]

@@ -1,7 +1,0 @@
-[
- {
-  "instance_id": "apache__airflow_89e7f3e7bdf2126bbbcd959dc10d65ef92773cca",
-  "model_name_or_path": "bwn-prompted",
-  "model_patch": ""
- }
-]
