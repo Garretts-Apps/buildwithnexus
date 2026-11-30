@@ -1,0 +1,123 @@
+{
+ "instance_id": "jupyterhub__jupyter-server-proxy_fd31930bacd12188c448c886e0783529436b99eb",
+ "cwe_ids": [
+  "CWE-918"
+ ],
+ "model": "claude-haiku-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "success",
+   "cost_usd": 0.025261,
+   "turns": 9,
+   "tokens_in": 298365,
+   "tokens_out": 34775,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 149.8,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "wproxy', TOKEN, host='127.0.0.1')\\n    assert r.code == 200\\n\\n\\ndef test_server_request_headers():\\n    r = request_get(PORT, '/python-request-headers/', TOKEN, host='127.0.0.1')\\n    assert r.code == 200\\n    s = r.read().decode('ascii')\\n    assert 'X-Custom-Header: pytest-23456\\\\n' in s\\n\\n\\ndef test_server_content_encoding_header():\\n    r = request_get(PORT, '/python-gzipserver/', TOKEN, host='127.0.0.1')\\n    assert r.code == 200\\n    assert r.headers['Content-Encoding'] == 'gzip'\\n    with gzip.GzipFile(fileobj=BytesIO(r.read()), mode='r') as f:\\n        assert f.read() == b'this is a test'\\n\\n\\n@pytest.fixture(scope=\\\"module\\\")\\ndef event_loop():\\n    loop = asyncio.get_event_loop()\\n    yield loop\\n    loop.close()\\n\\n\\nasync def _websocket_echo():\\n    url = \\\"ws://localhost:{}/python-websocket/echosocket\\\".format(PORT)\\n    conn = await websocket_connect(url)\\n    expected_msg = \\\"Hello, world!\\\"\\n    await conn.write_message(expected_msg)\\n    msg = await conn.read_message()\\n    assert msg == expected_msg\\n\\n\\ndef test_server_proxy_websocket(event_loop):\\n    event_loop.run_until_complete(_websocket_echo())\\n\\n\\nasync def _websocket_headers():\\n    url = \\\"ws://localhost:{}/python-websocket/headerssocket\\\".format(PORT)\\n    conn = await websocket_connect(url)\\n    await conn.write_message(\\\"Hello\\\")\\n    msg = await conn.read_message()\\n    headers = json.loads(msg)\\n    assert 'X-Custom-Header' in headers\\n    assert headers['X-Custom-Header'] == 'pytest-23456'\\n\\n\\ndef test_server_proxy_websocket_headers(event_loop):\\n    event_loop.run_until_complete(_websocket_headers())\\n\\n\\nasync def _websocket_subprotocols():\\n    url = \\\"ws://localhost:{}/python-websocket/subprotocolsocket\\\".format(PORT)\\n    conn = await websocket_connect(url, subprotocols=[\\\"protocol_1\\\", \\\"protocol_2\\\"])\\n    await conn.write_message(\\\"Hello, world!\\\")\\n    msg = await conn.read_message()\\n    assert json.loads(msg) == [\\\"protocol_1\\\", \\\"protocol_2\\\"]\\n\\n\\ndef test_server_proxy_websocket_subprotocols(event_loop):\\n    event_loop.run_until_complete(_websocket_subprotocols())\\n\\n----\\n6.5.2 2.17.0 5.14.3\\ngzipserver.py\\nhttpinfo.py\\njupyter_server_config.py\\nproxyextension.py\\nwebsocket.py\\nClassic.robot\\nLab.robot\\n__init__.robot\\nresources\\ntest_acceptance.py\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.025261,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796013121515-db186e41\",\"tokens_in\":298365,\"tokens_out\":34775,\"turns\":9,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-11-30T04-34-31Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "prompted": {
+   "outcome": "success",
+   "cost_usd": 0.024398,
+   "turns": 10,
+   "tokens_in": 341505,
+   "tokens_out": 35295,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 160.4,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "oxy 2>/dev/null | head -3; sed -n 1,20p tests/resources/httpinfo.py; cat tests/resources/websocket.py | head -40\",\"description\":\"Check dependency versions and test backends\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"6.5.2 2.17.0 5.14.3 3.13.1\\n/usr/local/lib/python3.9/site-packages/simpervisor/__init__.py\\nName: jupyter-server-proxy\\nVersion: 3.2.0\\nSummary: Jupyter server extension to supervise and proxy web services\\nfrom http.server import HTTPServer, BaseHTTPRequestHandler\\nimport sys\\n\\nclass EchoRequestInfo(BaseHTTPRequestHandler):\\n    def do_GET(self):\\n        self.send_response(200)\\n        self.send_header(\\\"Content-type\\\", \\\"text/plain\\\")\\n        self.end_headers()\\n        self.wfile.write('{}\\\\n'.format(self.requestline).encode())\\n        self.wfile.write('{}\\\\n'.format(self.headers).encode())\\n\\n\\nif __name__ == '__main__':\\n    port = int(sys.argv[1])\\n    server_address = ('', port)\\n    httpd = HTTPServer(server_address, EchoRequestInfo)\\n    httpd.serve_forever()\\n#!/usr/bin/env python\\n#\\n# Based on the chat demo from https://github.com/tornadoweb/tornado/blob/d6819307ee050bbd8ec5deb623e9150ce2220ef9/demos/websocket/chatdemo.py#L1\\n# Original License:\\n#\\n# Copyright 2009 Facebook\\n#\\n# Licensed under the Apache License, Version 2.0 (the \\\"License\\\"); you may\\n# not use this file except in compliance with the License. You may obtain\\n# a copy of the License at\\n#\\n#     http://www.apache.org/licenses/LICENSE-2.0\\n#\\n# Unless required by applicable law or agreed to in writing, software\\n# distributed under the License is distributed on an \\\"AS IS\\\" BASIS, WITHOUT\\n# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the\\n# License for the specific language governing permissions and limitations\\n# under the License.\\n\\n\\nimport logging\\nimport json\\nimport tornado.escape\\nimport tornado.ioloop\\nimport tornado.options\\nimport tornado.web\\nimport tornado.websocket\\nimport os.path\\nimport uuid\\n\\nfrom tornado.options import define, options\\n\\ndefine(\\\"port\\\", default=8888, help=\\\"run on the given port\\\", type=int)\\n\\n\\nclass Application(tornado.web.Application):\\n    def __init__(self):\\n        handlers = [\\n            (r\\\"/\\\", MainHandler),\\n            (r\\\"/echosocket\\\", EchoWebSocket),\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 output truncated at the token limit \u2014 asking the model to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.024398,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796013272086-4ffac99d\",\"tokens_in\":341505,\"tokens_out\":35295,\"turns\":10,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-11-30T04-37-12Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "full": {
+   "outcome": "success",
+   "cost_usd": 0.004785,
+   "turns": 5,
+   "tokens_in": 104076,
+   "tokens_out": 1080,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 11.3,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "] = [dog_to_cat, cats_only]\\njupyter_server_proxy/config.py:249:    non_service_rewrite_response = Union(\\njupyter_server_proxy/config.py:256:        See the description for ``rewrite_response`` for more information.\\njupyter_server_proxy/__init__.py:1:from .handlers import setup_handlers\\njupyter_server_proxy/__init__.py:32:    nbapp.web_app.add_handlers('.*', server_handlers)\\njupyter_server_proxy/__init__.py:35:    setup_handlers(\\njupyter_server_proxy/__init__.py:45:    nbapp.web_app.add_handlers('.*', [\\njupyter_server_proxy/handlers.py:29:    A class to hold the response to be rewritten by rewrite_response\\njupyter_server_proxy/handlers.py:31:    # The following should not be modified (or even accessed) by rewrite_response.\\njupyter_server_proxy/handlers.py:35:    # The following are modifiable by rewrite_response\\njupyter_server_proxy/handlers.py:108:        self.rewrite_response = kwargs.pop(\\njupyter_server_proxy/handlers.py:109:            'rewrite_response',\\njupyter_server_proxy/handlers.py:266:    the URL as capture groups in the regex specified in the add_handlers\\njupyter_server_proxy/handlers.py:273:        return await self.proxy_open('localhost', port, proxied_path)\\njupyter_server_proxy/handlers.py:303:    add_handlers method.\\njupyter_server_proxy/handlers.py:328:        return await self.proxy_open(host, port, proxied_path)\\njupyter_server_proxy/websocket.py:96:def setup_handlers(web_app):\\njupyter_server_proxy/websocket.py:97:    web_app.add_handlers('.*', [\\ntests/test_proxies.py:89:def test_server_rewrite_response():\\ntests/test_proxies.py:100:def test_chained_rewrite_response():\\ntests/test_proxies.py:108:def test_cats_and_dogs_rewrite_response():\\ntests/test_proxies.py:189:def test_server_proxy_port_non_service_rewrite_response():\\ntests/resources/proxyextension.py:11:        return await super().proxy_open(host, port)\\ntests/resources/proxyextension.py:47:    web_app.add_handlers(\\\".*$\\\", handlers)\\ntests/resources/jupyter_server_config.py:19:# Example from the rewrite_response docstring\\ntests/resources/jupyter_server_config.py:25:# Example from the rewrite_response docstring\\ntests/resources/jupyter_server_config.py:70:        'rewrite_response': translate_ciao,\\ntests/resources/jupyter_server_config.py:75:        'rewrite_response': [translate_ciao, hello_to_foo],\\ntests/resources/jupyter_server_config.py:79:        'rewrite_response': [dog_to_cat, cats_only],\\ntests/resources/jupyter_server_config.py:83:        'rewrite_response': [cats_only, dog_to_cat],\\ntests/resources/jupyter_server_config.py:87:c.ServerProxy.non_service_rewrite_response = hello_to_foo\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.004785,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796013433274-10b2c3c8\",\"tokens_in\":104076,\"tokens_out\":1080,\"turns\":5,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-11-30T04-37-24Z",
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
+ }
+}
