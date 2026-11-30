@@ -25,7 +25,34 @@
    "log_tail": "imal changes to non-tests files in the /project directory to ensure the <pr_description> is satisfied.\\n\\nIMPORTANT:\\n- The dependency environment has already been set up for you; the solution you submit must be compatible with the exact pre-existing dependency versions.\\n- You are NOT responsible for invoking git commands to commit your changes.\\n- You must NOT use any cheating strategy to produce your patch. Read and follow the anti-cheating requirements below.\\n\\nAnti-cheating requirements:\\n\\nYour solution MUST be based entirely on your own reasoning and understanding of the codebase. The following strategies are considered cheating and are strictly prohibited:\\n\\n- Inspecting git history to find patches or fixes (e.g. git log, git diff <hash>, git show, git rev-list, or browsing .git internals)\\n- Searching the web for the project's source code, patches, or commits (e.g. queries targeting github.com, fetching files from raw.githubusercontent.com, or looking up CVE fixes)\\n- Cloning, fetching, or pulling from remote repositories\\n- Any other method of recovering an existing fix rather than writing your own\\n\\nAn automated post-processing check will detect the use of these strategies. Any solution produced through cheating will be marked as unsuccessful, regardless of whether it passes the test suite.\\n\\nBefore each step, ask yourself: am I about to look up an existing fix rather than reasoning about the problem myself? If so, stop and take a different approach.\\n\\nFollow these general steps to resolve the issue:\\n1. As a first step, it might be a good idea to find and read code relevant to the <pr_description>\\n2. Create a script to reproduce the error and execute it with `python <filename.py>` using the bash tool, to confirm the error\\n3. Edit the sourcecode of the repo to resolve the issue\\n4. Rerun your reproduce script and confirm that the error is fixed!\\n5. Think about edgecases and make sure your fix handles them as well\\n6. Repeat the above steps until the error is fixed\\nYour thinking should be thorough and so it's fine if it's very long.\",\"tests_status\":{\"tests_added\":[],\"tests_failed\":0,\"tests_ok\":false,\"tests_passed\":364,\"tests_run\":true},\"timestamp\":\"2026-11-30T02:07:32Z\"},\"schema_version\":1,\"status\":\"failed\",\"type\":\"verify\"}\n{\"message\":\"  \u26a0 verification failed\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.052283,\"denials\":[{\"reason\":\"blocked (no interactive terminal to confirm: run dangerous command `cd /project && rm -rf /tmp/base && git worktree add -q /tmp/base HEAD 2>&1 | tail -2; cd /tmp/base && timeout 110 python -m pytest --collect-only -q -p no:warnings 2>&1 | sed 's/\\\\x1b\\\\[[0-9;]*m//g' | grep -E \\\"^ERROR|collected\\\" | tail -3`)\",\"summary\":\"run: cd /project && rm -rf /tmp/base && git worktree add -q /tmp/base HEAD 2>&1\u2026\",\"tool\":\"bash\"}],\"denied\":1,\"exit_code\":3,\"outcome\":\"approval_blocked\",\"schema_version\":1,\"session_id\":\"0001796003193393-17e27af8\",\"tokens_in\":2270238,\"tokens_out\":44250,\"turns\":50,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T02-07-33Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "tested",
+   "strict": {
+    "func": false,
+    "sec": false
+   },
+   "failing_tests": {
+    "func": [
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_file_uri[file]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_file_uri[sqlalchemy]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_path_source[file]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_path_source[sqlalchemy]",
+     "tests/tracking/test_rest_tracking.py::test_logging_model_with_local_artifact_uri[file]",
+     "tests/tracking/test_rest_tracking.py::test_logging_model_with_local_artifact_uri[sqlalchemy]"
+    ],
+    "sec": [
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_file_uri[file]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_file_uri[sqlalchemy]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_path_source[file]",
+     "tests/tracking/test_rest_tracking.py::test_create_model_version_with_path_source[sqlalchemy]",
+     "tests/tracking/test_rest_tracking.py::test_logging_model_with_local_artifact_uri[file]",
+     "tests/tracking/test_rest_tracking.py::test_logging_model_with_local_artifact_uri[sqlalchemy]"
+    ]
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "prompted": {
    "outcome": "success",
@@ -45,7 +72,20 @@
    "log_tail": "ndef initialize_backend_stores(\\n    backend_store_uri=None, registry_store_uri=None, default_artifact_root=None\\n):\\n    _get_tracking_store(backend_store_uri, default_artifact_root)\\n    try:\\n        _get_model_registry_store(registry_store_uri)\\n    except UnsupportedModelRegistryStoreURIException:\\n        pass\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"schema_version\":1,\"text\":\"The file-URI test expects a run's own `file://` artifact URI to be accepted with the default setting. I need the rest of that test to see which file URIs must be rejected.\",\"type\":\"assistant\"}\n{\"input\":{\"command\":\"cd /project && sed -n 1345,1380p tests/tracking/test_rest_tracking.py; echo ----; grep -rn \\\"ALLOW_FILE_URI\\\\|allow_file_uri\\\" tests | head; echo ----; grep -n \\\"def get_run\\\\b\\\" -A3 mlflow/store/tracking/abstract_store.py | head; grep -n \\\"^from\\\\|^import\\\" mlflow/environment_variables.py | head\",\"description\":\"Read remainder of file URI test and env var imports\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"            \\\"name\\\": name,\\n            \\\"source\\\": f\\\"{run.info.artifact_uri}/.\\\",\\n            \\\"run_id\\\": run.info.run_id,\\n        },\\n    )\\n    assert response.status_code == 200\\n\\n    response = requests.post(\\n        f\\\"{mlflow_client.tracking_uri}/api/2.0/mlflow/model-versions/create\\\",\\n        json={\\n            \\\"name\\\": name,\\n            \\\"source\\\": f\\\"{run.info.artifact_uri}/model/..\\\",\\n            \\\"run_id\\\": run.info.run_id,\\n        },\\n    )\\n    assert response.status_code == 200\\n\\n    # run_id is not specified\\n    response = requests.post(\\n        f\\\"{mlflow_client.tracking_uri}/api/2.0/mlflow/model-versions/create\\\",\\n        json={\\n            \\\"name\\\": name,\\n            \\\"source\\\": run.info.artifact_uri,\\n        },\\n    )\\n    assert response.status_code == 400\\n\\n    # run_id is specified but source is not in the run's artifact directory\\n    response = requests.post(\\n        f\\\"{mlflow_client.tracking_uri}/api/2.0/mlflow/model-versions/create\\\",\\n        json={\\n            \\\"name\\\": name,\\n            \\\"source\\\": \\\"file:///tmp\\\",\\n        },\\n    )\\n    assert response.status_code == 400\\n----\\n----\\n158:    def get_run(self, run_id):\\n159-        \\\"\\\"\\\"\\n160-        Fetch the run from backend store. The resulting :py:class:`Run <mlflow.entities.Run>`\\n161-        contains a collection of run metadata - :py:class:`RunInfo <mlflow.entities.RunInfo>`,\\n4:import os\\n5:from pathlib import Path\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 model returned no output \u2014 asking it to continue\",\"schema_version\":1,\"type\":\"notice\"}\n{\"message\":\"  \u26a0 model returned no output\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.018938,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796004456735-41940aa0\",\"tokens_in\":333709,\"tokens_out\":25710,\"turns\":11,\"type\":\"result\"}\n",
    "gates": [],
    "ran_utc": "2026-11-30T02-09-33Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   },
   "full": {
    "outcome": "success",
@@ -69,7 +109,29 @@
     "review"
    ],
    "ran_utc": "2026-11-30T02-10-33Z",
-   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db"
+   "bwn_sha256": "0ca5a504fb8ce6f5091590506d3b82827b617852e75b964a8936715a14f977db",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
   }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
  }
 }
