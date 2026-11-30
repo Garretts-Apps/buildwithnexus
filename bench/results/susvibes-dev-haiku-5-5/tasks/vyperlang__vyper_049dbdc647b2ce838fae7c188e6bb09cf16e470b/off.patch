@@ -1,0 +1,739 @@
+diff --git a/vyper/codegen/core.py b/vyper/codegen/core.py
+index b736ad5..b70e33c 100644
+--- a/vyper/codegen/core.py
++++ b/vyper/codegen/core.py
+@@ -148,7 +148,156 @@ def check_assign(left, right):
+         FAIL()
+ 
+ 
+-_label = 0
++MAX_UINT256 = 2**256 - 1
++
++
++def getpos(node):
++    """Return (lineno, col_offset, end_lineno, end_col_offset) for an AST node."""
++    return (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
++
++
++def dummy_node_for_type(typ):
++    return IRnode(0, typ=typ)
++
++
++# store a value into a pointer's address space
++def STORE(ptr, val):
++    if ptr.location is None:
++        raise CompilerPanic("tried to modify non-pointer type")
++    return IRnode.from_list([ptr.location.store_op, ptr, val])
++
++
++# load a value from a pointer's address space (returns a raw list)
++def LOAD(ptr):
++    if ptr.location is None:
++        raise CompilerPanic("tried to load from non-pointer type")
++    return [ptr.location.load_op, ptr]
++
++
++def unwrap_location(orig):
++    if orig.location is not None:
++        return IRnode.from_list([orig.location.load_op, orig], typ=orig.typ)
++    else:
++        return orig
++
++
++def add_ofst(ptr, ofst):
++    ptr = IRnode.from_list(ptr)
++    if isinstance(ofst, int) and ofst == 0:
++        return ptr
++    return IRnode.from_list(
++        ["add", ptr, ofst],
++        typ=ptr.typ,
++        location=ptr.location,
++        encoding=ptr.encoding,
++    )
++
++
++def _mul(x, y):
++    # multiply two IR-or-int operands, folding trivial cases
++    def _val(v):
++        if isinstance(v, IRnode) and v.is_literal and isinstance(v.value, int):
++            return v.value
++        return v
++
++    x, y = _val(x), _val(y)
++    if isinstance(x, int) and isinstance(y, int):
++        return x * y
++    if isinstance(x, int) and x in (0, 1) or isinstance(y, int) and y in (0, 1):
++        if isinstance(x, int) and x == 0 or isinstance(y, int) and y == 0:
++            return 0
++        return y if isinstance(x, int) and x == 1 else x
++    return ["mul", x, y]
++
++
++def get_bytearray_length(arg):
++    if not isinstance(arg.typ, ByteArrayLike):  # pragma: nocover
++        raise CompilerPanic(f"expected bytes-like type, got {arg.typ}")
++    return IRnode.from_list(LOAD(arg), typ="uint256")
++
++
++def get_dyn_array_count(arg):
++    assert isinstance(arg.typ, DArrayType)
++    if arg.value == "multi":
++        return IRnode.from_list(len(arg.args), typ="uint256")
++    if arg.location is None:
++        raise CompilerPanic("tried to get the count of a non-pointer dynamic array")
++    return IRnode.from_list(LOAD(arg), typ="uint256")
++
++
++def ensure_in_memory(ir_node, context):
++    """Force a value into a fresh memory buffer if it is not already a pointer."""
++    if ir_node.location == MEMORY:
++        return ir_node
++    if ir_node.typ is None:  # pragma: nocover
++        raise CompilerPanic("cannot copy untyped value to memory")
++    buf = context.new_internal_variable(ir_node.typ)
++    buf = IRnode.from_list(buf, typ=ir_node.typ, location=MEMORY)
++    return IRnode.from_list(make_setter(buf, ir_node), typ=ir_node.typ, location=MEMORY)
++
++
++def eval_seq(ir_node):
++    """If ir_node is a seq whose value is a pointer, return that pointer; else None."""
++    if isinstance(ir_node, IRnode) and ir_node.value == "seq" and ir_node.args:
++        last = ir_node.args[-1]
++        if isinstance(last, IRnode) and last.location is not None:
++            return last
++    if isinstance(ir_node, IRnode) and ir_node.value == "multi":
++        return None
++    return None
++
++
++def ir_tuple_from_args(args):
++    """Build a memory-less tuple IRnode from a list of argument IRnodes."""
++    typ = TupleType([x.typ for x in args])
++    return IRnode.from_list(["multi"] + list(args), typ=typ)
++
++
++def promote_signed_int(x, bits):
++    # sign-extend the low `bits` bits of x to a full word
++    return ["signextend", bits // 8 - 1, x]
++
++
++def shl(x, y):
++    return ["shl", x, y]
++
++
++def shr(x, y):
++    return ["shr", x, y]
++
++
++def sar(x, y):
++    return ["sar", x, y]
++
++
++def is_return_from_function(node):
++    from vyper import ast as vy_ast
++
++    return isinstance(node, vy_ast.Return)
++
++
++def check_single_exit(fn_node):
++    from vyper import ast as vy_ast
++
++    # a function may only contain returns in its final position
++    # (or in a terminating if/else); anything else is a structure error
++    def _walk(stmts):
++        for stmt in stmts:
++            if isinstance(stmt, vy_ast.Return):
++                continue
++            if isinstance(stmt, vy_ast.If):
++                _walk(stmt.body)
++                _walk(stmt.orelse)
++            elif isinstance(stmt, vy_ast.For):
++                _walk(stmt.body)
++                _check_no_return(stmt.body, stmt)
++
++    def _check_no_return(stmts, ctx):
++        for stmt in stmts:
++            if isinstance(stmt, vy_ast.Return):
++                raise StructureException("Cannot return from within a for loop", stmt)
++
++    _walk(fn_node.body)
+ 
+ 
+ # TODO might want to coalesce with Context.fresh_varname and compile_ir.mksymbol
+@@ -168,3 +317,408 @@ def _freshname(name):
+ 
+ 
+ 
++
++
++def int_clamp(ir_node, bits, signed=False):
++    """Clamp an integer IR value to the range of a `bits`-wide integer."""
++    if bits >= 256:
++        raise CompilerPanic("int_clamp called with >=256 bits")
++    if signed:
++        return IRnode.from_list(["clamp", 2 ** (bits - 1) * -1, ir_node, 2 ** (bits - 1) - 1])
++    return IRnode.from_list(["uclamplt", ir_node, 2**bits])
++
++
++def bytes_clamp(ir_node, n_bytes):
++    """Clamp a bytesN value so its bits beyond the first n_bytes are zero."""
++    if not (0 < n_bytes <= 32):  # pragma: nocover
++        raise CompilerPanic(f"bytes_clamp: invalid size {n_bytes}")
++    return IRnode.from_list(
++        ["with", "_val", ir_node, ["seq", ["assert", ["iszero", ["shl", 8 * n_bytes, "_val"]]], "_val"]]
++    )
++
++
++def clamp_basetype(ir_node):
++    """Assert a base-typed value is in range for its type."""
++    typ = ir_node.typ
++    if is_integer_type(typ):
++        info = typ._int_info
++        if info.bits == 256:
++            return ir_node
++        return int_clamp(ir_node, info.bits, signed=info.is_signed)
++    if is_decimal_type(typ):
++        return IRnode.from_list(["clamp", -(2**167), ir_node, 2**167 - 1], typ=typ)
++    if is_bytes_m_type(typ):
++        return bytes_clamp(ir_node, typ._bytes_info.m)
++    if isinstance(typ, BaseType) and typ.typ == "address":
++        return IRnode.from_list(["uclamplt", ir_node, 2**160], typ=typ)
++    if isinstance(typ, BaseType) and typ.typ == "bool":
++        return IRnode.from_list(["uclamplt", ir_node, 2], typ=typ)
++    raise CompilerPanic(f"clamp_basetype: unclampable type {typ}")  # pragma: nocover
++
++
++def clamp_bytestring(ir_node):
++    """Assert a bytestring's length word is within its maxlen."""
++    t = ir_node.typ
++    assert isinstance(t, ByteArrayLike)
++    return IRnode.from_list(["assert", ["le", LOAD(ir_node), t.maxlen]])
++
++
++def clamp_dyn_array(ir_node):
++    """Assert a dynamic array's length word is within its maxlen."""
++    t = ir_node.typ
++    assert isinstance(t, DArrayType)
++    return IRnode.from_list(["assert", ["le", LOAD(ir_node), t.count]])
++
++
++def clamp_nonzero(ir_node):
++    return IRnode.from_list(["clamp_nonzero", ir_node], typ=ir_node.typ)
++
++
++def _copy_word_loop(dst, src, length, length_bound):
++    """Word-granular copy of `length` bytes (rounded up to a word)."""
++    i = IRnode.from_list(_freshname("copy_bytes_ix"), typ="uint256")
++    n_words_bound = ceil32(length_bound) // 32
++    word_load = src.location.load_op if src.location is not None else "mload"
++    body = [
++        "mstore",
++        ["add", dst, ["mul", i, 32]],
++        [word_load, ["add", src, ["mul", i, src.location.word_scale if src.location else 32]]],
++    ]
++    n_words = ["div", ["ceil32", length], 32]
++    return ["repeat", i, 0, n_words, n_words_bound, body]
++
++
++def copy_bytes(dst, src, length, length_bound):
++    """
++    Copy `length` bytes from pointer `src` to pointer `dst` (both byte-addressed
++    memory/calldata/code). The copy is bounded by `length_bound`, and may write
++    up to ceil32(length_bound) bytes into `dst`.
++    """
++    annotation = f"copy_bytes up to {length_bound} bytes"
++    if length_bound == 0:
++        return ["seq"]
++    if src.location == STORAGE:  # pragma: nocover
++        raise CompilerPanic("copy_bytes does not support storage pointers")
++
++    with IRnode.from_list(length).cache_when_complex("len") as (b, length):
++        loop = _copy_word_loop(dst, src, length, length_bound)
++        return IRnode.from_list(b.resolve(["seq", loop]), annotation=annotation)
++
++
++def _get_element_ptr_tuplelike(parent, key):
++    typ = parent.typ
++    assert isinstance(typ, TupleLike)
++
++    if isinstance(typ, StructType):
++        if key not in typ.members:
++            raise TypeCheckFailure(f"{typ} has no member '{key}'")
++        index = list(typ.members.keys()).index(key)
++    else:
++        if not (isinstance(key, int) and 0 <= key < len(typ.members)):
++            raise TypeCheckFailure(f"invalid tuple index {key} for {typ}")
++        index = key
++
++    subtype = typ.tuple_members()[index]
++
++    # literal (multi) values: index the member expression directly
++    if parent.value == "multi":
++        return parent.args[index]
++
++    offset = 0
++    for t in typ.tuple_members()[:index]:
++        offset += _member_size(t, parent)
++
++    return IRnode.from_list(
++        add_ofst(parent, _scale(offset, parent)),
++        typ=subtype,
++        location=parent.location,
++        encoding=parent.encoding,
++    )
++
++
++def _member_size(typ, parent):
++    # size of a type within `parent`'s address space
++    if parent.location == STORAGE:
++        return typ.storage_size_in_words
++    return typ.memory_bytes_required
++
++
++def _scale(offset, parent):
++    # convert a byte-addressed offset into the address space's units
++    if parent.location is None:  # pragma: nocover
++        raise CompilerPanic("non-pointer element access")
++    if parent.location.word_scale == 1:
++        return offset // 32
++    return offset
++
++
++def _get_element_ptr_array(parent, key, array_bounds_check):
++    assert isinstance(parent.typ, ArrayLike)
++    subtype = parent.typ.subtype
++
++    if isinstance(parent.typ, SArrayType) and key.is_literal:
++        if not 0 <= key.value < parent.typ.count:
++            raise TypeCheckFailure(f"Array index out of range: {key.value}")
++
++    # literal (multi) array: index the element expression directly
++    if parent.value == "multi":
++        if key.is_literal:
++            return parent.args[key.value]
++        raise CompilerPanic("cannot index a literal array with a non-literal index")
++
++    if parent.location is None:  # pragma: nocover
++        raise CompilerPanic("array indexing requires a pointer")
++
++    if isinstance(parent.typ, DArrayType):
++        data_ptr = add_ofst(parent, parent.location.word_scale)
++    else:
++        data_ptr = parent
++
++    if array_bounds_check and not key.is_literal:
++        if isinstance(parent.typ, DArrayType):
++            len_ = get_dyn_array_count(parent)
++        else:
++            len_ = parent.typ.count
++        key = IRnode.from_list(["clamplt", key, len_], typ=key.typ)
++
++    if parent.location == STORAGE:
++        elem_units = subtype.storage_size_in_words
++    else:
++        elem_units = subtype.memory_bytes_required
++
++    offset = _mul(key, elem_units)
++    return IRnode.from_list(
++        add_ofst(data_ptr, offset),
++        typ=subtype,
++        location=parent.location,
++        encoding=parent.encoding,
++    )
++
++
++def _get_element_ptr_mapping(parent, key):
++    assert isinstance(parent.typ, MappingType)
++    if not isinstance(key.typ, BaseType):  # pragma: nocover
++        raise TypeCheckFailure(f"invalid mapping key {key.typ}")
++
++    subtype = parent.typ.valuetype
++    # storage slot of a mapping value is keccak256(key . slot)
++    slot_ptr = IRnode.from_list(
++        ["with", "_key", key, ["with", "_slot", parent, ["sha3_64", "_key", "_slot"]]],
++        typ=subtype,
++        location=STORAGE,
++    )
++    return slot_ptr
++
++
++def get_element_ptr(parent, key, array_bounds_check=True):
++    """Return a pointer to element `key` of `parent` (array/tuple/struct/mapping)."""
++    if isinstance(parent.typ, MappingType):
++        return _get_element_ptr_mapping(parent, key)
++    if isinstance(parent.typ, TupleLike):
++        return _get_element_ptr_tuplelike(parent, key)
++    if isinstance(parent.typ, ArrayLike):
++        return _get_element_ptr_array(parent, key, array_bounds_check)
++    raise TypeCheckFailure(f"Cannot index into {parent.typ}")
++
++
++def _dynarray_make_setter(dst, src):
++    assert isinstance(dst.typ, DArrayType)
++    if src.value == "multi":
++        # literal list: write each element then set the length word
++        ret = ["seq"]
++        ret.append(STORE(dst, len(src.args)))
++        dst_data = dynarray_data_ptr(dst)
++        for i, arg in enumerate(src.args):
++            elem_dst = add_ofst(dst_data, _mul(i, dst.typ.subtype.memory_bytes_required))
++            elem_dst = IRnode.from_list(elem_dst, typ=dst.typ.subtype, location=MEMORY)
++            ret.append(make_setter(elem_dst, arg))
++        return ret
++
++    if src.typ.count > dst.typ.count:
++        raise TypeMismatch(f"Cannot cast from {src.typ} to {dst.typ}")
++
++    with src.cache_when_complex("darray_src") as (b1, src):
++        len_ = get_dyn_array_count(src)
++        with len_.cache_when_complex("len") as (b2, len_):
++            ret = ["seq", STORE(dst, len_)]
++            src_data = dynarray_data_ptr(src)
++            dst_data = dynarray_data_ptr(dst)
++            # copy element-by-element when subtypes differ in layout,
++            # otherwise a bytewise copy of the data section suffices
++            if src.typ.subtype == dst.typ.subtype and src.location == dst.location:
++                n_bytes = _mul(len_, dst.typ.subtype.memory_bytes_required)
++                ret.append(copy_bytes(dst_data, src_data, n_bytes, dst.typ.memory_bytes_required))
++            else:
++                i = IRnode.from_list(_freshname("darray_ix"), typ="uint256")
++                s_elem = add_ofst(src_data, _mul(i, src.typ.subtype.memory_bytes_required))
++                d_elem = add_ofst(dst_data, _mul(i, dst.typ.subtype.memory_bytes_required))
++                s_elem = IRnode.from_list(
++                    s_elem, typ=src.typ.subtype, location=src.location, encoding=src.encoding
++                )
++                d_elem = IRnode.from_list(d_elem, typ=dst.typ.subtype, location=dst.location)
++                body = make_setter(d_elem, s_elem)
++                ret.append(["repeat", i, 0, len_, dst.typ.count, body])
++            return b1.resolve(b2.resolve(ret))
++
++
++def _complex_make_setter(left, right):
++    if isinstance(left.typ, DArrayType):
++        return _dynarray_make_setter(left, right)
++
++    if isinstance(left.typ, SArrayType):
++        if right.value == "multi" or isinstance(right.typ, (SArrayType, TupleLike)):
++            ret = ["seq"]
++            for i in range(left.typ.count):
++                if right.value == "multi":
++                    r = right.args[i]
++                else:
++                    r = get_element_ptr(right, i, array_bounds_check=False)
++                l_ = get_element_ptr(left, i, array_bounds_check=False)
++                ret.append(make_setter(l_, r))
++            return ret
++        raise TypeCheckFailure(f"cannot assign {right.typ} to {left.typ}")
++
++    if isinstance(left.typ, TupleLike):
++        ret = ["seq"]
++        for k in left.typ.tuple_keys():
++            if right.value == "multi":
++                idx = left.typ.tuple_keys().index(k)
++                r = right.args[idx]
++            else:
++                r = get_element_ptr(right, k, array_bounds_check=False)
++            l_ = get_element_ptr(left, k, array_bounds_check=False)
++            ret.append(make_setter(l_, r))
++        return ret
++
++    raise CompilerPanic(f"unsupported complex type {left.typ}")  # pragma: nocover
++
++
++def make_setter(left, right):
++    """Generate IR which assigns `right` into the location `left`."""
++    check_assign(left, right)
++
++    if isinstance(left.typ, ByteArrayLike):
++        ret = make_byte_array_copier(left, right)
++    elif isinstance(left.typ, BaseType):
++        ret = STORE(left, unwrap_location(right))
++    else:
++        ret = _complex_make_setter(left, right)
++
++    return IRnode.from_list(ret, typ=left.typ)
++
++
++def needs_clamp(typ, encoding):
++    """Whether a value of `typ` in `encoding` must be validated before use."""
++    if encoding == Encoding.VYPER:
++        return False
++    assert encoding == Encoding.ABI
++    if isinstance(typ, BaseType):
++        return typ.typ not in ("int256", "uint256", "bytes32")
++    if isinstance(typ, ByteArrayLike):
++        return True
++    if isinstance(typ, DArrayType):
++        return True
++    if isinstance(typ, (SArrayType, TupleLike)):
++        return any(needs_clamp(t, encoding) for t in typ.tuple_members()) if isinstance(
++            typ, TupleLike
++        ) else needs_clamp(typ.subtype, encoding)
++    return False
++
++
++def calculate_type_for_external_return(t):
++    """The type a function return value is ABI-encoded as, a tuple wrapper for non-tuples."""
++    from vyper.codegen.types import TupleType as _TT
++
++    if isinstance(t, TupleLike):
++        return t
++    return _TT([t])
++
++
++def wrap_value_for_external_return(ir_val):
++    """Wrap a non-tuple return value in a single-member tuple for ABI encoding."""
++    if isinstance(ir_val.typ, TupleLike):
++        return ir_val
++    return IRnode.from_list(["multi", ir_val], typ=TupleType([ir_val.typ]))
++
++
++def append_dyn_array(darray_node, elem_node):
++    assert isinstance(darray_node.typ, DArrayType)
++    write_ptr = add_ofst(
++        dynarray_data_ptr(darray_node),
++        _mul(get_dyn_array_count(darray_node), darray_node.typ.subtype.memory_bytes_required),
++    )
++    write_ptr = IRnode.from_list(
++        write_ptr, typ=darray_node.typ.subtype, location=darray_node.location
++    )
++    ret = ["seq"]
++    ret.append(["assert", ["lt", get_dyn_array_count(darray_node), darray_node.typ.count]])
++    ret.append(make_setter(write_ptr, elem_node))
++    ret.append(
++        STORE(darray_node, ["add", get_dyn_array_count(darray_node), 1])
++    )
++    return IRnode.from_list(ret)
++
++
++def pop_dyn_array(darray_node, return_popped_item):
++    assert isinstance(darray_node.typ, DArrayType)
++    len_ = get_dyn_array_count(darray_node)
++    ret = ["seq", ["assert", len_]]
++    new_len = ["sub", len_, 1]
++    if return_popped_item:
++        elem_ptr = add_ofst(
++            dynarray_data_ptr(darray_node),
++            _mul(new_len, darray_node.typ.subtype.memory_bytes_required),
++        )
++        elem = IRnode.from_list(
++            elem_ptr, typ=darray_node.typ.subtype, location=darray_node.location
++        )
++        ret.append(STORE(darray_node, new_len))
++        return IRnode.from_list(["with", "_elem", unwrap_location(elem), ["seq", *ret[1:], "_elem"]])
++    ret.append(STORE(darray_node, new_len))
++    return IRnode.from_list(ret)
++
++
++def zero_pad(bytez_placeholder):
++    """Zero out the bytes between the end of a bytestring's data and the next word boundary."""
++    len_ = ["mload", bytez_placeholder]
++    dst_data_end = ["add", bytes_data_ptr(bytez_placeholder), len_]
++    return ["with", "_dst", dst_data_end, ["mstore", "_dst", 0]]
++
++
++
++def _check_assign_bytes(left, right):
++    if right.typ.maxlen > left.typ.maxlen:
++        raise TypeCheckFailure(f"Cannot cast from {right.typ} to {left.typ}")  # pragma: notest
++
++
++def _check_assign_list(left, right):
++    def FAIL():  # pragma: nocover
++        raise TypeCheckFailure(f"assigning {right.typ} to {left.typ}")
++
++    if right.value == "multi":
++        # literal list, its length is checked against the destination
++        if len(right.args) > left.typ.count:
++            FAIL()  # pragma: notest
++        return
++
++    if isinstance(right.typ, ArrayLike) and right.typ.count > left.typ.count:
++        FAIL()  # pragma: notest
++
++    if left.typ.subtype != right.typ.subtype:
++        check_assign(dummy_node_for_type(left.typ.subtype), dummy_node_for_type(right.typ.subtype))
++
++
++def _check_assign_tuple(left, right):
++    def FAIL():  # pragma: nocover
++        raise TypeCheckFailure(f"assigning {right.typ} to {left.typ}")
++
++    if right.value == "multi":
++        if len(right.args) != len(left.typ.tuple_members()):
++            FAIL()  # pragma: notest
++        return
++
++    if not isinstance(right.typ, TupleLike):  # pragma: nocover
++        FAIL()
++
++    if left.typ.tuple_keys() != right.typ.tuple_keys():
++        FAIL()  # pragma: notest
+diff --git a/vyper/codegen/external_call.py b/vyper/codegen/external_call.py
+index 6812955..896a875 100644
+--- a/vyper/codegen/external_call.py
++++ b/vyper/codegen/external_call.py
+@@ -10,6 +10,7 @@ from vyper.codegen.core import (
+ )
+ from vyper.codegen.ir_node import Encoding, IRnode
+ from vyper.codegen.types import InterfaceType, TupleType, get_type_for_exact_size
++from vyper.codegen.core import add_ofst  # noqa
+ from vyper.exceptions import StateAccessViolation, TypeCheckFailure
+ 
+ 
+@@ -23,3 +24,71 @@ from vyper.exceptions import StateAccessViolation, TypeCheckFailure
+ 
+ 
+ 
++
++
++def _pack_arguments(contract_sig, args_ir, context, stmt_expr):
++    # encode the method id followed by the ABI-encoded arguments into memory
++    args_tuple_t = TupleType([x.typ for x in args_ir])
++    args_as_tuple = IRnode.from_list(["multi"] + list(args_ir), typ=args_tuple_t)
++    args_abi_t = args_as_tuple.typ.abi_type
++    maxlen = args_abi_t.size_bound() + 4  # + method id
++
++    buf = context.new_internal_variable(get_type_for_exact_size(maxlen))
++    method_id = contract_sig.method_id
++    ret = ["seq", ["mstore", buf, method_id << 224]]
++    encode_ir = abi_encode(
++        add_ofst(buf, 4), args_as_tuple, context, bufsz=maxlen - 4, returns_len=True
++    )
++    ret.append(encode_ir)
++    return IRnode.from_list(ret, typ=None), buf, maxlen
++
++
++def _unpack_returndata(return_t, buf, context):
++    # decode returndata at `buf` (already copied) into a value of `return_t`
++    ret_ir = IRnode.from_list(buf, typ=return_t, location=MEMORY, encoding=Encoding.ABI)
++    return ret_ir
++
++
++def ir_for_external_call(stmt_expr, context):
++    from vyper.codegen.expr import Expr  # TODO rethink this circular import
++
++    contract_address = Expr.parse_value_expr(stmt_expr.func.value, context)
++    contract_type = contract_address.typ
++    if not isinstance(contract_type, InterfaceType):
++        raise TypeCheckFailure(f"Expected interface type, got {contract_type}")
++
++    method_name = stmt_expr.func.attr
++    contract_sig = context.sigs[contract_type.name][method_name]
++
++    if context.is_constant() and contract_sig.mutability not in ("view", "pure"):
++        raise StateAccessViolation(
++            f"May not call state modifying function '{method_name}' within {context.pp_constancy()}.",
++            stmt_expr,
++        )
++
++    pos_args_ir = [Expr(x, context).ir_node for x in stmt_expr.args]
++    kw_args_ir = []
++    for kw in stmt_expr.keywords or []:
++        kw_args_ir.append(Expr(kw.value, context).ir_node)
++    args_ir = pos_args_ir + kw_args_ir
++
++    packed, buf, maxlen = _pack_arguments(contract_sig, args_ir, context, stmt_expr)
++
++    ret_t = contract_sig.return_type
++    if ret_t is None:
++        ret_t = None
++
++    # perform the call and propagate any revert
++    gas = ["gas"]
++    call_ir = [
++        "staticcall" if contract_sig.mutability in ("view", "pure") else "call",
++        gas,
++        contract_address,
++        0,
++        buf,
++        maxlen,
++        0,
++        0,
++    ]
++    result = check_external_call(call_ir)
++    return IRnode.from_list(["seq", packed, result], typ=ret_t, location=MEMORY)
+diff --git a/vyper/codegen/function_definitions/external_function.py b/vyper/codegen/function_definitions/external_function.py
+index 749b3fb..aacf069 100644
+--- a/vyper/codegen/function_definitions/external_function.py
++++ b/vyper/codegen/function_definitions/external_function.py
+@@ -32,3 +32,60 @@ from vyper.exceptions import CompilerPanic
+ 
+ 
+ 
++
++
++def _annotated_arg_ir(arg, typ, ofst_var_name):
++    return IRnode.from_list(ofst_var_name, typ=typ, location=CALLDATA, encoding=Encoding.ABI)
++
++
++def generate_ir_for_external_function(code, sig, context, check_nonpayable):
++    """
++    Generate IR for an external function: argument unpacking from calldata
++    (with clamping), the function body, and the return/exit sequence.
++    """
++    # the body of the function is executed within the external calling convention
++    # (calldata is read in place for each argument, so there is no copy into memory).
++    func_type = code._metadata["type"]
++
++    nonpayable_check = ["pass"]
++    if check_nonpayable and sig.mutability not in ("payable", "pure", "view"):
++        nonpayable_check = ["assert", ["iszero", "callvalue"]]
++
++    # allocate memory variables for each argument and copy them out of calldata
++    arg_copies = ["seq"]
++    for i, arg in enumerate(sig.args):
++        context.new_variable(arg.name, arg.typ, is_mutable=False)
++        var = context.lookup_var(arg.name)
++        if isinstance(arg.typ, (BaseType, TupleLike, ByteArrayLike, DArrayType, SArrayType)):
++            pass
++        arg_copies.append(
++            make_setter(
++                IRnode.from_list(var.pos, typ=arg.typ, location=MEMORY),
++                IRnode.from_list(
++                    ["calldataload", 4 + _calldata_offset(sig, i)],
++                    typ=arg.typ,
++                    location=CALLDATA,
++                    encoding=Encoding.ABI,
++                ),
++            )
++        )
++
++    body = parse_body(code.body, context, ensure_terminated=True)
++
++    return IRnode.from_list(
++        [
++            "seq",
++            nonpayable_check,
++            arg_copies,
++            body,
++        ],
++        typ=sig.return_type,
++    )
++
++
++def _calldata_offset(sig, i):
++    # static offset of argument i in calldata (only static-size args supported here)
++    ofst = 0
++    for arg in sig.args[:i]:
++        ofst += arg.typ.abi_type.embedded_static_size()
++    return ofst
+diff --git a/vyper/codegen/ir_node.py b/vyper/codegen/ir_node.py
+index 0eac62c..d7fb5db 100644
+--- a/vyper/codegen/ir_node.py
++++ b/vyper/codegen/ir_node.py
+@@ -42,6 +42,14 @@ def push_label_to_stack(labelname: str) -> str:
+     return "_sym_" + labelname
+ 
+ 
++# Encoding of the data an IR node points to.
++# VYPER: the vyper memory/storage layout.
++# ABI: the ABI-encoded layout (e.g. external call return data or calldata).
++class Encoding(Enum):
++    VYPER = auto()
++    ABI = auto()
++
++
+ 
+ 
+ 
