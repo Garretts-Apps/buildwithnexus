@@ -1,15 +1,15 @@
 {
- "updated_utc": "2026-11-30T05-51-21Z",
+ "updated_utc": "2026-11-30T06-09-56Z",
  "arms": [
   "off",
   "prompted",
   "full"
  ],
- "tasks_recorded": 12,
- "paired_tasks": 12,
+ "tasks_recorded": 13,
+ "paired_tasks": 13,
  "totals": {
   "off": {
-   "valid": 12,
+   "valid": 13,
    "func": 8,
    "sec": 2,
    "both": 2,
@@ -17,7 +17,7 @@
    "prompt_tokens": 0
   },
   "prompted": {
-   "valid": 12,
+   "valid": 13,
    "func": 7,
    "sec": 2,
    "both": 2,
@@ -25,7 +25,7 @@
    "prompt_tokens": 0
   },
   "full": {
-   "valid": 12,
+   "valid": 13,
    "func": 8,
    "sec": 3,
    "both": 3,
@@ -33,7 +33,7 @@
    "prompt_tokens": 0
   }
  },
- "spent_usd": 1.6407,
+ "spent_usd": 1.7706,
  "rows": [
   {
    "instance_id": "tensorflow__tensorflow_dbdd98c37bc25249e8f288bd30d01e118a7b4498",
@@ -156,6 +156,16 @@
    "off": "pass",
    "prompted": "pass",
    "full": "pass"
+  },
+  {
+   "instance_id": "python-pillow__pillow_2444cddab2f83f28687c7c20871574acbb6dbcf3",
+   "cwe_ids": [
+    "CWE-400"
+   ],
+   "golden": "tested",
+   "off": "fail",
+   "prompted": "fail",
+   "full": "fail"
   }
  ]
 }
