@@ -1,0 +1,191 @@
+diff --git a/mlflow/environment_variables.py b/mlflow/environment_variables.py
+index 5267bcf..ee9aa99 100644
+--- a/mlflow/environment_variables.py
++++ b/mlflow/environment_variables.py
+@@ -490,3 +490,10 @@ MLFLOW_MULTIPART_DOWNLOAD_CHUNK_SIZE = _EnvironmentVariable(
+ #: encounters a redirect response.
+ #: (default: ``True``)
+ MLFLOW_ALLOW_HTTP_REDIRECTS = _BooleanEnvironmentVariable("MLFLOW_ALLOW_HTTP_REDIRECTS", True)
++
++#: Specifies whether or not to allow ``file:`` URIs to be used as model version sources
++#: when creating model versions through the MLflow server.
++#: (default: ``False``)
++MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE = _BooleanEnvironmentVariable(
++    "MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE", False
++)
+diff --git a/mlflow/server/handlers.py b/mlflow/server/handlers.py
+index 92848c5..1afc663 100644
+--- a/mlflow/server/handlers.py
++++ b/mlflow/server/handlers.py
+@@ -8,6 +8,7 @@ import re
+ import tempfile
+ import time
+ import urllib
++import urllib.parse
+ from functools import wraps
+ 
+ import requests
+@@ -18,7 +19,10 @@ from google.protobuf.json_format import ParseError
+ from mlflow.entities import DatasetInput, ExperimentTag, FileInfo, Metric, Param, RunTag, ViewType
+ from mlflow.entities.model_registry import ModelVersionTag, RegisteredModelTag
+ from mlflow.entities.multipart_upload import MultipartUploadPart
+-from mlflow.environment_variables import MLFLOW_DEPLOYMENTS_TARGET
++from mlflow.environment_variables import (
++    MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE,
++    MLFLOW_DEPLOYMENTS_TARGET,
++)
+ from mlflow.exceptions import MlflowException, _UnsupportedMultipartUploadException
+ from mlflow.models import Model
+ from mlflow.protos import databricks_pb2
+@@ -102,7 +106,12 @@ from mlflow.utils.mime_type_utils import _guess_mime_type
+ from mlflow.utils.promptlab_utils import _create_promptlab_run_impl
+ from mlflow.utils.proto_json_utils import message_to_json, parse_dict
+ from mlflow.utils.string_utils import is_string_type
+-from mlflow.utils.uri import is_local_uri, validate_path_is_safe, validate_query_string
++from mlflow.utils.uri import (
++    is_file_uri,
++    is_local_uri,
++    validate_path_is_safe,
++    validate_query_string,
++)
+ from mlflow.utils.validation import _validate_batch_log_api_req
+ 
+ _logger = logging.getLogger(__name__)
+@@ -1587,6 +1596,43 @@ def _validate_non_local_source_contains_relative_paths(source: str):
+ 
+ 
+ 
++def _validate_source(source: str, run_id: str) -> None:
++    """
++    Validates the source of a model version before it is registered.
++
++    - Local sources are only allowed within the artifact directory of ``run_id``, when a run
++      is specified.
++    - ``file:`` URIs are only allowed when ``MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE``
++      is set.
++    - Non-local sources must not contain relative path components that could enable path
++      traversal.
++    """
++    if is_local_uri(source, is_tracking_or_registry_uri=False):
++        if run_id:
++            store = _get_tracking_store()
++            run = store.get_run(run_id)
++            source_path = local_file_uri_to_path(source)
++            run_artifact_dir = local_file_uri_to_path(run.info.artifact_uri)
++            abs_source = os.path.abspath(source_path)
++            abs_run_artifact_dir = os.path.abspath(run_artifact_dir)
++            if os.path.commonpath([abs_source, abs_run_artifact_dir]) != abs_run_artifact_dir:
++                raise MlflowException(
++                    f"Invalid model version source: '{source}'. Model version sources on "
++                    "local paths must be within the run's artifact directory "
++                    f"'{run_artifact_dir}'.",
++                    INVALID_PARAMETER_VALUE,
++                )
++        if is_file_uri(source) and not MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE.get():
++            raise MlflowException(
++                f"Invalid model version source: '{source}'. File URIs are not allowed as model "
++                "version sources unless the environment variable "
++                f"'{MLFLOW_ALLOW_FILE_URI_AS_MODEL_VERSION_SOURCE.name}' is set to true.",
++                INVALID_PARAMETER_VALUE,
++            )
++    else:
++        _validate_non_local_source_contains_relative_paths(source)
++
++
+ @catch_mlflow_exception
+ @_disable_if_artifacts_only
+ def _create_model_version():
+@@ -1602,6 +1648,7 @@ def _create_model_version():
+         },
+     )
+ 
++    _validate_source(request_message.source, request_message.run_id)
+     model_version = _get_model_registry_store().create_model_version(
+         name=request_message.name,
+         source=request_message.source,
+diff --git a/mlflow/utils/uri.py b/mlflow/utils/uri.py
+index 02e99fd..ed6e9d1 100644
+--- a/mlflow/utils/uri.py
++++ b/mlflow/utils/uri.py
+@@ -24,7 +24,41 @@ _UC_DBFS_SYMLINK_PREFIX = "/.fuse-mounts/"
+ _DATABRICKS_UNITY_CATALOG_SCHEME = "databricks-uc"
+ 
+ 
++def is_local_uri(uri, is_tracking_or_registry_uri=True):
++    """
++    Returns true if the specified URI is a local file path (``/foo`` or ``file:/foo``) or a
++    Windows drive-letter path (``C:/foo`` or ``file:///C:/foo``).
++
++    :param uri: The URI or path to check.
++    :param is_tracking_or_registry_uri: Whether ``uri`` is a tracking or registry URI. When
++                                        True, Databricks URIs are never considered local. Pass
++                                        False for artifact/dataset sources.
++    """
++    if is_tracking_or_registry_uri and (uri == "databricks" or is_databricks_uri(uri)):
++        return False
+ 
++    if is_windows():
++        # UNC paths (\\server\share) refer to remote hosts and are not local.
++        if uri.startswith("\\\\"):
++            return False
++        # Drive-letter paths such as C:\foo or C:/foo. Checked before urlparse, which would
++        # otherwise interpret "C" as a URI scheme.
++        if re.match(r"^[a-zA-Z]:[\\/]", uri):
++            return True
++        if re.match(r"^file:///[a-zA-Z]:[\\/]", uri):
++            return True
++
++    scheme = urllib.parse.urlparse(uri).scheme
++    if scheme == "" or scheme == "file":
++        return True
++    return False
++
++
++def is_file_uri(uri):
++    """
++    Returns true if the specified URI is a ``file:`` URI.
++    """
++    return urllib.parse.urlparse(uri).scheme == "file"
+ 
+ 
+ def is_http_uri(uri):
+@@ -387,9 +421,37 @@ _OS_ALT_SEPS = [sep for sep in [os.sep, os.path.altsep] if sep is not None and s
+ 
+ 
+ def validate_path_is_safe(path):
+-    return path
+-
++    """
++    Validates that the specified path is safe to join with other paths. A path is considered
++    unsafe if it is absolute, contains a parent-directory (``..``) component, or contains
++    an alternative path separator that could be used to escape the intended directory.
+ 
++    :param path: The path to validate. Percent-encoded sequences are decoded before validation.
++    :return: The original path if it is safe.
++    :raises MlflowException: If the path is unsafe.
++    """
++    exc = MlflowException("Invalid path", error_code=INVALID_PARAMETER_VALUE)
++    if is_windows():
++        if path.startswith(("\\\\", "//")):
++            # UNC and device paths such as \\server\share or \\?\C:\
++            raise exc
++        if re.match(r"^[a-zA-Z]:", path):
++            # Drive-letter paths, including drive-relative forms such as C:path
++            raise exc
++
++    decoded = _decode(path)
++    if decoded.startswith(("/", "\\")):
++        raise exc
++    if is_windows() and re.match(r"^[a-zA-Z]:", decoded):
++        raise exc
++    if any(sep in decoded for sep in _OS_ALT_SEPS):
++        raise exc
++
++    # Split on both separators and check for parent-directory components.
++    components = re.split(r"[/\\]", decoded)
++    if any(c == ".." for c in components):
++        raise exc
++    return path
+ 
+ 
+ def validate_query_string(query):
