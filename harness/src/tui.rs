@@ -2028,6 +2028,11 @@ fn is_invisible_format(c: char) -> bool {
             | '\u{2029}'
             | '\u{FEFF}'
             | '\u{061C}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{00AD}'
+            | '\u{180E}'
+            | '\u{034F}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -2039,10 +2044,12 @@ fn is_invisible_format(c: char) -> bool {
 pub fn sanitize_terminal(s: &str) -> std::borrow::Cow<'_, str> {
     // Fast path for the streaming hot loop: all unsafe chars are either a
     // byte below 0x20, DEL, a C1 char encoded as 0xC2 0x80..=0x9F, or a
-    // format char whose UTF-8 lead byte is 0xE2 (U+2xxx), 0xD8 (U+061C) or
-    // 0xEF (U+FEFF).
+    // format char whose UTF-8 lead byte is 0xE2 (U+2xxx), 0xD8 (U+061C),
+    // 0xEF (U+FEFF), 0xC2 (U+00AD), 0xCD (U+034F), 0xE1 (U+180E) or 0xF3
+    // (the tag characters, U+E0000).
     if !s.bytes().any(|b| {
-        (b < 0x20 && b != b'\n' && b != b'\t') || matches!(b, 0x7f | 0xc2 | 0xd8 | 0xe2 | 0xef)
+        (b < 0x20 && b != b'\n' && b != b'\t')
+            || matches!(b, 0x7f | 0xc2 | 0xcd | 0xd8 | 0xe1 | 0xe2 | 0xef | 0xf3)
     }) {
         return std::borrow::Cow::Borrowed(s);
     }

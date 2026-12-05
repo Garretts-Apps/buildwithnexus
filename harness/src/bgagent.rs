@@ -157,24 +157,29 @@ pub fn merge(cwd: &Path, branch: &str) -> Result<String, String> {
     if branch.starts_with('-') || branch.contains("..") {
         return Err(format!("`{branch}` isn't a branch name"));
     }
-    git(
+    // A merge the person has in progress is theirs: `merge --abort` below
+    // would throw their resolutions away.
+    if git(cwd, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok() {
+        return Err(
+            "a merge is already in progress here: finish it (or `git merge --abort`) first".into(),
+        );
+    }
+    // The branch as one commit id, read once: the commits checked below and
+    // the commits merged are the same ones, whatever moves the branch name
+    // in between (a background agent still running, a fetch).
+    let tip = git(
         cwd,
         &[
             "rev-parse",
             "--verify",
             "-q",
-            &format!("refs/heads/{branch}"),
+            &format!("refs/heads/{branch}^{{commit}}"),
         ],
     )
-    .map_err(|_| format!("no branch `{branch}`"))?;
-    let commits = git(
-        cwd,
-        &[
-            "rev-list",
-            "--reverse",
-            &format!("HEAD..refs/heads/{branch}"),
-        ],
-    )?;
+    .map_err(|_| format!("no branch `{branch}`"))?
+    .trim()
+    .to_string();
+    let commits = git(cwd, &["rev-list", "--reverse", &format!("HEAD..{tip}")])?;
     let commits: Vec<&str> = commits.lines().filter(|l| !l.is_empty()).collect();
     if commits.is_empty() {
         return Err(format!("`{branch}` has nothing this branch doesn't"));
@@ -214,26 +219,8 @@ pub fn merge(cwd: &Path, branch: &str) -> Result<String, String> {
     // is one nobody checked: each side can pass alone and break together.
     // Merge without committing, run the project's checks on the result, and
     // commit only if they pass.
-    let diverged = git(
-        cwd,
-        &[
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_err();
-    git(
-        cwd,
-        &[
-            "merge",
-            "--no-ff",
-            "--no-commit",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .inspect_err(|_| {
+    let diverged = git(cwd, &["merge-base", "--is-ancestor", "HEAD", &tip]).is_err();
+    git(cwd, &["merge", "--no-ff", "--no-commit", &tip]).inspect_err(|_| {
         let _ = git(cwd, &["merge", "--abort"]);
     })?;
     let mut checked = "";

@@ -384,18 +384,24 @@ pub fn fetch(cwd: &Path, branch: &str) -> Result<String, String> {
     }
     let names = git(cwd, &["ls-tree", "--name-only", &ev_ref])?;
     let (mut kept, mut refused) = (0, Vec::new());
-    for name in names.lines().filter(|l| !l.is_empty()) {
+    let total = names.lines().filter(|l| !l.is_empty()).count();
+    if total > MAX_RECORDS {
+        refused.push(format!(
+            "{total} records is more than {MAX_RECORDS}: the rest were not read"
+        ));
+    }
+    for name in names.lines().filter(|l| !l.is_empty()).take(MAX_RECORDS) {
         let Some(hash) = name.strip_suffix(".json") else {
             refused.push(format!("{name}: not a record"));
             continue;
         };
-        let bytes = Command::new("git")
-            .args(["cat-file", "blob", &format!("{ev_ref}:{name}")])
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?
-            .stdout;
+        let bytes = match record_bytes(cwd, &ev_ref, name) {
+            Ok(b) => b,
+            Err(why) => {
+                refused.push(why);
+                continue;
+            }
+        };
         match crate::evidence::import(hash, &bytes) {
             Ok(()) => kept += 1,
             Err(why) => refused.push(why),
@@ -414,9 +420,77 @@ pub fn fetch(cwd: &Path, branch: &str) -> Result<String, String> {
     Ok(line)
 }
 
+// The most records, and the most bytes in one, a fetch reads: the branch
+// comes from a runner that may be compromised, and a record is a few KB.
+const MAX_RECORDS: usize = 1000;
+const MAX_RECORD_BYTES: u64 = 1 << 20;
+
+// One record's bytes from the evidence ref, after checking its size.
+fn record_bytes(cwd: &Path, ev_ref: &str, name: &str) -> Result<Vec<u8>, String> {
+    let object = format!("{ev_ref}:{name}");
+    let size: u64 = git(cwd, &["cat-file", "-s", &object])
+        .map_err(|e| format!("{name}: {e}"))?
+        .trim()
+        .parse()
+        .map_err(|_| format!("{name}: its size isn't a number"))?;
+    if size > MAX_RECORD_BYTES {
+        return Err(format!(
+            "{name}: {size} bytes is more than the {MAX_RECORD_BYTES} a record may be"
+        ));
+    }
+    let out = Command::new("git")
+        .args(["cat-file", "blob", &object])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(out.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A record over the size cap is refused without being read.
+    #[test]
+    fn a_huge_evidence_blob_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("bwn-cloud-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let o = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("small.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("big.json"),
+            vec![b'x'; (MAX_RECORD_BYTES + 1) as usize],
+        )
+        .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "records"]);
+        assert_eq!(record_bytes(&dir, "HEAD", "small.json").unwrap(), b"{}");
+        let err = record_bytes(&dir, "HEAD", "big.json").unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_workflow_passes_inputs_only_through_the_environment() {

@@ -746,7 +746,10 @@ pub(crate) fn commit_paths(
             (r.clone(), blob)
         })
         .collect();
-    if let Some(hash) = crate::evidence::record(&files) {
+    let parent = git(&["rev-parse", "--verify", "-q", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "none".into());
+    if let Some(hash) = crate::evidence::record(&files, &parent) {
         let sep = if msg.contains("\n\n") { "" } else { "\n" };
         msg = format!(
             "{}{sep}\n{}: {hash}\n",
