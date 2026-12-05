@@ -517,6 +517,82 @@ fn non_catastrophic_commands() {
     }
 }
 
+// A recursive delete of a named place below the system temp folder runs
+// without asking (a headless run has nobody to answer); the temp folder
+// itself, patterns, `..`, links ended with a slash and any other absolute
+// path still ask.
+#[test]
+fn a_scratch_folder_under_temp_is_not_catastrophic() {
+    for c in [
+        "rm -rf /tmp/x",
+        "rm -rf /tmp/bwn-123/build",
+        "rm -rf /var/tmp/a/b",
+        "rm -r -f /tmp/x",
+        "rm --recursive --force /tmp/x",
+        "cd /tmp && rm -rf /tmp/build; ls",
+        "rm -rf '/tmp/x'",
+    ] {
+        assert!(!catastrophic(c), "{c} should be allowed");
+    }
+    for c in [
+        "rm -rf /tmp",
+        "rm -rf /tmp/",
+        "rm -rf /tmp/*",
+        "rm -rf /tmp/../etc",
+        "rm -rf /tmp/x /etc",
+        "rm -rf /tmp/x/",
+        "rm -rf /tmpfoo",
+        "rm -rf /tmp/$X",
+        "rm -rf /tmp/{a,b}/..",
+        "rm -rf /",
+        "rm -rf /etc",
+        "rm -rf /home/u",
+        "ls && rm -rf /",
+        "sudo rm -rf /tmp/x/..",
+    ] {
+        assert!(catastrophic(c), "{c} should still ask");
+    }
+}
+
+// The tests a run's output names as failing, from the runners' own lines.
+#[test]
+fn failing_tests_are_read_from_each_runners_output() {
+    let pytest = "..F.E\n=== short test summary info ===\nFAILED tests/test_a.py::test_x - assert 1 == 2\n\
+                  ERROR tests/test_b.py - ImportError: no module\nFAILED tests/test_a.py::test_x - again\n\
+                  2 failed, 1 error in 0.1s\n";
+    assert_eq!(
+        failing_test_ids(pytest).into_iter().collect::<Vec<_>>(),
+        ["tests/test_a.py::test_x", "tests/test_b.py"]
+    );
+    let unittest = "FAIL: test_x (tests.test_a.A.test_x)\nERROR: test_y (tests.test_a.A.test_y)\n\
+                    Ran 3 tests in 0.0s\nFAILED (failures=1, errors=1)\n";
+    assert_eq!(
+        failing_test_ids(unittest).into_iter().collect::<Vec<_>>(),
+        [
+            "test_x (tests.test_a.A.test_x)",
+            "test_y (tests.test_a.A.test_y)"
+        ]
+    );
+    let cargo =
+        "test a::ok ... ok\ntest a::bad ... FAILED\ntest result: FAILED. 1 passed; 1 failed\n";
+    assert_eq!(
+        failing_test_ids(cargo).into_iter().collect::<Vec<_>>(),
+        ["a::bad"]
+    );
+    let go = "--- FAIL: TestBad (0.00s)\n    bad_test.go:3: no\nFAIL\nFAIL\tpkg\t0.01s\n";
+    assert_eq!(
+        failing_test_ids(go).into_iter().collect::<Vec<_>>(),
+        ["TestBad"]
+    );
+    // Colour codes don't hide a name, and a summary line alone names none.
+    assert_eq!(
+        failing_test_ids("\u{1b}[31mFAILED tests/t.py::t\u{1b}[0m - boom").len(),
+        1
+    );
+    assert!(failing_test_ids("2 failed in 0.1s\nFAILED (failures=2)\n").is_empty());
+    assert!(failing_test_ids("FAILED to connect to the database\n").is_empty());
+}
+
 // ── normalize ───────────────────────────────────────────────────────────
 #[test]
 fn normalize_folds_dot_segments() {

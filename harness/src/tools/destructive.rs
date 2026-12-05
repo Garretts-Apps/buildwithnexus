@@ -8,9 +8,8 @@ use super::*;
 pub fn catastrophic(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
     let nospace: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-    if nospace.contains("rm-rf/")          // rm -rf of an absolute path
-        || nospace.contains("rm-fr/")
-        || nospace.contains(":(){:|:&};:") // fork bomb
+    // (`rm` of an absolute path is decided below, by its targets.)
+    if nospace.contains(":(){:|:&};:") // fork bomb
         || nospace.contains("mkfs")
         || nospace.contains("of=/dev/")    // dd onto a device
         || nospace.contains(">/dev/sd")
@@ -62,6 +61,9 @@ pub fn catastrophic(cmd: &str) -> bool {
             // Quotes and `$HOME`/`${HOME}` spellings folded away first, and a
             // trailing `/*`, `/.*` or `/.` (`~/*`, `"$HOME"/*`, `./*`).
             let target = normalize_target(arg);
+            if is_scratch_path(&target, arg) {
+                continue;
+            }
             if matches!(target.as_str(), "~" | "*" | "." | "..")
                 || only_dots(&target)
                 || target.starts_with(['/', '\\'])
@@ -72,6 +74,34 @@ pub fn catastrophic(cmd: &str) -> bool {
         }
     }
     find_deletes_root_or_home(&toks) || windows_destructive(&lower)
+}
+
+// A named place below the system's temp folder: a scratch folder a command
+// made, not the temp folder itself, not a pattern, and not a path that
+// leaves it (`..`), is not worth stopping a headless run to ask about. The
+// roots are the usual ones and this process's own temp folder. `raw` is the
+// word as written: a trailing slash would follow a link at the end of it.
+fn is_scratch_path(target: &str, raw: &str) -> bool {
+    if raw.ends_with(['/', '\\']) || target.contains(['*', '?', '[', '{', '$', '`', '~', '\\']) {
+        return false;
+    }
+    let mut roots: Vec<String> = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"]
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+    let own = std::env::temp_dir().to_string_lossy().to_lowercase();
+    roots.push(own.trim_end_matches('/').to_string());
+    roots.iter().any(|root| {
+        target
+            .strip_prefix(root.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|below| {
+                !below.is_empty()
+                    && below
+                        .split('/')
+                        .all(|c| !c.is_empty() && c != "." && c != "..")
+            })
+    })
 }
 
 // A path made only of `.`, `..` and `~`: `../..`, `~/..`, `./..`.
