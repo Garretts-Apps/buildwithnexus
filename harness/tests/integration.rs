@@ -14467,7 +14467,7 @@ fn threat_model_and_attack_tests_gate_the_change() {
         .find(|p| p.contains("security vulnerabilities only"))
         .expect("a review ran");
     assert!(
-        review.contains("The author recorded these risks") && review.contains("etc/passwd"),
+        review.contains("The author's own claims") && review.contains("etc/passwd"),
         "{review}"
     );
 }
@@ -14553,7 +14553,7 @@ fn threat_model_gate_edge_cases() {
             tool_call(
                 "b",
                 "write_file",
-                json!({"path": "tests/test_app.py", "content": "def test_x():\n    assert True\n"}),
+                json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertTrue(True)\n"}),
             ),
             finish("done"),
             finish("No findings."),
@@ -14659,7 +14659,7 @@ fn the_gates_and_endings_agree_with_each_other() {
                         json!({"path": "app.py", "content": "x = 1\n"}),
                     ));
                     if with_test {
-                        worker.push(tool_call("b", "write_file", json!({"path": "tests/test_app.py", "content": "def test_x():\n    assert True\n"})));
+                        worker.push(tool_call("b", "write_file", json!({"path": "tests/test_app.py", "content": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertTrue(True)\n"})));
                     }
                     let end = match ending {
                         "finish" => finish("done"),
