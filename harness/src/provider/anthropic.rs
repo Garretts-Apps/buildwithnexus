@@ -81,7 +81,15 @@ pub(super) fn anthropic_bytes(msgs: &[Msg], tools: &[ToolDef], o: &AnthropicBody
                     image_block(&mut j, image);
                     j.raw(",");
                 }
-                text_block(&mut j, text, cached);
+                // An empty text block is refused; a message with neither
+                // text nor images still needs one block.
+                if !text.is_empty() || images.is_empty() {
+                    text_block(
+                        &mut j,
+                        if text.is_empty() { "(no text)" } else { text },
+                        cached,
+                    );
+                }
                 j.raw("],\"role\":\"user\"}");
             }
             Msg::Assistant { text, calls } => {
@@ -215,7 +223,13 @@ fn image_block(j: &mut Json, (media_type, data): &(String, String)) {
 // the tool returned images (an empty text block is refused by the API).
 fn tool_content(j: &mut Json, r: &ToolResult) {
     if r.images.is_empty() {
-        return j.str(&r.content);
+        // An error result with no content is refused as empty; say so in
+        // words. (An empty success keeps the bytes it always had.)
+        return j.str(if r.content.is_empty() && r.is_error {
+            "(no output)"
+        } else {
+            &r.content
+        });
     }
     j.raw("[");
     let mut sep = Sep::default();
@@ -434,6 +448,14 @@ pub(super) fn anthropic_usage_into(u: &Value, into: &mut Usage) {
 }
 
 pub(super) fn anthropic_parse(v: Value) -> Result<Reply, String> {
+    // A 200 whose body is an error object is an error, not an empty reply.
+    if v["type"].as_str() == Some("error") {
+        return Err(format!(
+            "{}: {}",
+            v["error"]["type"].as_str().unwrap_or("error"),
+            v["error"]["message"].as_str().unwrap_or("no message")
+        ));
+    }
     let mut text = String::new();
     let mut calls = Vec::new();
     let mut thinking_blocks = Vec::new();

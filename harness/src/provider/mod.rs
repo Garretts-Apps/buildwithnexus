@@ -1921,10 +1921,21 @@ fn for_each_sse(reader: impl Read, mut f: impl FnMut(&str) -> bool) -> Result<bo
     let mut reader = BufReader::with_capacity(32 * 1024, reader);
     let mut line = String::new();
     let mut last_poll = Instant::now();
+    // A server may answer a stream request with a plain JSON error (a 200
+    // whose body is `{"error": …}`): keep the first such line, and name it
+    // if no event ever came.
+    let (mut saw_event, mut stray): (bool, Option<String>) = (false, None);
     loop {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => return Ok(false),
+            Ok(0) => {
+                if !saw_event {
+                    if let Some(msg) = stray.as_deref().and_then(stray_error) {
+                        return Err(msg);
+                    }
+                }
+                return Ok(false);
+            }
             Err(e) => return Err(format!("stream read failed: {}", redact(&e.to_string()))),
             Ok(_) => {
                 if last_poll.elapsed() >= Duration::from_millis(50) {
@@ -1935,13 +1946,27 @@ fn for_each_sse(reader: impl Read, mut f: impl FnMut(&str) -> bool) -> Result<bo
                     return Err("interrupted".to_string());
                 }
                 if let Some(payload) = line.strip_prefix("data:") {
+                    saw_event = true;
                     if f(payload.trim()) {
                         return Ok(true);
                     }
+                } else if stray.is_none() && line.trim_start().starts_with('{') {
+                    stray = Some(line.chars().take(8192).collect());
                 }
             }
         }
     }
+}
+
+// The message in a stray JSON line that is an error body, if it is one.
+fn stray_error(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let e = v.get("error")?;
+    let msg = e["message"]
+        .as_str()
+        .or_else(|| e.as_str())
+        .or_else(|| v["message"].as_str())?;
+    Some(format!("stream error: {msg}"))
 }
 
 mod anthropic;
