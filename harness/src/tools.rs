@@ -3616,12 +3616,20 @@ fn command_pieces(cmd: &str) -> Vec<Piece> {
     let (mut all_quoted, mut any_plain) = (true, false);
     let mut prog = String::new();
     let mut at_start = true;
+    // Behind a wrapper (`timeout 5 sed …`), the program is the word after
+    // the wrapper's own options and numbers.
+    let mut wrapped = false;
+    // The word before this one, unquoted: a glob flag's value is a path
+    // filter the program expands itself.
+    let mut before = String::new();
     let mut chars = cmd.chars().peekable();
     let finish = |raw: &mut String,
                   all_quoted: &mut bool,
                   any_plain: &mut bool,
                   prog: &mut String,
                   at_start: &mut bool,
+                  wrapped: &mut bool,
+                  before: &mut String,
                   out: &mut Vec<Piece>| {
         if raw.is_empty() {
             return;
@@ -3630,13 +3638,34 @@ fn command_pieces(cmd: &str) -> Vec<Piece> {
         let assignment = text.split_once('=').is_some_and(|(k, _)| {
             !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
-        if *at_start && !text.is_empty() && !assignment {
-            *prog = text.rsplit('/').next().unwrap_or("").to_string();
-            *at_start = false;
+        let is_number = !text.is_empty()
+            && text
+                .trim_end_matches(['s', 'm', 'h', 'd'])
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.');
+        let skipped = *wrapped && (text.starts_with('-') || is_number);
+        if *at_start && !text.is_empty() && !assignment && !skipped {
+            let name = text.rsplit('/').next().unwrap_or("").to_string();
+            if matches!(
+                name.as_str(),
+                "env" | "time" | "nice" | "nohup" | "timeout" | "command" | "sudo"
+            ) {
+                *wrapped = true;
+                *prog = name;
+            } else {
+                *prog = name;
+                *at_start = false;
+                *wrapped = false;
+            }
         }
+        let glob_flag_value = matches!(
+            before.as_str(),
+            "-g" | "--glob" | "--iglob" | "--include" | "--exclude" | "--exclude-dir"
+        );
+        *before = text;
         out.push(Piece {
             raw: std::mem::take(raw),
-            quoted: *all_quoted && *any_plain,
+            quoted: *all_quoted && *any_plain && !glob_flag_value,
             prog: prog.clone(),
         });
         *all_quoted = true;
@@ -3652,11 +3681,15 @@ fn command_pieces(cmd: &str) -> Vec<Piece> {
                 &mut any_plain,
                 &mut prog,
                 &mut at_start,
+                &mut wrapped,
+                &mut before,
                 &mut out,
             );
             // A new command starts after an operator outside quotes.
             if quote.is_none() && (c == '\n' || matches!(c, ';' | '|' | '&' | '(' | ')' | '`')) {
                 at_start = true;
+                wrapped = false;
+                before.clear();
                 prog.clear();
             }
             continue;
@@ -3691,6 +3724,8 @@ fn command_pieces(cmd: &str) -> Vec<Piece> {
         &mut any_plain,
         &mut prog,
         &mut at_start,
+        &mut wrapped,
+        &mut before,
         &mut out,
     );
     out
@@ -3739,83 +3774,140 @@ fn is_script_command(p: &Path) -> bool {
 
 fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<PathBuf> {
     let home = crate::config::user_home().map(|h| h.to_string_lossy().into_owned());
-    for Piece { raw, quoted, prog } in command_pieces(cmd) {
-        let raw = raw.as_str();
-        // The shell expands only unquoted glob characters, so a quoted `.*`
-        // in a sed or grep expression (`sed 's/ - .*//'`) names no file.
-        // That holds only where the quoted text is a pattern the program
-        // itself reads. A quoted glob handed to another shell, an
-        // interpreter, `find` or `xargs` is expanded there, so it is still
-        // matched against the sensitive names.
-        let globs = !(quoted && is_pattern_reader(&prog));
-        let unquoted: String = raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
-        let win = unquoted.rsplit('=').next().unwrap_or("");
-        // PowerShell's `-Path:value`.
-        let win = match win.strip_prefix('-') {
-            Some(p) => p.split_once(':').map_or("", |(_, v)| v),
-            None => win,
-        };
-        if (windows || win.contains('\\')) && !win.is_empty() && !is_script_command(Path::new(win))
-        {
-            let names = path_names(Path::new(win), true);
-            if sensitive_names(&names, true, false)
-                || (globs
-                    && names
-                        .iter()
-                        .any(|n| n.contains(['*', '?', '[']) && glob_component_is_sensitive(n)))
+    // A backslash-newline is a line continuation: the shell joins the lines.
+    let joined = cmd.replace("\\\n", "");
+    for Piece { raw, quoted, prog } in command_pieces(&joined) {
+        // `~/{.aws,x}/config` is two paths to the shell: each is checked.
+        for raw in brace_variants(&raw) {
+            let raw = raw.as_str();
+            // The shell expands only unquoted glob characters, so a quoted `.*`
+            // in a sed or grep expression (`sed 's/ - .*//'`) names no file.
+            // That holds only where the quoted text is a pattern the program
+            // itself reads. A quoted glob handed to another shell, an
+            // interpreter, `find` or `xargs` is expanded there, so it is still
+            // matched against the sensitive names.
+            let globs = !(quoted && is_pattern_reader(&prog));
+            let unquoted: String = raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+            let win = unquoted.rsplit('=').next().unwrap_or("");
+            // PowerShell's `-Path:value`.
+            let win = match win.strip_prefix('-') {
+                Some(p) => p.split_once(':').map_or("", |(_, v)| v),
+                None => win,
+            };
+            if (windows || win.contains('\\'))
+                && !win.is_empty()
+                && !is_script_command(Path::new(win))
             {
-                return Some(PathBuf::from(win));
-            }
-        }
-        let tok: String = raw
-            .chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-            .collect();
-        // `--file=path` / `-fpath`-style values: check what follows `=`.
-        let tok = tok.rsplit('=').next().unwrap_or("").to_string();
-        if tok.is_empty() || tok.starts_with('-') {
-            continue;
-        }
-        let tok = match &home {
-            Some(h) => tok.replacen("${HOME}", h, 1).replacen("$HOME", h, 1),
-            None => tok,
-        };
-        let p = resolve(cwd, &tok);
-        if is_script_command(&p) {
-            continue;
-        }
-        // Any `…/environ` word: a loop variable (`$p/environ`) or a `cd
-        // /proc/1` first hides the `/proc` the path check needs.
-        if !windows
-            && tok
-                .rsplit('/')
-                .next()
-                .is_some_and(|n| is_environ_name(&n.to_lowercase()))
-        {
-            return Some(p);
-        }
-        // `/proc` or one process's folder: a recursive search (`rg -a KEY
-        // /proc`) reads every environ under it.
-        if !windows && is_proc_tree(&path_names(&normalize(&p), false)) {
-            return Some(p);
-        }
-        if is_sensitive_for(&p, windows) {
-            return Some(p);
-        }
-        if globs && tok.contains(['*', '?', '[']) {
-            let hit = p.components().any(|c| match c {
-                std::path::Component::Normal(n) => {
-                    let n = n.to_string_lossy().to_lowercase();
-                    n.contains(['*', '?', '[']) && glob_component_is_sensitive(&n)
+                let names = path_names(Path::new(win), true);
+                if sensitive_names(&names, true, false)
+                    || (globs
+                        && names
+                            .iter()
+                            .any(|n| n.contains(['*', '?', '[']) && glob_component_is_sensitive(n)))
+                {
+                    return Some(PathBuf::from(win));
                 }
-                _ => false,
-            });
-            if hit {
+            }
+            let tok: String = raw
+                .chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+                .collect();
+            // `--file=path` / `-fpath`-style values: check what follows `=`.
+            let tok = tok.rsplit('=').next().unwrap_or("").to_string();
+            if tok.is_empty() || tok.starts_with('-') {
+                continue;
+            }
+            let tok = match &home {
+                Some(h) => tok.replacen("${HOME}", h, 1).replacen("$HOME", h, 1),
+                None => tok,
+            };
+            let p = resolve(cwd, &tok);
+            if is_script_command(&p) {
+                continue;
+            }
+            // Any `…/environ` word: a loop variable (`$p/environ`) or a `cd
+            // /proc/1` first hides the `/proc` the path check needs.
+            if !windows
+                && tok
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| is_environ_name(&n.to_lowercase()))
+            {
                 return Some(p);
+            }
+            // `/proc` or one process's folder: a recursive search (`rg -a KEY
+            // /proc`) reads every environ under it.
+            if !windows && is_proc_tree(&path_names(&normalize(&p), false)) {
+                return Some(p);
+            }
+            if is_sensitive_for(&p, windows) {
+                return Some(p);
+            }
+            if globs && tok.contains(['*', '?', '[']) {
+                let hit = p.components().any(|c| match c {
+                    std::path::Component::Normal(n) => {
+                        let n = n.to_string_lossy().to_lowercase();
+                        n.contains(['*', '?', '[']) && glob_component_is_sensitive(&n)
+                    }
+                    _ => false,
+                });
+                if hit {
+                    return Some(p);
+                }
             }
         }
     }
     None
+}
+
+// The words a shell makes of one word with a brace list: `~/{.aws,x}/f` is
+// `~/.aws/f` and `~/x/f`. A word with no list (`{}` of find, `{a}`) is
+// itself. Bounded, so a long list can't grow without limit; past the bound
+// the unexpanded word stays, which is checked as before.
+fn brace_variants(word: &str) -> Vec<String> {
+    const MAX: usize = 64;
+    let mut done = Vec::new();
+    let mut todo = vec![word.to_string()];
+    while let Some(w) = todo.pop() {
+        let Some(open) = w.find('{') else {
+            done.push(w);
+            continue;
+        };
+        // The matching close brace, and the commas at this depth.
+        let (mut depth, mut close, mut commas) = (0usize, None, Vec::new());
+        for (i, c) in w[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                ',' if depth == 1 => commas.push(open + i),
+                _ => {}
+            }
+        }
+        let Some(close) = close.filter(|_| !commas.is_empty()) else {
+            // Not a list: keep it, and look past this brace.
+            let (head, tail) = w.split_at(open + 1);
+            let rest = brace_variants(tail);
+            done.extend(rest.into_iter().map(|r| format!("{head}{r}")));
+            continue;
+        };
+        if done.len() + todo.len() + commas.len() + 1 > MAX {
+            done.push(w);
+            continue;
+        }
+        let (head, tail) = (&w[..open], &w[close + 1..]);
+        let mut start = open + 1;
+        for end in commas.iter().copied().chain([close]) {
+            todo.push(format!("{head}{}{tail}", &w[start..end]));
+            start = end + 1;
+        }
+    }
+    done
 }
 
 // ── PATH lookup ──────────────────────────────────────────────────────────────
@@ -6473,13 +6565,15 @@ pub fn risk_class(name: &str, input: &Value, cwd: &Path) -> Option<(&'static str
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .any(|w| list.contains(&w))
         };
-        if PROTECTED_PATHS
-            .iter()
-            .any(|p| lower == *p || lower.starts_with(&format!("{p}/")))
-            && !lower.starts_with(".git/")
+        // `lower` is lowercased, so the names are compared lowercased too:
+        // `Cargo.toml` and `Jenkinsfile` are not spelled in lower case.
+        if PROTECTED_PATHS.iter().any(|p| {
+            let p = p.to_ascii_lowercase();
+            lower == p || lower.starts_with(&format!("{p}/"))
+        }) && !lower.starts_with(".git/")
         {
             Some("CI")
-        } else if MANIFESTS.contains(&file.as_str()) {
+        } else if MANIFESTS.iter().any(|m| m.eq_ignore_ascii_case(&file)) {
             Some("the dependencies")
         } else if lower.contains("migrations/")
             || lower.contains("migrate/")

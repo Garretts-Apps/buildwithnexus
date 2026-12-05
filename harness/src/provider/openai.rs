@@ -52,7 +52,16 @@ pub(super) struct OpenAiBody<'a> {
 // The request body, written once (see `wire` and `anthropic_bytes`).
 pub(super) fn openai_bytes(msgs: &[Msg], tools: &[ToolDef], o: &OpenAiBody) -> Vec<u8> {
     let mut j = Json::with_capacity(size_hint(msgs, tools));
-    j.raw("{\"max_tokens\":");
+    // OpenAI's own reasoning models refuse `max_tokens` and any temperature
+    // but the default; they take `max_completion_tokens` (which also counts
+    // their reasoning). A vendor-prefixed name served by a gateway isn't
+    // matched here and keeps the common form.
+    let reasoning = is_openai_reasoning_model(o.model);
+    j.raw(if reasoning {
+        "{\"max_completion_tokens\":"
+    } else {
+        "{\"max_tokens\":"
+    });
     j.val(&o.max_tokens.unwrap_or(4096));
     j.raw(",\"messages\":[");
     match o.flatten {
@@ -69,8 +78,10 @@ pub(super) fn openai_bytes(msgs: &[Msg], tools: &[ToolDef], o: &OpenAiBody) -> V
     if o.stream {
         j.raw(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
     }
-    j.raw(",\"temperature\":");
-    j.val(&o.temperature.unwrap_or(0.2));
+    if !reasoning {
+        j.raw(",\"temperature\":");
+        j.val(&o.temperature.unwrap_or(0.2));
+    }
     if !tools.is_empty() && o.flatten.is_none() {
         function_tools(&mut j, tools);
     }
@@ -614,7 +625,25 @@ pub(super) fn openai_stream(
         }
         for tc in delta.tool_calls.into_iter().flatten() {
             let tc = tc.0.unwrap_or_default();
-            let idx = tc.index.unwrap_or(0) as usize;
+            // Some gateways send no index, or index 0 for every call. A
+            // fragment is a new call when its id isn't the one it would
+            // continue; one without an id continues the latest.
+            let id = tc.id.as_deref().filter(|id| !id.is_empty());
+            let mut idx = match (tc.index, id) {
+                (Some(i), _) => i as usize,
+                (None, Some(id)) => pending
+                    .iter()
+                    .position(|e| e.0 == id)
+                    .unwrap_or(pending.len()),
+                (None, None) => pending.len().saturating_sub(1),
+            };
+            if id.is_some_and(|id| {
+                pending
+                    .get(idx)
+                    .is_some_and(|e| !e.0.is_empty() && e.0 != id)
+            }) {
+                idx = pending.len();
+            }
             while pending.len() <= idx {
                 pending.push((String::new(), String::new(), String::new()));
             }

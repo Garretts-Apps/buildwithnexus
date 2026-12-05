@@ -1474,6 +1474,106 @@ fn openai_body_tool_schema_wraps_function() {
     assert!(b["tools"][0]["function"].get("parameters").is_some());
 }
 
+// Found in review of the provider layer.
+#[test]
+fn openai_reasoning_models_get_max_completion_tokens_and_no_temperature() {
+    for model in ["gpt-5", "o3-mini", "gpt-5-mini"] {
+        let b = openai_body(model, &[Msg::User("hi".into())], &[], Some(0.2), Some(1000));
+        assert!(b.get("max_tokens").is_none(), "{model}: {b}");
+        assert!(b.get("temperature").is_none(), "{model}: {b}");
+        assert_eq!(b["max_completion_tokens"], 1000, "{model}");
+    }
+    // Other models, and a vendor-prefixed name served by a gateway, keep both.
+    for model in ["gpt-4o", "openai/gpt-5", "llama3"] {
+        let b = openai_body(model, &[Msg::User("hi".into())], &[], Some(0.2), Some(1000));
+        assert_eq!(b["max_tokens"], 1000, "{model}");
+        assert!(b.get("temperature").is_some(), "{model}");
+    }
+}
+
+#[test]
+fn parallel_tool_calls_without_an_index_are_not_merged() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":1}\"}}]}}]}\n\
+               data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"b\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":2}\"}}]}}]}\n\
+               data: [DONE]\n";
+    let r = drain_openai(sse);
+    assert_eq!(r.calls.len(), 2, "{:?}", r.calls);
+    assert_eq!(r.calls[0].input, json!({"p": 1}));
+    assert_eq!(r.calls[1].input, json!({"p": 2}));
+    // A later fragment of the same call (no id) still joins its call.
+    let frag = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":\"}}]}}]}\n\
+                data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1}\"}}]}}]}\n\
+                data: [DONE]\n";
+    let r = drain_openai(frag);
+    assert_eq!(r.calls.len(), 1);
+    assert_eq!(r.calls[0].input, json!({"p": 1}));
+}
+
+#[test]
+fn a_200_error_body_is_an_error_not_an_empty_reply() {
+    let anth = anthropic_parse(
+        json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+    );
+    let err = anth.unwrap_err();
+    assert!(err.contains("Overloaded"), "{err}");
+    // A stream request answered with a plain JSON error body, not SSE.
+    let body = "{\"error\":{\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}}\n";
+    for r in [
+        openai_stream(
+            Cursor::new(body.as_bytes().to_vec()),
+            &mut |_| {},
+            &mut |_| {},
+        ),
+        anthropic_stream(
+            Cursor::new(body.as_bytes().to_vec()),
+            &mut |_| {},
+            &mut |_| {},
+        ),
+    ] {
+        let err = r.unwrap_err();
+        assert!(err.contains("quota exceeded"), "{err}");
+    }
+}
+
+#[test]
+fn anthropic_requests_carry_no_empty_text_blocks() {
+    let body = parsed(anthropic_bytes(
+        &[
+            Msg::UserImages {
+                text: String::new(),
+                images: vec![],
+            },
+            Msg::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "t1".into(),
+                    name: "run_command".into(),
+                    input: json!({}),
+                }],
+            },
+            Msg::Tool(vec![ToolResult {
+                id: "t1".into(),
+                content: String::new(),
+                is_error: true,
+                images: vec![],
+                source: None,
+            }]),
+        ],
+        &[],
+        &AnthropicBody {
+            model: "claude-sonnet-5-5",
+            max_tokens: None,
+            effort: Effort::Off,
+            stream: false,
+            vertex: false,
+            bedrock: false,
+        },
+    ));
+    let text = body.to_string();
+    assert!(!text.contains("\"text\":\"\""), "{text}");
+    assert!(!text.contains("\"content\":\"\""), "{text}");
+}
+
 // ── openai_stream ───────────────────────────────────────────────────────
 fn drain_openai(sse: &str) -> Reply {
     let mut out = String::new();

@@ -293,7 +293,25 @@ fn reference_openai_stream(
         }
         if let Some(tcs) = delta["tool_calls"].as_array() {
             for tc in tcs {
-                let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                // The slotting the stream reader documents: no index means
+                // "the call with this id", or the latest one without an id;
+                // an id that isn't the slot's own starts a new call.
+                let id = tc["id"].as_str().filter(|id| !id.is_empty());
+                let mut idx = match (tc["index"].as_u64(), id) {
+                    (Some(i), _) => i as usize,
+                    (None, Some(id)) => pending
+                        .iter()
+                        .position(|e| e.0 == id)
+                        .unwrap_or(pending.len()),
+                    (None, None) => pending.len().saturating_sub(1),
+                };
+                if id.is_some_and(|id| {
+                    pending
+                        .get(idx)
+                        .is_some_and(|e| !e.0.is_empty() && e.0 != id)
+                }) {
+                    idx = pending.len();
+                }
                 while pending.len() <= idx {
                     pending.push((String::new(), String::new(), String::new()));
                 }

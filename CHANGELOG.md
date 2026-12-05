@@ -35,6 +35,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **More of the sensitive-path check, from a review.** A quoted value
+  after `-g`, `--glob`, `--iglob`, `--include` or `--exclude` is a path
+  filter the program expands, so it is checked (`rg -g '.a?s/**' KEY ~`).
+  A brace list names several paths (`cat ~/{.aws,x}/config`), and a
+  backslash-newline joins lines (`~/.a\<newline>ws`). A program behind
+  `env`, `time`, `nice`, `nohup`, `timeout`, `command` or `sudo` is still
+  sed or grep for the quoted-pattern exemption.
+- **Changes to `Cargo.toml`, `Cargo.lock`, `Gemfile` and `Jenkinsfile` count
+  as risky.** The risk check compared lowercased paths with mixed-case
+  names, so `risk_planning: "require"` never saw them.
+- **Provider requests and replies.** OpenAI's reasoning models (`gpt-5`,
+  `o3`, …) get `max_completion_tokens` and no `temperature`, which they
+  refuse otherwise. Parallel tool calls a gateway sends with no index, or
+  index 0 for each, are separate calls, not one call with joined arguments.
+  A 200 reply whose body is an error object, streamed or not, is reported
+  as that error, not as an empty reply or a truncated stream. An empty
+  message or an error result with no content no longer sends an empty block.
 - **Edge cases of the threat-model and attack-test gates.**
   `attack_tests` alone no longer tells the model to call a `threat_model`
   tool it isn't offered. A reply with two edits before any threat model has

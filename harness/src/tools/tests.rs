@@ -288,6 +288,52 @@ fn a_quoted_glob_handed_to_another_shell_or_interpreter_is_still_refused() {
     }
 }
 
+// Found in review: a quoted value handed to a search program's own glob flag
+// is a path filter the program expands, not a pattern it reads; brace
+// lists and line continuations name paths the checker must expand; a
+// program behind a wrapper (`timeout 5 sed …`) is still sed.
+#[cfg(unix)]
+#[test]
+fn glob_flags_braces_and_wrappers_in_the_sensitive_path_check() {
+    let cwd = Path::new("/project");
+    for cmd in [
+        "rg -uu -g '.a?s/**' AKIA ~",
+        "rg --glob '.s?h/*' KEY ~",
+        "grep -r --include='.s?h*' KEY ~",
+        "cat ~/{.aws,x}/config",
+        "cat ~/{x,.ssh}/id_rsa",
+        "cat ~/.a\\\nws/config",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_some(), "{cmd}");
+    }
+    for cmd in [
+        "timeout 5 sed 's/x.*//' f",
+        "env FOO=1 sed -E 's/ - .*//' f",
+        "nice -n 5 grep -E '^.*$' f",
+        "cat ~/{a,b}/notes.txt",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_none(), "{cmd}");
+    }
+}
+
+// Mixed-case manifests and CI files were compared against a lowercased
+// path, so a change to Cargo.toml or a Jenkinsfile never counted as risky.
+#[test]
+fn risk_class_sees_mixed_case_manifests_and_ci_files() {
+    let cwd = Path::new("/project");
+    for (path, kind) in [
+        ("Cargo.toml", "the dependencies"),
+        ("Cargo.lock", "the dependencies"),
+        ("Gemfile", "the dependencies"),
+        ("Jenkinsfile", "CI"),
+        ("package.json", "the dependencies"),
+    ] {
+        let got =
+            risk_class("write_file", &json!({"path": path, "content": "x"}), cwd).map(|r| r.0);
+        assert_eq!(got, Some(kind), "{path}");
+    }
+}
+
 #[test]
 fn non_sensitive_paths() {
     for p in [
