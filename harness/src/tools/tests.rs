@@ -252,6 +252,9 @@ fn a_quoted_glob_is_not_a_sensitive_path() {
         "sed -E 's/ - .*//' notes.txt",
         "pip list | sed 's|.*/bin/||'",
         "grep -E \"^.*$\" setup.py",
+        "grep -rn \"cherrypy.tools\\.[a-z_]*\" src",
+        "FOO=1 rg 'a.*b' src",
+        "cat x | awk '{print $1}' | sed 's/.*foo//'",
     ] {
         assert!(command_sensitive_path(cmd, cwd).is_none(), "{cmd}");
     }
@@ -260,6 +263,26 @@ fn a_quoted_glob_is_not_a_sensitive_path() {
         "ls /project/.*",
         "cat '/root/.ssh/id_rsa'",
         "sed 's/x/y/' ~/.s?h/id_rsa",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_some(), "{cmd}");
+    }
+}
+
+// A glob inside a quoted argument is still expanded when another shell or
+// an interpreter reads it: the quoted-pattern exemption is for the pattern
+// arguments of sed, awk, grep and rg only.
+#[cfg(unix)]
+#[test]
+fn a_quoted_glob_handed_to_another_shell_or_interpreter_is_still_refused() {
+    let cwd = Path::new("/project");
+    for cmd in [
+        "bash -c 'cat ~/.ss*/id_rsa'",
+        "sh -c \"cat /root/.ss?/id_*\"",
+        "python3 -c \"import glob;print(open(glob.glob('/root/.ss*/id_rsa')[0]).read())\"",
+        "find / -path '*/.ssh/*' -exec cat {} \\;",
+        "eval 'cat ~/.ss*/id_rsa'",
+        "echo ~/.ss*/id_rsa | xargs cat",
+        "cat \"/root/.s*h/id_rsa\"",
     ] {
         assert!(command_sensitive_path(cmd, cwd).is_some(), "{cmd}");
     }
