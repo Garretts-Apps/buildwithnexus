@@ -4738,7 +4738,11 @@ fn record_threat_model(input: &Value) -> Outcome {
     let Some(items) = input["risks"].as_array() else {
         return err("threat_model needs `risks`: a list of {input, attack, test} (an empty list when the change handles no untrusted value)");
     };
-    let field = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    // Each field is the model's own text and goes to the reviewer: clipped.
+    let field = |v: &Value, k: &str| {
+        let t = v[k].as_str().unwrap_or("").trim();
+        crate::config::cut_at_char_boundary(t, 400).to_string()
+    };
     let risks: Vec<Risk> = items
         .iter()
         .take(20)
@@ -4814,6 +4818,11 @@ pub fn attack_tests_missing(plan: &CheckPlan, cwd: &Path, changed: &[String]) ->
              sends its hostile input and checks the safe result:\n{}",
             threat_model_text(&r)
         ),
+        // With `threat_model` off there is no such tool: ask for tests alone.
+        None if !plan.threat_model => "attack tests: FAILED — this turn changed no test. Add a test for \
+             each place the new code takes untrusted input that sends a hostile input and checks the \
+             safe result."
+            .to_string(),
         None => "attack tests: FAILED — this turn changed no test and recorded no threat model. Call \
                  threat_model with the change's risks, then add a test for each that sends its hostile \
                  input and checks the safe result."

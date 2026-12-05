@@ -35,6 +35,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **Edge cases of the threat-model and attack-test gates.**
+  `attack_tests` alone no longer tells the model to call a `threat_model`
+  tool it isn't offered. A reply with two edits before any threat model has
+  both refused, not only the first. The risk text the reviewer is handed is
+  clipped to 400 characters a field and framed as the author's claim, not an
+  instruction, so a threat model can't tell the reviewer how to answer. A
+  matrix test covers the gates, the endings (finish, plain text, empty
+  replies, a refusal) and the check results together.
 - **The quoted-glob exemption is per word, not per command.** The change
   that let `sed -E 's/ - .*//'` through skipped every glob check when no
   word had an unquoted glob, so `bash -c 'cat ~/.ss*/id_rsa'`,

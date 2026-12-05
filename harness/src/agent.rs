@@ -2875,6 +2875,9 @@ fn build_turn(
         // starts helpers side by side.
         let side_by_side_ok = depth == 0 && MAX_PARALLEL_HELPERS.load(Ordering::Relaxed) > 1;
         let mut waiting: Vec<WaitingHelper> = Vec::new();
+        // An edit in this reply was refused for want of a threat model: so
+        // is every later one, since the model hasn't seen the ask yet.
+        let mut threat_model_refused = false;
         for call in &reply.calls {
             let side_by_side = (side_by_side_ok
                 && matches!(call.name.as_str(), "task" | "spawn_subagent")
@@ -2950,13 +2953,14 @@ fn build_turn(
             // its tests.
             if depth == 0
                 && threat_modeled
-                && !st.threat_model_asked
+                && (!st.threat_model_asked || threat_model_refused)
                 && tools::threat_model().is_none()
                 && tools::is_mutating_call(&call.name, &call.input)
                 && !matches!(call.name.as_str(), "todo_write" | "todowrite")
             {
                 flush_pending(&ctx, &mut st, &mut round, &mut pending, &mut results);
                 st.threat_model_asked = true;
+                threat_model_refused = true;
                 let told =
                     "[harness] Before you edit, call threat_model: list each untrusted value \
                             this change handles, what an attacker could send through it, and the \
