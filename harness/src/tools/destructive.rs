@@ -23,11 +23,26 @@ pub fn catastrophic(cmd: &str) -> bool {
     // aimed at a root-ish target: `/abs`, `~`, `~/`, `*`, `.`, `..`.
     let toks: Vec<&str> = lower.split_whitespace().collect();
     for (i, t) in toks.iter().enumerate() {
-        if *t != "rm" {
+        if *t != "rm" && !t.ends_with("/rm") {
             continue;
         }
+        // The arguments of this rm: up to a shell separator.
+        let mut rest: Vec<&str> = Vec::new();
+        for t in &toks[i + 1..] {
+            if matches!(*t, "|" | "||" | "&&" | "&" | ";") {
+                break;
+            }
+            // A separator stuck to the word (`a.o;`) ends the command there.
+            let word = t.trim_end_matches([';', '|', '&']);
+            if !word.is_empty() {
+                rest.push(word);
+            }
+            if word.len() != t.len() {
+                break;
+            }
+        }
         let (mut recursive, mut force) = (false, false);
-        for arg in &toks[i + 1..] {
+        for arg in &rest {
             if let Some(flags) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
                 recursive |= flags.contains('r');
                 force |= flags.contains('f');
@@ -40,7 +55,7 @@ pub fn catastrophic(cmd: &str) -> bool {
         if !(recursive && force) {
             continue;
         }
-        for arg in &toks[i + 1..] {
+        for arg in &rest {
             if arg.starts_with('-') {
                 continue;
             }
@@ -48,6 +63,7 @@ pub fn catastrophic(cmd: &str) -> bool {
             // trailing `/*`, `/.*` or `/.` (`~/*`, `"$HOME"/*`, `./*`).
             let target = normalize_target(arg);
             if matches!(target.as_str(), "~" | "*" | "." | "..")
+                || only_dots(&target)
                 || target.starts_with(['/', '\\'])
                 || is_drive_path(&arg.replace(['"', '\''], ""))
             {
@@ -56,6 +72,15 @@ pub fn catastrophic(cmd: &str) -> bool {
         }
     }
     find_deletes_root_or_home(&toks) || windows_destructive(&lower)
+}
+
+// A path made only of `.`, `..` and `~`: `../..`, `~/..`, `./..`.
+fn only_dots(target: &str) -> bool {
+    let comps: Vec<&str> = target
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty())
+        .collect();
+    !comps.is_empty() && comps.iter().all(|c| matches!(*c, "." | ".." | "~"))
 }
 
 // A shell word folded to the form the destructive-command checks compare:
