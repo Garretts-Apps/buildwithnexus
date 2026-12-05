@@ -14795,12 +14795,12 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
         )
     };
     // A record for the staged `paths`, written where bwn keeps them; its hash.
-    let record = |paths: &[&str], checks: Value, policy_checks: Value| {
+    let record = |paths: &[&str], checks: Value, policy_checks: Value, parent: Value| {
         let files: Vec<Value> = paths
             .iter()
             .map(|p| json!({"path": p, "blob": g(&["rev-parse", &format!(":{p}")])}))
             .collect();
-        let text = json!({"version": 1, "files": files, "checks": {"passed": checks, "report": ""},
+        let text = json!({"version": 1, "files": files, "parent": parent, "checks": {"passed": checks, "report": ""},
                           "verifier": null, "policy": {"source": "settings", "checks": policy_checks, "digest": "0"}})
         .to_string();
         let out = Command::new("sh")
@@ -14848,7 +14848,7 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
     std::fs::write(cwd.join("listed.txt"), "l").unwrap();
     std::fs::write(cwd.join("extra.txt"), "e").unwrap();
     g(&["add", "."]);
-    let h = record(&["listed.txt"], json!(true), passed.clone());
+    let h = record(&["listed.txt"], json!(true), passed.clone(), Value::Null);
     commit("bwn: one of two", &h);
     let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
     assert_eq!(code, Some(1), "{said}");
@@ -14861,7 +14861,7 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
     g(&["checkout", "-q", "-b", "unchecked"]);
     std::fs::write(cwd.join("u.txt"), "u").unwrap();
     g(&["add", "."]);
-    let h = record(&["u.txt"], json!(null), passed.clone());
+    let h = record(&["u.txt"], json!(null), passed.clone(), Value::Null);
     commit("bwn: unchecked", &h);
     let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
     assert_eq!(code, Some(0), "{said}");
@@ -14875,7 +14875,7 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
     g(&["checkout", "-q", "-b", "work"]);
     std::fs::write(cwd.join("b.txt"), "b").unwrap();
     g(&["add", "."]);
-    let h = record(&["b.txt"], json!(true), passed.clone());
+    let h = record(&["b.txt"], json!(true), passed.clone(), Value::Null);
     commit("bwn: add b", &h);
     g(&["checkout", "-q", "main"]);
     std::fs::write(cwd.join("a.txt"), "a").unwrap();
@@ -14898,4 +14898,64 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("checks pass on the merged result"), "{said}");
     assert!(cwd.join("b.txt").exists());
+
+    // (4) A merge the person already has in progress is theirs: a verified
+    // branch is refused up front, and their conflict is left as it is.
+    g(&["checkout", "-q", "-b", "fresh"]);
+    std::fs::write(cwd.join("fresh.txt"), "f").unwrap();
+    g(&["add", "fresh.txt"]);
+    let h = record(&["fresh.txt"], json!(true), passed.clone(), Value::Null);
+    commit("bwn: fresh", &h);
+    g(&["checkout", "-q", "main"]);
+    g(&["checkout", "-q", "-b", "theirs"]);
+    std::fs::write(cwd.join("base.txt"), "theirs").unwrap();
+    g(&["commit", "-q", "-am", "theirs"]);
+    g(&["checkout", "-q", "main"]);
+    std::fs::write(cwd.join("base.txt"), "ours").unwrap();
+    g(&["commit", "-q", "-am", "ours"]);
+    let merge = Command::new("git")
+        .args(["merge", "theirs"])
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the merge should conflict");
+    assert!(cwd.join(".git/MERGE_HEAD").exists());
+    let marked = std::fs::read_to_string(cwd.join("base.txt")).unwrap();
+    assert!(marked.contains("<<<<<<<"), "{marked}");
+    let (code, said) = bwn(&["bg", "merge", "fresh"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        cwd.join(".git/MERGE_HEAD").exists(),
+        "the person's merge was aborted: {said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("base.txt")).unwrap(),
+        marked
+    );
+    g(&["merge", "--abort"]);
+
+    // (5) A record belongs to the commit it was made for: copied onto an
+    // empty commit, or onto one with another parent, it doesn't verify.
+    g(&["checkout", "-q", "-b", "bound"]);
+    let parent = g(&["rev-parse", "HEAD"]);
+    std::fs::write(cwd.join("bound.txt"), "x").unwrap();
+    g(&["add", "bound.txt"]);
+    let h = record(&["bound.txt"], json!(true), passed.clone(), json!(parent));
+    commit("bwn: bound", &h);
+    let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
+    assert_eq!(code, Some(0), "{said}");
+    g(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        &format!("copied\n\nBwn-Evidence: {h}"),
+    ]);
+    let (code, said) = bwn(&["evidence", "verify", "HEAD"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "an empty commit with a copied record verified: {said}"
+    );
+    assert!(said.contains("parent"), "{said}");
 }

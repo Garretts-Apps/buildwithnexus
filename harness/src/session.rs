@@ -161,7 +161,17 @@ pub fn new_id() -> String {
 
 /// Where the transcript for `id` is (or will be) saved.
 pub fn path(id: &str) -> PathBuf {
-    dir().join(format!("{id}.json"))
+    // An id names a file in the sessions folder. One that could name another
+    // (`../x`, a path, a hidden name) names a file that never exists.
+    let plain = !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    dir().join(format!(
+        "{}.json",
+        if plain { id } else { "invalid-session-id" }
+    ))
 }
 
 // The id of the session this process is running — the same value the
@@ -1092,6 +1102,36 @@ pub fn take_resume_on_start() -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A session id comes from the command line (`sessions rm <id>`, `resume
+    // <id>`): it names a file in the sessions folder and nothing else.
+    #[test]
+    fn a_session_id_cannot_name_a_file_outside_the_sessions_folder() {
+        with_home(|| {
+            for id in [
+                "../x",
+                "../../etc/passwd",
+                "a/b",
+                "a\\b",
+                "..",
+                ".hidden",
+                "",
+                "x\0y",
+            ] {
+                let p = path(id);
+                assert_eq!(p.parent(), Some(dir().as_path()), "{id:?} -> {p:?}");
+                assert!(load(id).is_none(), "{id:?}");
+            }
+            // A removal of an outside file that is session-shaped finds nothing.
+            std::fs::create_dir_all(config::home()).unwrap();
+            let outside = config::home().join("x.json");
+            std::fs::write(&outside, "{}").unwrap();
+            assert!(remove("../x").is_err());
+            assert!(outside.exists());
+            // Real ids are unchanged.
+            assert_eq!(path("0001-abcd1234"), dir().join("0001-abcd1234.json"));
+        });
+    }
 
     fn with_home<T>(f: impl FnOnce() -> T) -> T {
         use std::sync::atomic::{AtomicU64, Ordering};

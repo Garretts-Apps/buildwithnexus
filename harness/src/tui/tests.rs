@@ -1255,6 +1255,30 @@ fn sanitize_terminal_marks_bidi_and_invisible_format_chars() {
     }
 }
 
+// Tag characters (which carry hidden ASCII), word joiners, the soft hyphen,
+// the Mongolian vowel separator and the grapheme joiner render as nothing:
+// text can hide in them, in a prompt or a tool preview. Marked like the
+// rest. Emoji's variation selector and ordinary text stay as they are.
+#[test]
+fn sanitize_terminal_marks_tag_characters_and_other_invisible_chars() {
+    let evil = "r\u{2060}m \u{E0041}\u{E0042}\u{E007F} a\u{00AD}b\u{180E}c\u{034F}d\u{2064}";
+    assert_eq!(
+        sanitize_terminal(evil),
+        "r<U+2060>m <U+E0041><U+E0042><U+E007F> a<U+00AD>b<U+180E>c<U+034F>d<U+2064>"
+    );
+    for ok in [
+        "caf\u{00E9} \u{0301}",
+        "\u{2764}\u{FE0F}",
+        "\u{1F680}",
+        "\u{0300}\u{0301}",
+    ] {
+        assert!(
+            matches!(sanitize_terminal(ok), std::borrow::Cow::Borrowed(_)),
+            "{ok:?}"
+        );
+    }
+}
+
 #[test]
 fn browse_items_neutralize_skill_and_mcp_text() {
     // /skills and /tools rows: a skill file's name and description, an

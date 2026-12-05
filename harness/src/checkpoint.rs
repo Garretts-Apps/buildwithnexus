@@ -719,12 +719,30 @@ fn inside_tree(target: &Path, cwd: &Path) -> bool {
     let Ok(root) = fs::canonicalize(cwd) else {
         return false;
     };
-    let real = fs::canonicalize(target).or_else(|_| {
-        let parent = target.parent().ok_or(std::io::ErrorKind::NotFound)?;
-        let name = target.file_name().ok_or(std::io::ErrorKind::NotFound)?;
-        fs::canonicalize(parent).map(|p| p.join(name))
-    });
-    real.is_ok_and(|r| r.starts_with(root))
+    // The real place `target` is, with symlinks followed as far as the path
+    // exists: its nearest existing ancestor, real, plus the names below it.
+    // A target whose folders aren't there yet is judged by where they would
+    // be made, not skipped.
+    let mut below: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = target;
+    let mut real = loop {
+        if let Ok(r) = fs::canonicalize(at) {
+            break r;
+        }
+        let Some(name) = at.file_name() else {
+            // `..` or the filesystem's end: nothing real to anchor on.
+            return false;
+        };
+        below.push(name.to_os_string());
+        match at.parent() {
+            Some(p) if !p.as_os_str().is_empty() => at = p,
+            _ => return false,
+        }
+    };
+    for name in below.into_iter().rev() {
+        real.push(name);
+    }
+    real.starts_with(root)
 }
 
 fn restore_one(cp: &Checkpoint) -> Result<(), String> {
@@ -733,7 +751,7 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         let target = write_target(&cp.path);
         let in_a_root = inside_tree(&target, &cp.cwd)
             || cp.root.as_deref().is_some_and(|r| inside_tree(&target, r));
-        if target.parent().is_some_and(Path::exists) && !in_a_root {
+        if !in_a_root {
             return Err(format!(
                 "cannot restore {}: it now resolves outside the working tree ({})",
                 cp.path.display(),
@@ -748,6 +766,17 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         write_atomic_mode(&target, cp.content.as_bytes(), mode)
             .map_err(|e| format!("cannot restore {}: {e}", cp.path.display()))?;
     } else if cp.path.symlink_metadata().is_ok() {
+        // Removing a file the agent made: through its folder, so that folder
+        // must still be inside the tree (it may have been swapped for a link).
+        let folder = cp.path.parent().unwrap_or(&cp.cwd);
+        if !(inside_tree(folder, &cp.cwd)
+            || cp.root.as_deref().is_some_and(|r| inside_tree(folder, r)))
+        {
+            return Err(format!(
+                "cannot restore {}: its folder now resolves outside the working tree",
+                cp.path.display()
+            ));
+        }
         fs::remove_file(&cp.path)
             .map_err(|e| format!("cannot remove {}: {e}", cp.path.display()))?;
     }
@@ -1341,6 +1370,44 @@ mod tests {
         let err = undo_latest(&d, &mut |_| true).unwrap_err();
         assert!(err.contains("outside the working tree"), "{err}");
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    // Found in review: the containment check was skipped when the link's
+    // target folder didn't exist yet, and a removal never checked its parent.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_a_dangling_link_and_a_swapped_parent_folder() {
+        let d = scratch("dangling");
+        let outside = scratch("dangling-target");
+        // (1) The file becomes a link to a path whose folders don't exist.
+        let file = d.join("notes.txt");
+        fs::write(&file, "original").unwrap();
+        record(&d, &file, "edit_file");
+        fs::remove_file(&file).unwrap();
+        let aim = outside.join("new/deeper/notes.txt");
+        std::os::unix::fs::symlink(&aim, &file).unwrap();
+        let err = undo_latest(&d, &mut |_| true).unwrap_err();
+        assert!(err.contains("outside the working tree"), "{err}");
+        assert!(!outside.join("new").exists(), "folders were made outside");
+        fs::remove_file(&file).unwrap();
+        // (2) A file the agent created: undo removes it. Its folder was
+        // swapped for a link out of the tree, where a file of that name sits.
+        let sub = d.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let made = sub.join("made.txt");
+        record(&d, &made, "write_file");
+        fs::write(&made, "agent").unwrap();
+        fs::remove_dir_all(&sub).unwrap();
+        std::os::unix::fs::symlink(&outside, &sub).unwrap();
+        fs::write(outside.join("made.txt"), "not yours").unwrap();
+        let err = undo_latest(&d, &mut |_| true).unwrap_err();
+        assert!(err.contains("outside the working tree"), "{err}");
+        assert_eq!(
+            fs::read_to_string(outside.join("made.txt")).unwrap(),
+            "not yours"
+        );
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&outside);
     }

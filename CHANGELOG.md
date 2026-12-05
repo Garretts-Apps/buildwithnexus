@@ -35,6 +35,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **`bg merge` is safer.** It refuses to start while you have a merge in
+  progress (it ran `git merge --abort` when its own merge failed, which
+  threw your conflict resolutions away). It also reads the branch as one
+  commit id and checks and merges that same commit, where it resolved the
+  name again for the merge.
+- **An evidence record belongs to the commit it was made for.** A record
+  now names the commit's parent, and `evidence verify` fails a commit with
+  another parent. Before, an empty commit carrying a copied `Bwn-Evidence`
+  trailer verified whenever the listed files still matched. Records from
+  earlier versions have no parent and verify as before.
+- **`/undo` can't write or delete outside the working tree.** The
+  containment check was skipped when a swapped-in link's target folders
+  didn't exist yet, and a removal never looked at its folder, which could be
+  a link out of the tree. Both now follow the path as far as it exists.
+- **A session id names a file in the sessions folder.** `sessions rm
+  ../x` could delete a session-shaped `x.json` outside it.
+- **`bg fetch` reads at most 1,000 records of up to 1 MiB each** from the
+  evidence branch of a runner, where it read them without limit.
+- **More invisible characters are shown, not hidden.** Tag characters
+  (which carry hidden ASCII), word joiners, the soft hyphen, the Mongolian
+  vowel separator and the grapheme joiner appear as `<U+XXXX>` in terminal
+  output, approval prompts and previews.
 - **More of the sensitive-path check, from a review.** A quoted value
   after `-g`, `--glob`, `--iglob`, `--include` or `--exclude` is a path
   filter the program expands, so it is checked (`rg -g '.a?s/**' KEY ~`).

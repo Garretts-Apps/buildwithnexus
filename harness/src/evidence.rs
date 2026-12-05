@@ -52,7 +52,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Write the record for `files` (path, staged blob or "-" when deleted)
 /// and return its hash, for the trailer.
-pub fn record(files: &[(String, String)]) -> Option<String> {
+pub fn record(files: &[(String, String)], parent: &str) -> Option<String> {
     let facts = FACTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -61,6 +61,10 @@ pub fn record(files: &[(String, String)]) -> Option<String> {
     let rec = json!({
         "version": 1,
         "time": crate::knowledge::chrono_now_iso(),
+        // The commit this one is made on (`none` for a first commit): a
+        // record copied onto another commit, or an empty one, names a
+        // parent that isn't that commit's.
+        "parent": parent,
         "files": files.iter().map(|(p, b)| json!({"path": p, "blob": b})).collect::<Vec<_>>(),
         "checks": {
             "passed": facts.checks_passed,
@@ -253,6 +257,16 @@ pub fn verify_detail(cwd: &Path, commit: &str) -> Result<(String, Checks), Strin
     }
     let rec: Value =
         serde_json::from_slice(&text).map_err(|e| format!("the record isn't JSON: {e}"))?;
+    if let Some(want) = rec["parent"].as_str() {
+        let got = git(cwd, &["rev-parse", "--verify", "-q", &format!("{commit}^")])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "none".into());
+        if got != want {
+            return Err(format!(
+                "{commit} isn't the commit this record was made for: its parent is {got}, the record's is {want}"
+            ));
+        }
+    }
     let files = rec["files"].as_array().ok_or("the record lists no files")?;
     for f in files {
         let p = f["path"].as_str().unwrap_or("");
