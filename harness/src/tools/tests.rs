@@ -334,6 +334,91 @@ fn risk_class_sees_mixed_case_manifests_and_ci_files() {
     }
 }
 
+// Found in review: a content search that starts at the home folder or the
+// root reads every credential store below it, though no path it names is
+// one. Names-only listings and searches inside a project are unaffected.
+#[cfg(unix)]
+#[test]
+fn a_content_search_from_home_or_root_is_a_sensitive_read() {
+    let cwd = Path::new("/project");
+    for c in [
+        "rg --hidden 'BEGIN OPENSSH' ~",
+        "grep -r PRIVATE ~",
+        "grep -rn PRIVATE /",
+        "egrep -R KEY ~",
+        "ag KEY ~",
+        "rg KEY ~/",
+        "rg -uuu KEY $HOME",
+    ] {
+        assert!(command_sensitive_path(c, cwd).is_some(), "{c}");
+    }
+    for c in [
+        "rg KEY src",
+        "rg KEY ~/project/src",
+        "grep PRIVATE ~/notes.txt",
+        "grep -r TODO .",
+        "find ~ -name 'k*'",
+        "ls -R ~/project",
+        "find / -name '*.so'",
+    ] {
+        assert!(command_sensitive_path(c, cwd).is_none(), "{c}");
+    }
+}
+
+// Found in review: `-c`, `-C` and `-G…` after a git subcommand are not the
+// global options that point git at another repository or config; only
+// before the subcommand are they dangerous.
+#[test]
+fn git_letter_flags_only_matter_before_the_subcommand() {
+    for c in [
+        "git blame -C src/main.rs",
+        "git log -Gcache",
+        "git diff -C",
+        "git log -n1 -c",
+        "git show -c HEAD",
+    ] {
+        assert!(is_readonly_command(c), "{c}");
+    }
+    for c in [
+        "git -c core.pager=x log",
+        "git -C ../other status",
+        "git --git-dir=x log",
+        "git log --output=out.txt",
+        "git diff -O orderfile --ext-diff",
+    ] {
+        assert!(!is_readonly_command(c), "{c}");
+    }
+}
+
+// Found in review: a recursive delete of the parent of the working folder,
+// or through an absolute path to the program, is as destructive as of the
+// root; a force flag and a path from different commands joined by `&&` are
+// not one command.
+#[test]
+fn catastrophic_sees_parents_and_absolute_rm_and_stops_at_a_separator() {
+    for c in [
+        "rm -rf ../..",
+        "rm -rf ~/..",
+        "rm -rf ..",
+        "rm -fr ./..",
+        "/bin/rm -rf ~",
+        "/usr/bin/rm -rf /home/u",
+        "rm -rf /",
+        "rm -rf ~",
+    ] {
+        assert!(catastrophic(c), "{c}");
+    }
+    for c in [
+        "rm -f a.o && cp -r src /dst",
+        "rm -f a.o; cp -r src /dst",
+        "rm -rf build && ls /tmp",
+        "rm -rf ./build",
+        "rm -rf node_modules",
+    ] {
+        assert!(!catastrophic(c), "{c}");
+    }
+}
+
 #[test]
 fn non_sensitive_paths() {
     for p in [

@@ -35,6 +35,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **A content search from your home folder or `/` is a sensitive read.**
+  `rg KEY ~`, `grep -r KEY /` and the like read every credential store
+  below the folder, though no path they name is one. They ask, as a read of
+  `~/.ssh` does. Names-only listings (`find`, `ls -R`) and searches inside a
+  project are not affected.
+- **Destructive-command check.** `rm -rf ../..`, `rm -rf ~/..` and
+  `/bin/rm -rf ~` now ask like `rm -rf ~`, and `rm -f a.o && cp -r src /dst`
+  no longer does: the check read the force flag from one command and the
+  path from the next.
+- **Read-only git commands with `-C`, `-c` or `-G…` after the subcommand**
+  (`git blame -C`, `git diff -C`, `git log -Gword`) are allowed in read-only
+  mode. Only the global `-c` and `-C` before the subcommand point git at
+  another repository or config.
 - **`bg merge` is safer.** It refuses to start while you have a merge in
   progress (it ran `git merge --abort` when its own merge failed, which
   threw your conflict resolutions away). It also reads the branch as one

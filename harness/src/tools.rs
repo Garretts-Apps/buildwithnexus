@@ -756,10 +756,17 @@ pub fn has_dangerous_flags(cmd: &str) -> bool {
     };
     let args = words.get(1..).unwrap_or_default();
     let flags = dangerous_flags_for(&bin);
+    // git's `-c` and `-C` are global options only before the subcommand;
+    // after it they are other flags (`blame -C`, `log -c`, `-Gcache`).
+    let mut seen_subcommand = false;
     for a in args {
         // `--` ends the options, except that find's expression follows it.
         if a.text == "--" && bin != "find" {
             break;
+        }
+        let after_git_subcommand = bin == "git" && seen_subcommand;
+        if bin == "git" && !a.text.starts_with('-') {
+            seen_subcommand = true;
         }
         // A glob or brace word can expand into a flag (`sort *` beside a file
         // named `-o`, `rg {--pre,./x}`) unless it starts with a literal
@@ -768,7 +775,9 @@ pub fn has_dangerous_flags(cmd: &str) -> bool {
             .pattern
             .is_some_and(|at| at == 0 || a.text.starts_with('-'));
         if (may_expand_to_flag && !flags.is_empty())
-            || flags.iter().any(|f| flag_matches(&a.text, f))
+            || flags.iter().any(|f| {
+                !(after_git_subcommand && matches!(*f, "-c" | "-C")) && flag_matches(&a.text, f)
+            })
             || (cfg!(windows) && bin == "sort" && is_windows_sort_output_switch(&a.text))
         {
             return true;
@@ -3776,7 +3785,16 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
     let home = crate::config::user_home().map(|h| h.to_string_lossy().into_owned());
     // A backslash-newline is a line continuation: the shell joins the lines.
     let joined = cmd.replace("\\\n", "");
-    for Piece { raw, quoted, prog } in command_pieces(&joined) {
+    let pieces = command_pieces(&joined);
+    // A recursive flag anywhere (`-r`, `-rn`, `-R`, `--recursive`), for the
+    // content search below.
+    let recursive_flag = pieces.iter().any(|p| {
+        let t: String = p.raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+        t == "--recursive"
+            || t == "--dereference-recursive"
+            || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains(['r', 'R']))
+    });
+    for Piece { raw, quoted, prog } in pieces {
         // `~/{.aws,x}/config` is two paths to the shell: each is checked.
         for raw in brace_variants(&raw) {
             let raw = raw.as_str();
@@ -3841,6 +3859,16 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
                 return Some(p);
             }
             if is_sensitive_for(&p, windows) {
+                return Some(p);
+            }
+            // A search of file contents that starts at the home folder or the
+            // root reads every credential store below it.
+            let searches_contents = matches!(prog.as_str(), "rg" | "ag" | "ack")
+                || (matches!(prog.as_str(), "grep" | "egrep" | "fgrep") && recursive_flag);
+            if searches_contents
+                && !windows
+                && (p == Path::new("/") || crate::config::user_home().is_some_and(|h| p == h))
+            {
                 return Some(p);
             }
             if globs && tok.contains(['*', '?', '[']) {
