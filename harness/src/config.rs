@@ -319,6 +319,13 @@ pub enum CheckSpec {
         /// matched against its path or its name. Left out: every change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         paths: Option<Vec<String>>,
+        /// For a project whose tests already fail: run the check when a turn
+        /// starts, and fail the turn only for failing tests that weren't
+        /// failing then. If the failing tests can't be told apart in the
+        /// output (pytest, unittest, cargo test and go test are read), the
+        /// check stays strict. Costs one more run of the check per turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_failures_only: Option<bool>,
     },
 }
 
@@ -342,6 +349,17 @@ impl CheckSpec {
 }
 
 impl CheckSpec {
+    /// Whether the check judges a turn by the failures it adds.
+    pub fn new_failures_only(&self) -> bool {
+        matches!(
+            self,
+            CheckSpec::Named {
+                new_failures_only: Some(true),
+                ..
+            }
+        )
+    }
+
     /// The globs naming the files this check is for; empty for every change.
     pub fn paths(&self) -> Vec<String> {
         match self {

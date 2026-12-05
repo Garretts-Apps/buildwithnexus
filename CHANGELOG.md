@@ -35,6 +35,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **A recursive delete of a named folder under the system temp folder
+  runs without asking** (`rm -rf /tmp/build`), where every absolute path
+  asked and ended headless runs early. The temp folder itself, patterns,
+  `..`, a path ended with a slash and any other absolute path still ask.
 - **A content search from your home folder or `/` is a sensitive read.**
   `rg KEY ~`, `grep -r KEY /` and the like read every credential store
   below the folder, though no path they name is one. They ask, as a read of
@@ -128,6 +132,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **`new_failures_only` on a check.** For a project whose tests already
+  fail: the check runs when a turn starts, and the turn fails only for
+  failing tests that weren't failing then. It reads pytest, unittest, cargo
+  test and go test output, and stays strict when it can't tell the failing
+  tests apart. Off by default; costs one more run of the check per turn.
 - **Threat models and attack tests as gates.** `"threat_model"` in
   `security_gates` has the model record the change's risks (each untrusted
   value, the attack, and a hostile test input) with a `threat_model` tool

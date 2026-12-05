@@ -30,6 +30,21 @@ runs for every change. The commit's evidence record names the checks that
 applied and a digest of the policy they came from (`buildwithnexus evidence
 verify <commit>` shows it).
 
+A project whose tests already fail can't pass a check, whatever a turn
+does. `"new_failures_only": true` on a check judges the turn by the failures
+it adds instead: bwn runs the check when the turn starts, keeps the tests it
+fails, and at the end fails the turn only for a failing test that wasn't
+failing then. The tests are read from the output of pytest (`FAILED
+path::test`), unittest (`FAIL: test (module.Class.test)`), cargo test and go
+test; if a failing run names no test, or the check can't be read that way,
+it stays strict, so the setting never turns a failure into a pass by
+guessing. A test the turn deletes stops failing and counts as fixed. It
+costs one more run of the check at the start of each turn.
+
+```json
+{ "checks": [{ "name": "tests", "command": "python -m pytest -q", "new_failures_only": true }] }
+```
+
 A check can be read from a scanner's report instead of its exit status:
 `"format": "sarif"` (SARIF 2.1.0) or `"json"` (a list of findings), with
 `"fail_on"` the lowest SARIF level that fails (`error` by default) and

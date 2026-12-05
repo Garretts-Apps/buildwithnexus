@@ -4778,6 +4778,8 @@ pub struct CheckPlan {
     review: bool,
     threat_model: bool,
     attack_tests: bool,
+    /// Labels of the checks with `new_failures_only`.
+    baseline: Vec<String>,
 }
 
 impl CheckPlan {
@@ -4795,6 +4797,11 @@ impl CheckPlan {
     /// with its hostile input, run by the project's checks.
     pub fn attack_tests(&self) -> bool {
         self.attack_tests
+    }
+
+    /// Whether any check judges a turn by the failures it adds.
+    pub fn has_baseline(&self) -> bool {
+        !self.baseline.is_empty()
     }
 
     /// Whether the plan has anything to run on a change: checks, gates or
@@ -4822,6 +4829,124 @@ impl CheckPlan {
 }
 
 // ── threat model and attack tests (`security_gates`) ─────────────────────────
+
+// ── checks that judge a turn by the failures it adds ────────────────────────
+
+// The failing tests each `new_failures_only` check had when the turn began,
+// by the check's label. A check with no entry is strict.
+static BASELINE: Mutex<
+    Option<std::collections::HashMap<String, std::collections::BTreeSet<String>>>,
+> = Mutex::new(None);
+
+fn baseline_for(label: &str) -> Option<std::collections::BTreeSet<String>> {
+    BASELINE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(label).cloned())
+}
+
+/// Forget the baseline, then run each `new_failures_only` check once and
+/// keep the tests it fails: what was already failing before this turn.
+pub fn record_baseline(plan: &CheckPlan, cwd: &Path) {
+    *BASELINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut found = std::collections::HashMap::new();
+    for c in plan
+        .checks
+        .iter()
+        .filter(|c| plan.baseline.contains(&c.label))
+    {
+        let Ok(cap) = shell_command(&c.cmd, cwd).and_then(|command| {
+            run_with_timeout_keeping(command, None, CHECK_TIMEOUT, BASELINE_KEEP, BASELINE_KEEP)
+        }) else {
+            continue;
+        };
+        if cap.timed_out {
+            continue;
+        }
+        if cap.code == Some(0) {
+            found.insert(c.label.clone(), std::collections::BTreeSet::new());
+            continue;
+        }
+        let ids = failing_test_ids(&format!("{}\n{}", cap.stdout, cap.stderr));
+        if !ids.is_empty() {
+            found.insert(c.label.clone(), ids);
+        }
+    }
+    *BASELINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+}
+
+// Enough of a test run's output to hold every failing test's name.
+const BASELINE_KEEP: usize = 2 << 20;
+
+/// The tests a run's output says failed, as names: pytest's `FAILED path::t`
+/// and `ERROR path` lines, unittest's `FAIL: t (m.C.t)` and `ERROR:` lines,
+/// cargo test's `test a::b ... FAILED` and go test's `--- FAIL: T`. Empty
+/// when the output names none, which is not the same as none failing.
+pub fn failing_test_ids(output: &str) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    for raw in output.lines() {
+        // Colour codes, which a runner may add.
+        let mut line = String::new();
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' && chars.peek() == Some(&'[') {
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                line.push(c);
+            }
+        }
+        let line = line.trim();
+        if let Some(rest) = line
+            .strip_prefix("FAILED ")
+            .or_else(|| line.strip_prefix("ERROR "))
+        {
+            let name = rest.split(" - ").next().unwrap_or(rest).trim();
+            // A test's path, with `::` for the test in it; a summary such as
+            // `FAILED (failures=2)` is not one.
+            if !name.contains(' ')
+                && (name.contains("::") || name.contains('/') || name.ends_with(".py"))
+            {
+                ids.insert(name.to_string());
+            }
+        } else if let Some(rest) = line
+            .strip_prefix("FAIL: ")
+            .or_else(|| line.strip_prefix("ERROR: "))
+        {
+            ids.insert(rest.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix("test ") {
+            if let Some(name) = rest.strip_suffix(" ... FAILED") {
+                ids.insert(name.trim().to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("--- FAIL: ") {
+            if let Some(name) = rest.split_whitespace().next() {
+                ids.insert(name.to_string());
+            }
+        }
+    }
+    ids
+}
+
+// A failing check whose failures were all failing when the turn began: a
+// note for the report, or None when the check is strict, names no failing
+// test, or has one that wasn't failing before.
+fn failures_predate_turn(label: &str, output: &str) -> Option<String> {
+    let before = baseline_for(label)?;
+    let now = failing_test_ids(output);
+    if now.is_empty() || !now.is_subset(&before) {
+        return None;
+    }
+    Some(format!(
+        "no new failures: {} test{} failed before this turn and still {}",
+        now.len(),
+        if now.len() == 1 { "" } else { "s" },
+        if now.len() == 1 { "does" } else { "do" }
+    ))
+}
 
 const THREAT_MODEL_DESCRIPTION: &str = "Before your first edit, record the security risks of \
     the change you are about to make: each untrusted value the new or changed code handles \
@@ -5310,6 +5435,11 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
             review: false,
             threat_model: false,
             attack_tests: false,
+            baseline: list
+                .iter()
+                .filter(|c| c.new_failures_only())
+                .map(|c| c.parts().0)
+                .collect(),
         },
         None => {
             let checks = detect_checks(cwd);
@@ -5331,6 +5461,7 @@ pub fn check_plan(cwd: &Path) -> CheckPlan {
                 review: false,
                 threat_model: false,
                 attack_tests: false,
+                baseline: Vec::new(),
             }
         }
     };
@@ -5850,8 +5981,14 @@ fn run_checks(checks: &[WorkCheck], cwd: &Path, required: bool) -> Outcome {
         if let Some(out) = c.report.as_ref().and_then(|r| r.output.as_ref()) {
             let _ = std::fs::remove_file(out);
         }
+        // A check that judges by new failures needs every failing test's name.
+        let keep = if baseline_for(&c.label).is_some() {
+            BASELINE_KEEP
+        } else {
+            CAPTURE_KEEP
+        };
         let cap = match shell_command(&c.cmd, cwd)
-            .and_then(|command| run_with_timeout(command, None, CHECK_TIMEOUT))
+            .and_then(|command| run_with_timeout_keeping(command, None, CHECK_TIMEOUT, keep, keep))
         {
             Ok(cap) => cap,
             Err(e) => {
@@ -5921,6 +6058,9 @@ fn run_checks(checks: &[WorkCheck], cwd: &Path, required: bool) -> Outcome {
         } else if cap.code == Some(0) {
             ran += 1;
             sections.push(format!("✓ {} passed (`{}`)", c.label, c.cmd));
+        } else if let Some(note) = failures_predate_turn(&c.label, &combined) {
+            ran += 1;
+            sections.push(format!("✓ {} passed: {note} (`{}`)", c.label, c.cmd));
         } else {
             ran += 1;
             any_fail = true;

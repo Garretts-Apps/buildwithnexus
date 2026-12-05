@@ -2728,6 +2728,10 @@ fn build_turn(
         st.tree_base = Some(crate::tree::take(cwd));
         st.check_plan = Some(tools::check_plan(cwd));
         tools::reset_threat_model();
+        if let Some(plan) = st.check_plan.as_ref().filter(|p| p.has_baseline()) {
+            // Which tests already fail, for checks that judge by new failures.
+            tools::record_baseline(plan, cwd);
+        }
         st.deps_base = Some(crate::tree::manifest_dependencies(cwd));
     }
     // From here the loop only appends to the transcript, except where it

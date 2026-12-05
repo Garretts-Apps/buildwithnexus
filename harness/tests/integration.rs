@@ -14721,6 +14721,55 @@ fn the_gates_and_endings_agree_with_each_other() {
     assert_eq!(cases, 84);
 }
 
+// `new_failures_only` on a check: a project whose tests already fail is
+// judged by the failures a turn adds. The check lists its failing tests; the
+// turn that leaves that list alone passes, the one that adds a test fails
+// (exit 7), and a check that names no failing test stays strict.
+#[test]
+fn a_check_can_judge_a_turn_by_the_failures_it_adds() {
+    let run = |before: &str, after: &str, check_body: &str, flag: bool| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        std::fs::write(cwd.join("failing.txt"), before).unwrap();
+        std::fs::write(cwd.join("check.sh"), check_body).unwrap();
+        let mut write_list = vec![tool_call("r", "read_file", json!({"path": "failing.txt"}))];
+        write_list.push(tool_call(
+            "w",
+            "write_file",
+            json!({"path": "failing.txt", "content": after}),
+        ));
+        write_list.extend((0..3).map(|_| finish("done")));
+        let (port, _) = serve_recording(write_list);
+        write_config(&home, "ollama", "auto", port);
+        let mut check = json!({"name": "tests", "command": "sh check.sh"});
+        if flag {
+            check["new_failures_only"] = json!(true);
+        }
+        add_user_setting(&home, "checks", json!([check]));
+        run_env(&home, &cwd, &["--json", "run", "update the list"], &[])
+    };
+    // The check prints pytest-style lines for what is in failing.txt.
+    let pytest = "[ -s failing.txt ] && { cat failing.txt; exit 1; }; exit 0\n";
+    let one = "FAILED tests/t.py::a - boom\n";
+    let two = "FAILED tests/t.py::a - boom\nFAILED tests/t.py::b - boom\n";
+    // Already failing before and after: strict fails, the flag passes.
+    let r = run(one, one.replace("boom", "again").as_str(), pytest, false);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    let r = run(one, one.replace("boom", "again").as_str(), pytest, true);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    assert!(
+        r.text_of("tool_result").contains("no new failures"),
+        "{}",
+        r.text_of("tool_result")
+    );
+    // A test that wasn't failing before fails the turn.
+    let r = run(one, two, pytest, true);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+    // A failure with no test named stays strict.
+    let r = run(one, one, "echo 'something broke'; exit 1\n", true);
+    assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
+}
+
 // A reply the model declined (stop reason `refusal`, OpenAI's
 // `content_filter`) ends the run as a failure at once, naming the refusal;
 // two empty replies end it as a failure too, even after the turn read
