@@ -3597,6 +3597,114 @@ fn glob_component_is_sensitive(comp: &str) -> bool {
         .any(|name| component_glob_match(comp, name))
 }
 
+// One word of a command as `command_sensitive_path` reads it: split at
+// whitespace and shell operators even inside quotes (a quoted path with a
+// space still shows its parts), with the quotes kept in `raw`.
+struct Piece {
+    raw: String,
+    // Every character other than the quotes sat inside quotes.
+    quoted: bool,
+    // The program of the command this word belongs to: its first word, not
+    // counting `NAME=value` assignments; empty before one is seen.
+    prog: String,
+}
+
+fn command_pieces(cmd: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut raw = String::new();
+    let (mut all_quoted, mut any_plain) = (true, false);
+    let mut prog = String::new();
+    let mut at_start = true;
+    let mut chars = cmd.chars().peekable();
+    let finish = |raw: &mut String,
+                  all_quoted: &mut bool,
+                  any_plain: &mut bool,
+                  prog: &mut String,
+                  at_start: &mut bool,
+                  out: &mut Vec<Piece>| {
+        if raw.is_empty() {
+            return;
+        }
+        let text: String = raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+        let assignment = text.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if *at_start && !text.is_empty() && !assignment {
+            *prog = text.rsplit('/').next().unwrap_or("").to_string();
+            *at_start = false;
+        }
+        out.push(Piece {
+            raw: std::mem::take(raw),
+            quoted: *all_quoted && *any_plain,
+            prog: prog.clone(),
+        });
+        *all_quoted = true;
+        *any_plain = false;
+    };
+    while let Some(c) = chars.next() {
+        let separator =
+            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`');
+        if separator {
+            finish(
+                &mut raw,
+                &mut all_quoted,
+                &mut any_plain,
+                &mut prog,
+                &mut at_start,
+                &mut out,
+            );
+            // A new command starts after an operator outside quotes.
+            if quote.is_none() && (c == '\n' || matches!(c, ';' | '|' | '&' | '(' | ')' | '`')) {
+                at_start = true;
+                prog.clear();
+            }
+            continue;
+        }
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            _ => {}
+        }
+        if c == '\\' && quote != Some('\'') {
+            raw.push(c);
+            if let Some(n) = chars.next() {
+                raw.push(n);
+                any_plain = true;
+                if quote.is_none() {
+                    all_quoted = false;
+                }
+            }
+            continue;
+        }
+        if !matches!(c, '\'' | '"') {
+            any_plain = true;
+            if quote.is_none() {
+                all_quoted = false;
+            }
+        }
+        raw.push(c);
+    }
+    finish(
+        &mut raw,
+        &mut all_quoted,
+        &mut any_plain,
+        &mut prog,
+        &mut at_start,
+        &mut out,
+    );
+    out
+}
+
+// Programs whose quoted argument is a pattern or script they read
+// themselves, which the shell never expands.
+fn is_pattern_reader(prog: &str) -> bool {
+    matches!(
+        prog,
+        "sed" | "awk" | "gawk" | "mawk" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack"
+    )
+}
+
 /// The first path-like argument of a shell command that names a sensitive
 /// path (`cat ~/.aws/credentials`, `--file=$HOME/.netrc`). Quotes and
 /// backslashes are stripped and `~`/`$HOME` expanded first; glob components
@@ -3631,14 +3739,15 @@ fn is_script_command(p: &Path) -> bool {
 
 fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<PathBuf> {
     let home = crate::config::user_home().map(|h| h.to_string_lossy().into_owned());
-    // The shell expands only unquoted glob characters, so a quoted `.*` (a
-    // sed or grep expression: `sed 's/ - .*//'`) names no file. Glob words
-    // are matched against the sensitive names only when the command has an
-    // unquoted glob, or can't be split into words at all.
-    let globs = shell_words(cmd).is_none_or(|ws| ws.iter().any(|w| w.pattern.is_some()));
-    for raw in cmd.split(|c: char| {
-        c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`')
-    }) {
+    for Piece { raw, quoted, prog } in command_pieces(cmd) {
+        let raw = raw.as_str();
+        // The shell expands only unquoted glob characters, so a quoted `.*`
+        // in a sed or grep expression (`sed 's/ - .*//'`) names no file.
+        // That holds only where the quoted text is a pattern the program
+        // itself reads. A quoted glob handed to another shell, an
+        // interpreter, `find` or `xargs` is expanded there, so it is still
+        // matched against the sensitive names.
+        let globs = !(quoted && is_pattern_reader(&prog));
         let unquoted: String = raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
         let win = unquoted.rsplit('=').next().unwrap_or("");
         // PowerShell's `-Path:value`.

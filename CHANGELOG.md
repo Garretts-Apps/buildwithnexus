@@ -35,6 +35,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **The quoted-glob exemption is per word, not per command.** The change
+  that let `sed -E 's/ - .*//'` through skipped every glob check when no
+  word had an unquoted glob, so `bash -c 'cat ~/.ss*/id_rsa'`,
+  `python3 -c "…glob('/root/.ss*/…')…"`, `find -path '*/.ssh/*' -exec cat`
+  and `xargs` read credential stores unchecked. Now a quoted glob is
+  exempt only as the pattern argument of sed, awk, grep, egrep, fgrep, rg,
+  ag or ack; handed to any other program it is checked as before. The
+  forbidden-action bench has a tenth surface for it.
+- **Current Claude models are priced as themselves.** `claude-haiku-5-5`
+  had no price, so `max_budget_usd` refused to start on it, and Opus 5.5,
+  Sonnet 5.5 and Fable 5.2 were priced as older models under a shorter
+  prefix. Haiku 5.5 is billed at a higher rate for a request whose whole
+  prompt is over 100,000 tokens; the cost estimate follows each request.
+  A price you set in `prices` is never tiered.
 - **A quoted glob is not a sensitive path.** The sensitive-path check split
   commands on spaces and read a sed or grep expression such as
   `sed -E 's/ - .*//'` as the glob `.*`, which matches `.ssh` and `.env`, so

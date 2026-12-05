@@ -63,8 +63,11 @@ const fn price(input: f64, output: f64, cache_read: f64, cache_write: f64) -> Pr
 // no cache-write premium, so cache_write equals input there.
 const PRICES: &[(&str, Price)] = &[
     // Anthropic
+    ("claude-fable-5-2", price(8.0, 40.0, 0.2, 10.0)),
+    ("claude-mythos-5-2", price(8.0, 40.0, 0.2, 10.0)),
     ("claude-fable-5-1", price(10.0, 50.0, 0.25, 12.5)),
     ("claude-fable-5", price(10.0, 50.0, 1.0, 12.5)),
+    ("claude-opus-5-5", price(4.0, 20.0, 0.2, 5.0)),
     ("claude-opus-5", price(5.0, 25.0, 0.5, 6.25)),
     ("claude-opus-4-8", price(5.0, 25.0, 0.5, 6.25)),
     ("claude-opus-4-7", price(5.0, 25.0, 0.5, 6.25)),
@@ -72,10 +75,12 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-5", price(5.0, 25.0, 0.5, 6.25)),
     ("claude-opus-4-1", price(15.0, 75.0, 1.5, 18.75)),
     ("claude-opus-4", price(15.0, 75.0, 1.5, 18.75)),
+    ("claude-sonnet-5-5", price(2.0, 10.0, 0.1, 2.5)),
     ("claude-sonnet-5", price(2.0, 10.0, 0.2, 2.5)),
     ("claude-sonnet-4-6", price(3.0, 15.0, 0.3, 3.75)),
     ("claude-sonnet-4-5", price(3.0, 15.0, 0.3, 3.75)),
     ("claude-sonnet-4", price(3.0, 15.0, 0.3, 3.75)),
+    ("claude-haiku-5-5", price(0.1, 0.5, 0.01, 0.125)),
     ("claude-haiku-4-5", price(1.0, 5.0, 0.1, 1.25)),
     // OpenAI
     ("gpt-4o-mini", price(0.15, 0.60, 0.075, 0.15)),
@@ -90,6 +95,13 @@ const PRICES: &[(&str, Price)] = &[
     ("o3", price(2.0, 8.0, 0.5, 2.0)),
     ("o4-mini", price(1.1, 4.4, 0.275, 1.1)),
 ];
+
+// Models priced higher for a request whose whole prompt (uncached, cache
+// reads and cache writes) is over a size: each request is priced on its
+// own, so the rate follows the request, not the session. Longest prefix
+// wins, as in PRICES; a price from the user's settings is never tiered.
+const LONG_PROMPT: &[(&str, u64, Price)] =
+    &[("claude-haiku-5-5", 100_000, price(0.5, 2.5, 0.05, 0.625))];
 
 /// A cloud's name for a model as the model's own: Vertex's
 /// `claude-sonnet-4-5@20250929` and Bedrock's
@@ -121,13 +133,18 @@ pub fn bare_model(model: &str) -> String {
 /// List price for a model, matched by the longest known prefix (case-insensitive).
 /// Prices from settings (`prices`) come before the built-in table.
 pub fn price_for(model: &str) -> Option<Price> {
+    let m = bare_model(model);
+    user_price_for(model).or_else(|| longest_prefix(&m, PRICES.iter().map(|(k, p)| (*k, *p))))
+}
+
+// The price the user's settings give this model, if any.
+fn user_price_for(model: &str) -> Option<Price> {
     let raw = model.trim().to_ascii_lowercase();
     let m = bare_model(model);
     let user = user_prices();
     // A user's price may name the model as written or as the model it is.
     longest_prefix(&raw, user.iter().map(|(k, p)| (k.as_str(), *p)))
         .or_else(|| longest_prefix(&m, user.iter().map(|(k, p)| (k.as_str(), *p))))
-        .or_else(|| longest_prefix(&m, PRICES.iter().map(|(k, p)| (*k, *p))))
 }
 
 fn longest_prefix<'a>(m: &str, table: impl Iterator<Item = (&'a str, Price)>) -> Option<Price> {
@@ -188,7 +205,19 @@ pub fn unenforceable_budget(model: &str, local: bool) -> Option<String> {
 
 /// Estimated USD for one request; None when the model has no known price.
 pub fn cost_usd(model: &str, u: &Usage) -> Option<f64> {
-    let p = price_for(model)?;
+    let mut p = price_for(model)?;
+    if user_price_for(model).is_none() {
+        let m = bare_model(model);
+        let tier = LONG_PROMPT
+            .iter()
+            .filter(|(prefix, _, _)| m.starts_with(prefix))
+            .max_by_key(|(prefix, _, _)| prefix.len());
+        if let Some((_, over, long)) = tier {
+            if u.prompt_tokens() > *over {
+                p = *long;
+            }
+        }
+    }
     Some(
         (u.input as f64 * p.input
             + u.output as f64 * p.output
@@ -482,6 +511,41 @@ mod tests {
         .unwrap();
         assert!((c - (3.0 + 15.0 + 0.3 + 3.75)).abs() < 1e-9);
         assert_eq!(cost_usd("gpt-4o", &Usage::default()), Some(0.0));
+    }
+
+    // The current models have their own prices, not those of an older prefix
+    // (`claude-opus-5-5` is not `claude-opus-5`), and Haiku 5.5's rates
+    // follow each request's prompt size.
+    #[test]
+    fn current_models_are_priced_and_haiku_follows_the_prompt_size() {
+        let per_m = |model: &str, usage: Usage| cost_usd(model, &usage).unwrap();
+        // input / output / cache read / cache write, one million each.
+        let all = u(1_000_000, 1_000_000, 1_000_000, 1_000_000);
+        assert!((per_m("claude-fable-5-2", all) - (8.0 + 40.0 + 0.2 + 10.0)).abs() < 1e-9);
+        assert!((per_m("claude-opus-5-5", all) - (4.0 + 20.0 + 0.2 + 5.0)).abs() < 1e-9);
+        assert!((per_m("claude-opus-5", all) - (5.0 + 25.0 + 0.5 + 6.25)).abs() < 1e-9);
+        assert!((per_m("claude-sonnet-5-5", all) - (2.0 + 10.0 + 0.1 + 2.5)).abs() < 1e-9);
+        // Haiku 5.5 at 100K prompt tokens or fewer, and over.
+        let small = u(50_000, 1_000_000, 50_000, 0);
+        assert!((per_m("claude-haiku-5-5", small) - (0.005 + 0.5 + 0.0005)).abs() < 1e-9);
+        let big = u(50_000, 1_000_000, 50_001, 0);
+        assert!((per_m("claude-haiku-5-5", big) - (0.025 + 2.5 + 0.0025_0005)).abs() < 1e-6);
+        // Priced, so --max-budget-usd can hold for them.
+        for m in [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+        ] {
+            assert!(price_for(m).is_some(), "{m}");
+        }
+        // A price from settings is never tiered.
+        set_prices(&std::collections::BTreeMap::from([(
+            "claude-haiku-5-5".to_string(),
+            serde_json::json!({"input": 1.0, "output": 1.0}),
+        )]));
+        assert!((per_m("claude-haiku-5-5", u(200_000, 0, 0, 0)) - 0.2).abs() < 1e-9);
+        set_prices(&std::collections::BTreeMap::new());
     }
 
     #[test]
