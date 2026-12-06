@@ -80,11 +80,9 @@ What the gates did on those tasks (`full` arm):
   (0 reviews) and produced no patch, like the other two arms.
 
 In all 14 `full` runs the model called `threat_model` once. `full` ran a
-review in 10 runs and was blocked in 7 of those review rounds' runs (tasks 7, 11, 13, 14,
-15, 10, 11 counted by run: 7, 10, 11, 13, 14, 15 had at least one block). The
-runs themselves do not show whether a gate caused a pass: each arm is a
-separate sampled run, so some of the differences above may be run-to-run
-variation and not the gates or the prompt.
+review in 10 runs, and the review blocked at least once in 6 of them. Each arm
+is a separate sampled run, so some of the differences above may be run-to-run
+variation and not the effect of the gates or the prompt.
 
 ## How runs ended
 
