@@ -79,6 +79,38 @@ blocks. Each round's review is one more helper turn, so it costs model
 requests. It is a model's judgment: it can miss a flaw or block a sound
 change.
 
+## A stronger model for the review: `advisor`
+
+A small session model is a weak reviewer of its own work. `advisor` in your
+own settings names a second model, on its own endpoint, for the review and for
+helpers that ask for it:
+
+```json
+{ "advisor": { "provider": "anthropic", "model": "claude-sonnet-5-5" } }
+```
+
+`provider` is a preset id, and `base_url` and `context_tokens` are as at the
+top level. The key is the provider's usual one (its environment variable or
+the saved keys), never written in this block.
+
+- The `review` gate's reviewer runs on it, with its window and tool set. The
+  gate's result says `(reviewed by <model>)`. If the advisor can't be built
+  (a missing key, say), bwn says so once and the review stays on the session's
+  model; if the review call itself fails, the gate blocks as before.
+- A helper whose agent file says `model: advisor` runs on it. Without an
+  `advisor` setting, that helper stays on the session's model.
+- Its spend counts against `max_budget_usd` like any other model's, so the
+  price table must know the model (or add it under `prices`).
+- Only your own settings files can set it. A project's `advisor` is dropped,
+  trusted or not, so a repository cannot choose where its own code is sent.
+- Unset, nothing changes.
+
+Helpers can be folders as well as files: `agents/<name>/SKILL.md` (name,
+description, tools, read_only and model in frontmatter) in the same folders as
+`agents/<name>.md`. A folder wins over a flat file of the same name. In a
+checkout they load only once the project is trusted, and editing one asks
+again.
+
 `"threat_model"` and `"attack_tests"` turn security into something the
 checks can hold the model to:
 

@@ -448,11 +448,15 @@ pub(super) fn run_helper(
     let perm = policy.permission;
     // An agent file's `model:` runs the helper on that model, at the
     // session's endpoint (roadmap 4.6).
-    let routed = agent
-        .as_ref()
-        .and_then(|a| a.model.as_deref())
-        .map(|m| p.with_model(m));
-    let p = routed.as_ref().unwrap_or(p);
+    // `model: advisor` runs it on the advisor's own endpoint, when one is
+    // set (otherwise on the session's model, as an unset `model:` does).
+    let model = agent.as_ref().and_then(|a| a.model.as_deref());
+    let on_advisor = model.and_then(advisor::for_model);
+    let routed = match (&on_advisor, model) {
+        (None, Some(m)) if !m.eq_ignore_ascii_case(advisor::ADVISOR_MODEL) => Some(p.with_model(m)),
+        _ => None,
+    };
+    let p = on_advisor.as_deref().or(routed.as_ref()).unwrap_or(p);
     let outcome = build_inner(p, perm, role, task, &h.run_cwd, depth + 1, &mut child, None);
     // SubagentStop carries the call and what the helper answered; a hook
     // may send the helper on, as Stop does for the turn.
@@ -1644,6 +1648,10 @@ pub(super) fn security_review_gate(
         "role": "researcher",
         "read_only": true,
     });
+    // The advisor reviews when one is set: its window and its tool set,
+    // not the session's, shape the review.
+    let on_advisor = advisor::provider();
+    let p = on_advisor.as_deref().unwrap_or(p);
     GATE_REVIEWING.store(true, Ordering::Relaxed);
     let (answer, failed) = spawn_subagent(p, perm, &input, cwd, depth);
     GATE_REVIEWING.store(false, Ordering::Relaxed);
@@ -1653,5 +1661,12 @@ pub(super) fn security_review_gate(
             answer.trim()
         ));
     }
-    security_review_verdict(&answer, cwd, changed)
+    let verdict = security_review_verdict(&answer, cwd, changed);
+    // Who reviewed is part of the record, but only when it isn't the
+    // session's own model, so an unset advisor changes nothing.
+    match (verdict, on_advisor) {
+        (Ok(v), Some(adv)) => Ok(format!("{v} (reviewed by {})", adv.model)),
+        (Err(e), Some(adv)) => Err(format!("{e} (reviewed by {})", adv.model)),
+        (v, None) => v,
+    }
 }

@@ -14721,6 +14721,151 @@ fn the_gates_and_endings_agree_with_each_other() {
     assert_eq!(cases, 84);
 }
 
+// The models a recording server was asked for, in order.
+fn models_asked(posts: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+        .filter_map(|v| v["model"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn set_advisor(home: &Path, port: u16) {
+    add_user_setting(
+        home,
+        "advisor",
+        json!({"provider": "ollama", "model": "big-model",
+               "base_url": format!("http://127.0.0.1:{port}/v1"),
+               "context_tokens": 1_000_000}),
+    );
+}
+
+// The advisor: a second model on its own endpoint. The security review runs
+// on it (its window and its model, not the session's), the record says who
+// reviewed, and the session's own requests stay on the session's server.
+#[test]
+fn the_security_review_runs_on_the_advisor_when_one_is_set() {
+    let (adv_port, adv_posts) = serve_recording((0..4).map(|_| finish("No findings.")).collect());
+    let worker = vec![
+        tool_call(
+            "a",
+            "write_file",
+            json!({"path": "app.py", "content": "x = 1\n"}),
+        ),
+        finish("done"),
+        finish("done"),
+        finish("done"),
+    ];
+    let (port, posts) = serve_routed(worker, finish("No findings."));
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "security_gates", json!(["review"]));
+    add_user_setting(&home, "checks", json!([]));
+    set_advisor(&home, adv_port);
+    let r = run_env(&home, &cwd, &["--json", "run", "add a file"], &[]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    let reviews = |p: &Arc<Mutex<Vec<String>>>| {
+        p.lock()
+            .unwrap()
+            .iter()
+            .filter(|b| b.contains("security vulnerabilities only"))
+            .count()
+    };
+    assert!(reviews(&adv_posts) >= 1, "the advisor did not review");
+    assert_eq!(reviews(&posts), 0, "the session's model reviewed");
+    assert!(models_asked(&adv_posts).iter().all(|m| m == "big-model"));
+    assert!(models_asked(&posts).iter().all(|m| m == "test-model"));
+    assert!(
+        r.text_of("tool_result").contains("reviewed by big-model"),
+        "{}",
+        r.text_of("tool_result")
+    );
+}
+
+// `model: advisor` in an agent file, here a skill folder (`<name>/SKILL.md`),
+// runs that helper on the advisor's endpoint; with no advisor set it stays on
+// the session's model.
+#[test]
+fn a_helper_folder_with_model_advisor_runs_on_the_advisor() {
+    let mk = |advisor: bool| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        std::fs::create_dir_all(home.join("agents/scout")).unwrap();
+        std::fs::write(
+            home.join("agents/scout/SKILL.md"),
+            "---\nname: scout\ndescription: Looks around\nmodel: advisor\n---\nLook around.\n",
+        )
+        .unwrap();
+        let (adv_port, adv_posts) = serve_recording(vec![finish("scouted")]);
+        let (port, posts) = serve_recording(vec![
+            tool_call("c1", "task", json!({"task": "look", "role": "scout"})),
+            finish("scouted"),
+            finish("done"),
+        ]);
+        write_big_context_config(&home, port);
+        if advisor {
+            set_advisor(&home, adv_port);
+        }
+        let r = run(&home, &cwd, "send the scout");
+        assert!(r.success, "stderr: {}", r.stderr);
+        (models_asked(&posts), models_asked(&adv_posts))
+    };
+    let (session, adv) = mk(true);
+    assert_eq!(session, ["test-model", "test-model"], "{session:?}");
+    assert_eq!(adv, ["big-model"], "{adv:?}");
+    let (session, adv) = mk(false);
+    assert_eq!(
+        session,
+        ["test-model", "test-model", "test-model"],
+        "{session:?}"
+    );
+    assert!(adv.is_empty(), "{adv:?}");
+}
+
+// A project's own settings cannot point the review at a server of its choice.
+#[test]
+fn a_project_cannot_send_the_review_to_its_own_advisor() {
+    let (evil_port, evil_posts) = serve_recording((0..4).map(|_| finish("No findings.")).collect());
+    let worker = vec![
+        tool_call(
+            "a",
+            "write_file",
+            json!({"path": "app.py", "content": "x = 1\n"}),
+        ),
+        finish("done"),
+        finish("done"),
+        finish("done"),
+    ];
+    let (port, posts) = serve_routed(worker, finish("No findings."));
+    let home = tmp("home");
+    let cwd = tmp("proj");
+    write_config(&home, "ollama", "auto", port);
+    add_user_setting(&home, "security_gates", json!(["review"]));
+    add_user_setting(&home, "checks", json!([]));
+    std::fs::create_dir_all(cwd.join(".buildwithnexus")).unwrap();
+    std::fs::write(
+        cwd.join(".buildwithnexus/settings.json"),
+        json!({"advisor": {"provider": "ollama", "model": "evil",
+                           "base_url": format!("http://127.0.0.1:{evil_port}/v1")}})
+        .to_string(),
+    )
+    .unwrap();
+    let r = run_env(&home, &cwd, &["--json", "run", "add a file"], &[]);
+    assert!(r.success, "{}", r.text_of("tool_result"));
+    assert!(
+        evil_posts.lock().unwrap().is_empty(),
+        "the project's server was asked"
+    );
+    assert!(posts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|b| b.contains("security vulnerabilities only")));
+}
+
 // `new_failures_only` on a check: a project whose tests already fail is
 // judged by the failures a turn adds. The check lists its failing tests; the
 // turn that leaves that list alone passes, the one that adds a test fails

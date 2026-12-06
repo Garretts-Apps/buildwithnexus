@@ -943,6 +943,7 @@ fn provider_or_onboard(opts: &CliOptions) -> Result<(Provider, Permission), Stri
     }
     let local = config::preset(&settings.provider).is_some_and(|p| p.local)
         || is_loopback_url(&provider.base_url);
+    agent::set_advisor(&settings);
     agent::set_max_parallel_helpers(settings.max_parallel_helpers.unwrap_or_else(|| {
         agent::default_parallel_helpers(local, provider::served_slots(&provider))
     }));

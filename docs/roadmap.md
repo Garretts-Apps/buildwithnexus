@@ -191,7 +191,7 @@ current documentation. Numbers in brackets are the sources listed below.
 |---|---|---|---|
 | Manual compaction | Shipped (`/compact`) | Copilot CLI, also automatic [3]; Codex (unverified) [9] | |
 | Compaction controls | Shipped (4.5: the `compaction` setting; untrusted labels survive it) | OpenCode `compaction.auto/keep/buffer` [6]; Claude Code summarizes from a checkpoint [11] | |
-| Model routing per role (helpers, compaction, review) | Partial: an agent file's `model:` routes its helper (4.6); compaction and review use the session model | Claude Code subagent `model:` [2]; Aider `--weak-model`, `--editor-model` [5]; OpenCode per-agent model [6] | Each route's endpoint in the startup check |
+| Model routing per role (helpers, compaction, review) | Partial: an agent file's `model:` routes its helper (4.6), and the `advisor` setting puts the `review` gate and any `model: advisor` helper on a second endpoint; compaction uses the session model | Claude Code subagent `model:` [2]; Aider `--weak-model`, `--editor-model` [5]; OpenCode per-agent model [6] | Each route's endpoint in the startup check |
 | Session branching | Partial: `/fork`, `/rewind`; no parent link or tree | Claude Code `/branch`, `--fork-session` [11]; Codex `codex fork` (unverified) [9] | A browsable tree is the gap |
 | Checkpoints and undo | Shipped | Claude Code `/rewind` [11]; Gemini CLI `/restore`, off by default [12] | Shell changes aren't checkpointed, as in Claude Code [11] |
 | Plugins: skills, hooks, MCP servers and agents as one unit | Shipped (4.6: `plugins` loads a folder's commands, skills, agents, hooks and MCP servers together; trust-gated) | Claude Code plugins [1]; Gemini CLI extensions [4]; Codex plugins [10] | Local and trust-gated; no marketplace |

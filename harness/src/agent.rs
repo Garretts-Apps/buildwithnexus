@@ -41,6 +41,8 @@ mod compact;
 pub use compact::set_compaction;
 use compact::*;
 
+mod advisor;
+pub use advisor::set_advisor;
 mod prompt_layers;
 mod safety_prompts;
 #[cfg(test)]

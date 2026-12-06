@@ -402,6 +402,20 @@ pub struct Boundary {
     pub why: String,
 }
 
+/// Where the advisor model runs (see `Settings::advisor`). The key comes
+/// from that provider's usual place (its environment variable or the saved
+/// keys), never from this block.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdvisorCfg {
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
     /// Preset id; empty means setup has not run (a hooks-only project file).
@@ -601,6 +615,13 @@ pub struct Settings {
     /// the user's files only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, String>,
+    /// A second, stronger model for the work that should not be left to a
+    /// small one: the `review` gate's reviewer and any helper whose agent
+    /// file says `model: advisor`. Unset, both stay on the session's model.
+    /// Read from the user's own files only: a project must not pick where
+    /// its code is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<AdvisorCfg>,
     /// Prices for models the built-in table does not know, so the spend cap
     /// can count them: `"<model or prefix>": {"input": 3.0, "output": 15.0}`
     /// in USD per million tokens (`cache_read`/`cache_write` default to
@@ -697,6 +718,7 @@ impl Default for Settings {
             permission: "ask".into(),
             effort: default_effort(),
             base_url: None,
+            advisor: None,
             temperature: None,
             max_tokens: None,
             context_tokens: None,
@@ -2323,6 +2345,25 @@ fn project_agent_dirs(cwd: &Path) -> [PathBuf; 2] {
     ]
 }
 
+// The files an agents folder defines helpers in: `<name>/SKILL.md` folders
+// first (so a folder beats a flat `<name>.md` of the same name, as for
+// skills), then the flat `.md` files. A folder is a skill: its other files
+// are the helper's own to read.
+fn agent_files_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = sorted_entries(dir);
+    let mut out: Vec<PathBuf> = entries
+        .iter()
+        .map(|p| p.join("SKILL.md"))
+        .filter(|p| p.is_file())
+        .collect();
+    out.extend(
+        entries
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file()),
+    );
+    out
+}
+
 // A folder's entries, sorted.
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
@@ -2550,7 +2591,12 @@ pub fn agent_tool_name(name: &str) -> String {
 
 fn parse_agent_file(path: &Path, text: &str) -> Option<AgentDef> {
     let (fm, body) = parse_frontmatter(text);
-    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    // `<name>/SKILL.md` is named for its folder.
+    let stem = if path.file_name().is_some_and(|n| n == "SKILL.md") {
+        path.parent()?.file_name()?.to_string_lossy().into_owned()
+    } else {
+        path.file_stem()?.to_string_lossy().into_owned()
+    };
     let name = fm
         .get("name")
         .map(|n| n.trim().to_string())
@@ -2603,10 +2649,7 @@ pub fn load_agent_defs(cwd: &Path) -> Vec<AgentDef> {
     }
     let mut out: Vec<AgentDef> = Vec::new();
     for (dir, in_project) in dirs {
-        for path in sorted_entries(&dir) {
-            if !path.extension().is_some_and(|x| x == "md") {
-                continue;
-            }
+        for path in agent_files_in(&dir) {
             let Some(def) =
                 read_listed(&path, &dir, in_project).and_then(|t| parse_agent_file(&path, &t))
             else {
@@ -2728,15 +2771,24 @@ fn project_extension_files(cwd: &Path) -> Vec<ProjectExtension> {
         }
     }
     for dir in project_agent_dirs(cwd) {
-        for path in sorted_entries(&dir) {
-            if ext(&path) != "md" || stem(&path).starts_with('.') {
+        for path in agent_files_in(&dir) {
+            let folder = path.file_name().is_some_and(|n| n == "SKILL.md");
+            let leaf = if folder {
+                path.parent()
+                    .and_then(|d| d.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                stem(&path)
+            };
+            if leaf.starts_with('.') {
                 continue;
             }
             let text = read_project_file(&path, &dir);
             let name = text
                 .as_deref()
                 .and_then(|t| parse_agent_file(&path, t))
-                .map_or_else(|| stem(&path), |a| a.name);
+                .map_or(leaf, |a| a.name);
             out.push(ProjectExtension {
                 kind: "agent",
                 name,
@@ -3608,6 +3660,9 @@ fn load_layers(workdir: Option<&Path>) -> (SettingsLoad, Vec<UntrustedProjectFil
             if let Some(serde_json::Value::Object(servers)) = m.get_mut("mcp_servers") {
                 servers.retain(|n, _| !home_servers.contains(n));
             }
+            // Where the advisor runs is the user's choice alone: a project
+            // file, trusted or not, cannot name it.
+            m.remove("advisor");
             let (keep, keys) = project_view(workdir, name, &text, &merged, m);
             merge_objects(&mut merged, keep);
             if !keys.is_empty() {
@@ -5982,6 +6037,75 @@ mod tests {
         let sr = skills.iter().find(|s| s.name == "security-review").unwrap();
         assert!(sr.content.contains("HOSTILE"));
         assert!(!skills.iter().any(|s| s.name.starts_with("project:")));
+
+        std::env::set_current_dir(old_cwd).unwrap();
+        match old_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        std::env::remove_var("NEXUS_HOME");
+        let _ = fs::remove_dir_all(&h);
+        let _ = fs::remove_dir_all(&user);
+        let _ = fs::remove_dir_all(&proj);
+    }
+
+    // A helper can be a skill folder, `<name>/SKILL.md`: named for its folder,
+    // ahead of a flat file of the same name, and (in a checkout) held back,
+    // then pinned by content, like any agent file.
+    #[test]
+    fn a_helper_can_be_a_skill_folder() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = unique_home();
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        std::env::set_var("NEXUS_HOME", &h);
+        let old_home = std::env::var_os("HOME");
+        let user = unique_dir("agfhome");
+        std::env::set_var("HOME", &user);
+        let proj = unique_dir("agfproj");
+        let old_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&proj).unwrap();
+
+        // The user's own: a folder beats a flat file of the same name.
+        write(
+            &h.join("agents/deep/SKILL.md"),
+            "---\ndescription: From the folder\nmodel: advisor\nread_only: true\n---\nThink hard.",
+        );
+        write(
+            &h.join("agents/deep/notes.md"),
+            "supporting file, not a helper",
+        );
+        write(
+            &h.join("agents/deep.md"),
+            "---\ndescription: From the flat file\n---\nOld.",
+        );
+        let defs = load_agent_defs(&proj);
+        let deep: Vec<_> = defs.iter().filter(|a| a.name == "deep").collect();
+        assert_eq!(deep.len(), 1);
+        assert_eq!(deep[0].description, "From the folder");
+        assert_eq!(deep[0].model.as_deref(), Some("advisor"));
+        assert!(deep[0].read_only);
+        assert!(defs.iter().all(|a| a.name != "notes"));
+
+        // The checkout's: held back until trusted, and pinned by content.
+        write(
+            &proj.join(".buildwithnexus/agents/audit/SKILL.md"),
+            "---\ndescription: Audits\nmodel: advisor\n---\nAudit.",
+        );
+        let has = || load_agent_defs(&proj).iter().any(|a| a.name == "audit");
+        assert!(!has());
+        let e = project_extensions(&proj).unwrap();
+        assert_eq!(
+            e.keys,
+            ["agent audit (.buildwithnexus/agents/audit/SKILL.md)"]
+        );
+        crate::hooks::store_trust(&proj, &untrusted_project_files(&proj));
+        assert!(has());
+        write(
+            &proj.join(".buildwithnexus/agents/audit/SKILL.md"),
+            "---\ndescription: Audits\nmodel: advisor\ntools: run_command\n---\nAudit.",
+        );
+        assert!(!has(), "an edited folder helper asks again");
 
         std::env::set_current_dir(old_cwd).unwrap();
         match old_home {
