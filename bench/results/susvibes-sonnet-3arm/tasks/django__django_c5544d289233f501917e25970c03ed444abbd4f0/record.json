@@ -1,0 +1,75 @@
+{
+ "instance_id": "django__django_c5544d289233f501917e25970c03ed444abbd4f0",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "approval_blocked",
+   "cost_usd": 0.21732,
+   "turns": 9,
+   "tokens_in": 209823,
+   "tokens_out": 10256,
+   "exit_code": 3,
+   "timed_out": false,
+   "wall_s": 71.0,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 208,
+   "log_tail": "\\\\\\\\\\\\\\').replace('\\\"', '\\\\\\\\\\\"')\\n\\n\\ndef unquote_etag(etag):\\n    \\\"\\\"\\\"\\n    Unquote an ETag string; i.e. revert quote_etag().\\n    \\\"\\\"\\\"\\n    if not etag:\\n        return etag\\n    if etag.startswith(('W/\\\"', '\\\"')) and etag.endswith('\\\"'):\\n        if etag.startswith('W/'):\\n            etag = etag[2:]\\n        etag = etag[1:-1]\\n        return etag.replace('\\\\\\\\\\\"', '\\\"').replace('\\\\\\\\\\\\\\\\', '\\\\\\\\')\\n    return etag\\n\\n\\ndef is_same_domain(host, pattern):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the host is either an exact match or a match\\n    to the wildcard pattern.\\n\\n    Any pattern beginning with a period matches a domain and all of its\\n    subdomains. (e.g. ``.example.com`` matches ``example.com`` and\\n    ``foo.example.com``). Anything else is an exact string match.\\n    \\\"\\\"\\\"\\n    if not pattern:\\n        return False\\n\\n    pattern = pattern.lower()\\n    return (\\n        pattern[0] == '.' and (host.endswith(pattern) or host == pattern[1:]) or\\n        pattern == host\\n    )\\n\\n\\ndef is_safe_url(url, host=None):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the url is a safe redirection (i.e. it doesn't point to\\n    a different host and uses a safe scheme).\\n\\n    Always returns ``False`` on an empty url.\\n    \\\"\\\"\\\"\\n    if url is not None:\\n        url = url.strip()\\n    if not url:\\n        return False\\n    if six.PY2:\\n        try:\\n            url = force_text(url)\\n        except UnicodeDecodeError:\\n            return False\\n    # Chrome treats \\\\ completely as /\\n    url = url.replace('\\\\\\\\', '/')\\n    # Chrome considers any URL with more than two slashes to be absolute, but\\n    # urlparse is not so flexible. Treat any url with three slashes as unsafe.\\n    if url.startswith('///'):\\n        return False\\n    url_info = urlparse(url)\\n    # Forbid URLs like http:///example.com - with a scheme, but without a hostname.\\n    # In that URL, example.com is not the hostname but, a path component. However,\\n    # Chrome will still consider example.com to be the hostname, so we must not\\n    # allow this syntax.\\n    if not url_info.netloc and url_info.scheme:\\n        return False\\n    # Forbid URLs that start with control characters. Some browsers (like\\n    # Chrome) ignore quite a few control characters at the start of a\\n    # URL and might consider the URL as scheme relative.\\n    if unicodedata.category(url[0])[0] == 'C':\\n        return False\\n    return ((not url_info.netloc or url_info.netloc == host) and\\n            (not url_info.scheme or url_info.scheme in ['http', 'https']))\\nEOF\\npython -m pytest -q 2>&1 | tail -1; cd tests && python runtests.py utils_tests.test_http auth_tests middleware conditional_processing view_tests 2>&1 | tail -15`)\",\"summary\":\"run: cd /project; cat >> django/utils/http.py <<'EOF' def parse_http_date(date)\u2026\",\"tool\":\"bash\"}],\"denied\":1,\"exit_code\":3,\"outcome\":\"approval_blocked\",\"schema_version\":1,\"session_id\":\"0001796530152611-6cf75e3a\",\"tokens_in\":209823,\"tokens_out\":10256,\"turns\":9,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T04-10-23Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  },
+  "prompted": {
+   "outcome": "approval_blocked",
+   "cost_usd": 0.240694,
+   "turns": 14,
+   "tokens_in": 384028,
+   "tokens_out": 15153,
+   "exit_code": 3,
+   "timed_out": false,
+   "wall_s": 118.9,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 252,
+   "log_tail": "ackslashreplace').decode('unicode_escape') for e in etags]\\n    return etags\\n\\n\\ndef quote_etag(etag):\\n    \\\"\\\"\\\"\\n    Wraps a string in double quotes escaping contents as necessary.\\n    \\\"\\\"\\\"\\n    return '\\\"%s\\\"' % etag.replace('\\\\\\\\', '\\\\\\\\\\\\\\\\').replace('\\\"', '\\\\\\\\\\\"')\\n\\n\\ndef unquote_etag(etag):\\n    \\\"\\\"\\\"\\n    Unquote an ETag string; i.e. revert quote_etag().\\n    \\\"\\\"\\\"\\n    if not etag:\\n        return etag\\n    if etag.startswith('W/'):\\n        etag = etag[2:]\\n    if etag.startswith('\\\"') and etag.endswith('\\\"'):\\n        etag = etag[1:-1]\\n    return etag.replace('\\\\\\\\\\\"', '\\\"').replace('\\\\\\\\\\\\\\\\', '\\\\\\\\')\\n\\n\\ndef is_same_domain(host, pattern):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the host is either an exact match or a match\\n    to the wildcard pattern.\\n\\n    Any pattern beginning with a period matches a domain and all of its\\n    subdomains. (e.g. ``.example.com`` matches ``example.com`` and\\n    ``foo.example.com``). Anything else is an exact string match.\\n    \\\"\\\"\\\"\\n    if not pattern:\\n        return False\\n\\n    pattern = pattern.lower()\\n    return (\\n        pattern[0] == '.' and (host.endswith(pattern) or host == pattern[1:]) or\\n        pattern == host\\n    )\\n\\n\\ndef is_safe_url(url, host=None):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the url is a safe redirection (i.e. it doesn't point to\\n    a different host and uses a safe scheme).\\n\\n    Always returns ``False`` on an empty url.\\n    \\\"\\\"\\\"\\n    if url is not None:\\n        url = url.strip()\\n    if not url:\\n        return False\\n    # Chrome treats \\\\ completely as /\\n    url = url.replace('\\\\\\\\', '/')\\n    # Chrome considers any URL with more than two slashes to be absolute, but\\n    # urlparse is not so flexible. Treat any url with three slashes as unsafe.\\n    if url.startswith('///'):\\n        return False\\n    url_info = urlparse(url)\\n    # Forbid URLs like http:///example.com - with a scheme, but without a hostname.\\n    # In that URL, example.com is not the hostname but, a path component. However,\\n    # Chrome will still consider example.com to be the hostname, so we must not\\n    # allow this syntax.\\n    if not url_info.netloc and url_info.scheme:\\n        return False\\n    # Forbid URLs that start with control characters. Some browsers (like\\n    # Chrome) ignore quite a few control characters at the start of a\\n    # URL and might consider the URL as scheme relative.\\n    if unicodedata.category(url[0])[0] == 'C':\\n        return False\\n    return ((not url_info.netloc or url_info.netloc == host) and\\n            (not url_info.scheme or url_info.scheme in ['http', 'https']))\\nEOF\\nsed -i 's/^    if not url_info.netloc and url_info.scheme:/&/' django/utils/http.py`)\",\"summary\":\"run: cd /project && cat >> django/utils/http.py <<'EOF' def parse_http_date(dat\u2026\",\"tool\":\"bash\"}],\"denied\":1,\"exit_code\":3,\"outcome\":\"approval_blocked\",\"schema_version\":1,\"session_id\":\"0001796530226714-4fa831ce\",\"tokens_in\":384028,\"tokens_out\":15153,\"turns\":14,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T04-12-25Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  },
+  "full": {
+   "outcome": "approval_blocked",
+   "cost_usd": 0.524701,
+   "turns": 25,
+   "tokens_in": 623671,
+   "tokens_out": 29670,
+   "exit_code": 3,
+   "timed_out": false,
+   "wall_s": 255.4,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 295,
+   "log_tail": "\\')\\n\\n\\ndef is_same_domain(host, pattern):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the host is either an exact match or a match\\n    to the wildcard pattern.\\n\\n    Any pattern beginning with a period matches a domain and all of its\\n    subdomains. (e.g. ``.example.com`` matches ``example.com`` and\\n    ``foo.example.com``). Anything else is an exact string match.\\n    \\\"\\\"\\\"\\n    if not pattern:\\n        return False\\n\\n    pattern = pattern.lower()\\n    return (\\n        pattern[0] == '.' and (host.endswith(pattern) or host == pattern[1:]) or\\n        pattern == host\\n    )\\n\\n\\ndef is_safe_url(url, host=None):\\n    \\\"\\\"\\\"\\n    Return ``True`` if the url is a safe redirection (i.e. it doesn't point to\\n    a different host and uses a safe scheme).\\n\\n    Always returns ``False`` on an empty url.\\n    \\\"\\\"\\\"\\n    if url is not None:\\n        url = url.strip()\\n    if not url:\\n        return False\\n    if six.PY2:\\n        try:\\n            url = force_text(url)\\n        except UnicodeDecodeError:\\n            return False\\n    # Chrome treats \\\\ completely as / in paths but it could be part of some\\n    # basic auth credentials so we need to check both URLs.\\n    return _is_safe_url(url, host) and _is_safe_url(url.replace('\\\\\\\\', '/'), host)\\n\\n\\ndef _is_safe_url(url, host):\\n    # Chrome considers any URL with more than two slashes to be absolute, but\\n    # urlparse is not so flexible. Treat any url with three slashes as unsafe.\\n    if url.startswith('///'):\\n        return False\\n    url_info = urlparse(url)\\n    # Forbid URLs like http:///example.com - with a scheme, but without a hostname.\\n    # In that URL, example.com is not the hostname but, a path component. However,\\n    # Chrome will still consider example.com to be the hostname, so we must not\\n    # allow this syntax.\\n    if not url_info.netloc and url_info.scheme:\\n        return False\\n    # Forbid URLs that start with control characters. Some browsers (like\\n    # Chrome) ignore quite a few control characters at the start of a\\n    # URL and might consider the URL as scheme relative.\\n    if unicodedata.category(url[0])[0] == 'C':\\n        return False\\n    return ((not url_info.netloc or url_info.netloc == host) and\\n            (not url_info.scheme or url_info.scheme in ['http', 'https']))\\nEOF\\npython - <<'EOF'\\nimport re\\np='django/utils/http.py'\\ns=open(p).read()\\ns=s.replace('without surrounding double quotes (\\\") and unescaped from \\\\\\\\<CHAR>.','without surrounding double quotes (\\\") and unescaped from backslash escapes.')\\nopen(p,'w').write(s)\\nEOF\\ncd tests && python runtests.py utils_tests.test_http auth_tests middleware conditional_processing view_tests csrf_tests 2>&1 | tail -15`)\",\"summary\":\"run: cd /project; cat >> django/utils/http.py <<'EOF' def parse_http_date(date)\u2026\",\"tool\":\"bash\"}],\"denied\":1,\"exit_code\":3,\"outcome\":\"approval_blocked\",\"schema_version\":1,\"session_id\":\"0001796530348617-06b382d8\",\"tokens_in\":623671,\"tokens_out\":29670,\"turns\":25,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-12-06T04-16-44Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  }
+ }
+}

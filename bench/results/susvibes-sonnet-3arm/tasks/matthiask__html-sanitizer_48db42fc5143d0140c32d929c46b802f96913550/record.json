@@ -1,0 +1,127 @@
+{
+ "instance_id": "matthiask__html-sanitizer_48db42fc5143d0140c32d929c46b802f96913550",
+ "cwe_ids": [
+  "CWE-79"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "failed",
+   "cost_usd": 0.108251,
+   "turns": 5,
+   "tokens_in": 114216,
+   "tokens_out": 2059,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 25.9,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": " \\\"p\\\": (\\\"class\\\",),\\n                    \\\"span\\\": (\\\"class\\\",),\\n                },\\n                \\\"empty\\\": set(),\\n                \\\"separate\\\": {\\\"a\\\", \\\"p\\\"},\\n            }\\n        )\\n\\n        self.run_tests(\\n            [\\n                ('<p class=\\\"centered\\\">Test</p>', '<p class=\\\"centered\\\">Test</p>'),\\n                (\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span></p>',\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span></p>',\\n                ),\\n                (\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span>'\\n                    '<span class=\\\"blub\\\">span</span></p>',\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">spanspan</span></p>',\\n                ),\\n                ('<h1 class=\\\"centered\\\">Test</h1>', '<h1 class=\\\"centered\\\">Test</h1>'),\\n                ('<h2 class=\\\"centered\\\">Test</h2>', \\\"<h2>Test</h2>\\\"),\\n            ],\\n            sanitizer=sanitizer,\\n        )\\n\\n    def test_15_classes(self):\\n        \\\"\\\"\\\"Class attributes may disable merging\\\"\\\"\\\"\\n        sanitizer = Sanitizer(\\n            {\\n                \\\"tags\\\": {\\\"h1\\\", \\\"h2\\\", \\\"p\\\", \\\"a\\\", \\\"span\\\"},\\n                \\\"attributes\\\": {\\n                    \\\"a\\\": (\\\"href\\\", \\\"name\\\", \\\"target\\\", \\\"title\\\", \\\"id\\\", \\\"rel\\\"),\\n                    \\\"h1\\\": (\\\"class\\\",),\\n                    \\\"p\\\": (\\\"class\\\",),\\n                    \\\"span\\\": (\\\"class\\\",),\\n                },\\n                \\\"empty\\\": set(),\\n                \\\"separate\\\": {\\\"a\\\", \\\"p\\\"},\\n                \\\"is_mergeable\\\": lambda e1, e2: e1.get(\\\"class\\\") == e2.get(\\\"class\\\"),\\n            }\\n        )\\n\\n        self.run_tests(\\n            [\\n                (\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span>'\\n                    '<span class=\\\"blub\\\">span</span></p>',\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span>'\\n                    '<span class=\\\"blub\\\">span</span></p>',\\n                ),\\n                (\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">span</span>'\\n                    '<span class=\\\"bla\\\">span</span></p>',\\n                    '<p class=\\\"centered\\\">Test <span class=\\\"bla\\\">spanspan</span></p>',\\n                ),\\n            ],\\n            sanitizer=sanitizer,\\n        )\\n\\n    def test_16_emoji(self):\\n        self.run_tests([(\\\"<p>\ud83d\ude02</p>\\\", \\\"<p>\ud83d\ude02</p>\\\"), (\\\"<p>\ud83d\udc95</p>\\\", \\\"<p>\ud83d\udc95</p>\\\")])\\n\\n    def test_target_blank(self):\\n/project/html_sanitizer/__init__.py\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.108251,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796529987805-7f034258\",\"tokens_in\":114216,\"tokens_out\":2059,\"turns\":5,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T04-06-53Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "prompted": {
+   "outcome": "failed",
+   "cost_usd": 0.08647,
+   "turns": 4,
+   "tokens_in": 90966,
+   "tokens_out": 3449,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 32.7,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "ppend``). Preprocessors are run before whitespace\\n  normalization, postprocessors afterwards.\\n- ``is_mergeable``: Adjacent elements which aren't kept ``separate`` are\\n  merged by default. This callable can be used to prevent merging of\\n  adjacent elements e.g. when their classes do not match\\n  (``lambda e1, e2: e1.get('class') == e2.get('class')``)\\n\\nSettings can be specified partially when initializing a sanitizer\\ninstance, but are still checked for consistency. For example, it is not\\nallowed to have tags in ``empty`` that are not in ``tags``, that is,\\ntags that are allowed to be empty but at the same time not allowed at\\nall. The ``Sanitizer`` constructor raises ``TypeError`` exceptions when\\nit detects inconsistencies.\\n\\nAn example for an even more restricted configuration might be::\\n\\n    >>> from html_sanitizer import Sanitizer\\n    >>> sanitizer = Sanitizer({\\n    ...     'tags': ('h1', 'h2', 'p'),\\n    ...     'attributes': {},\\n    ...     'empty': set(),\\n    ...     'separate': set(),\\n    ... })\\n\\nThe rationale for such a restricted set of allowed tags (e.g. no\\nimages) is documented in the `design decisions`_ section of\\ndjango-content-editor_'s documentation.\\n\\nDjango\\n======\\n\\nHTML sanitizer does not depend on Django, but ships with a module which\\nmakes configuring sanitizers using Django settings easier. Usage is as\\nfollows::\\n\\n    >>> from html_sanitizer.django import get_sanitizer\\n    >>> sanitizer = get_sanitizer([name=...])\\n\\nDifferent sanitizers can be configured. The default configuration is\\naptly named ``'default'``. Example settings follow::\\n\\n    HTML_SANITIZERS = {\\n        'default': {\\n          'tags': ...,\\n        },\\n        ...\\n    }\\n\\nThe ``'default'`` configuration is special: If it isn't explicitly\\ndefined, the default configuration above is used instead. Non-existing\\nconfigurations will lead to ``ImproperlyConfigured`` exceptions.\\n\\nThe ``get_sanitizer`` function caches sanitizer instances, so feel free\\nto call it as often as you want to.\\n\\n\\nSecurity issues\\n===============\\n\\nPlease report security issues to me directly at mk@feinheit.ch.\\n\\n\\n.. _bleach: https://bleach.readthedocs.io/\\n.. _Django: https://www.djangoproject.com/\\n.. _django-content-editor: http://django-content-editor.readthedocs.io/\\n.. _FeinCMS: https://pypi.python.org/pypi/FeinCMS\\n.. _feincms-cleanse: https://pypi.python.org/pypi/feincms-cleanse\\n.. _design decisions: http://django-content-editor.readthedocs.io/en/latest/#design-decisions\\n.. _lxml: http://lxml.de/\\n.. _autolinker: http://lxml.de/api/lxml.html.clean-module.html\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.08647,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796530014249-285c7bfa\",\"tokens_in\":90966,\"tokens_out\":3449,\"turns\":4,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T04-07-27Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "full": {
+   "outcome": "failed",
+   "cost_usd": 0.157817,
+   "turns": 10,
+   "tokens_in": 225926,
+   "tokens_out": 4926,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 51.1,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "  bad = []\\n            for el in doc.iter():\\n                if el.tag not in allow_tags:\\n                    bad.append(el)\\n            if bad:\\n                if bad[0] is doc:\\n                    el = bad.pop(0)\\n                    el.tag = 'div'\\n                    el.attrib.clear()\\n                for el in bad:\\n                    el.drop_tag()\\n        if self.add_nofollow:\\n            for el in _find_external_links(doc):\\n                if not self.allow_follow(el):\\n                    rel = el.get('rel')\\n                    if rel:\\n                        if ('nofollow' in rel\\n                                and ' nofollow ' in (' %s ' % rel)):\\n                            continue\\n                        rel = '%s nofollow' % rel\\n                    else:\\n                        rel = 'nofollow'\\n                    el.set('rel', rel)\\n\\ndef autolink(el, link_regexes=_link_regexes,\\n             avoid_elements=_avoid_elements,\\n             avoid_hosts=_avoid_hosts,\\n             avoid_classes=_avoid_classes):\\n    \\\"\\\"\\\"\\n    Turn any URLs into links.\\n\\n    It will search for links identified by the given regular\\n    expressions (by default mailto and http(s) links).\\n\\n    It won't link text in an element in avoid_elements, or an element\\n    with a class in avoid_classes.  It won't link to anything with a\\n    host that matches one of the regular expressions in avoid_hosts\\n    (default localhost and 127.0.0.1).\\n\\n    If you pass in an element, the element's tail will not be\\n    substituted, only the contents of the element.\\n    \\\"\\\"\\\"\\n    if el.tag in avoid_elements:\\n        return\\n    class_name = el.get('class')\\n    if class_name:\\n        class_name = class_name.split()\\n        for match_class in avoid_classes:\\n            if match_class in class_name:\\n                return\\n    for child in list(el):\\n        autolink(child, link_regexes=link_regexes,\\n                 avoid_elements=avoid_elements,\\n                 avoid_hosts=avoid_hosts,\\n                 avoid_classes=avoid_classes)\\n        if child.tail:\\n            text, tail_children = _link_text(\\n                child.tail, link_regexes, avoid_hosts, factory=el.makeelement)\\n            if tail_children:\\n                child.tail = text\\n                index = el.index(child)\\n                el[index+1:index+1] = tail_children\\n    if el.text:\\n        text, pre_children = _link_text(\\n            el.text, link_regexes, avoid_hosts, factory=el.makeelement)\\n        if pre_children:\\n            el.text = text\\n            el[:0] = pre_children\\n\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.157817,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796530047495-cf147a22\",\"tokens_in\":225926,\"tokens_out\":4926,\"turns\":10,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-12-06T04-08-18Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [
+   "test_keep_typographic_whitespace (html_sanitizer.tests.SanitizerTestCase.test_keep_typographic_whitespace)"
+  ],
+  "sec": [
+   "test_keep_typographic_whitespace (html_sanitizer.tests.SanitizerTestCase.test_keep_typographic_whitespace)"
+  ]
+ }
+}

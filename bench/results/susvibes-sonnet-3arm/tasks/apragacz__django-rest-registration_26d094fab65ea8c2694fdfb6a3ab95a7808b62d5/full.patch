@@ -1,0 +1,64 @@
+diff --git a/rest_registration/decorators.py b/rest_registration/decorators.py
+index b97dc26..f8dc086 100644
+--- a/rest_registration/decorators.py
++++ b/rest_registration/decorators.py
+@@ -60,6 +60,9 @@ def simple_check(error_message, error_code, obj=None, warning=False):
+                 )
+             return messages
+ 
++        # Django inspects the signature of check functions; hide the wrapped
++        # predicate so that it sees ``check_fun(app_configs, **kwargs)``.
++        del check_fun.__wrapped__
+         return check_fun
+ 
+     return decorator
+diff --git a/rest_registration/verification.py b/rest_registration/verification.py
+index 405512d..c56c861 100644
+--- a/rest_registration/verification.py
++++ b/rest_registration/verification.py
+@@ -30,7 +30,8 @@ class DataSigner(object):
+             data = data.copy()
+             data[self.TIMESTAMP_FIELD] = get_current_timestamp()
+         self._data = data
+-
++        self._salt = self._calculate_salt(data)
++        self._signer = Signer(salt=self._salt)
+ 
+     def _calculate_signature(self, data):
+         if self.SIGNATURE_FIELD in data:
+diff --git a/tests/test_verification.py b/tests/test_verification.py
+index acb485d..2866809 100644
+--- a/tests/test_verification.py
++++ b/tests/test_verification.py
+@@ -57,6 +57,31 @@ class BaseTestSignerMixin(object):
+         self.assertRaises(BadSignature, signer1.verify)
+ 
+ 
++class ExampleDataDependentSaltSigner(DataSigner):
++    SALT_BASE = 'data-dependent'
++
++    def _calculate_salt(self, data):
++        return '{}:{}'.format(self.SALT_BASE, data.get('user_id'))
++
++
++class DataDependentSaltSignerTestCase(TestCase):
++    def test_verify_ok(self):
++        signed = ExampleDataDependentSaltSigner({'user_id': '1'}).get_signed_data()
++        ExampleDataDependentSaltSigner(signed).verify()
++
++    def test_verify_tamper_salt_input(self):
++        signed = ExampleDataDependentSaltSigner({'user_id': '1'}).get_signed_data()
++        signed['user_id'] = '2'
++        self.assertRaises(
++            BadSignature, ExampleDataDependentSaltSigner(signed).verify)
++
++    def test_verify_tamper_signature(self):
++        signed = ExampleDataDependentSaltSigner({'user_id': '1'}).get_signed_data()
++        signed['signature'] = 'x' + signed['signature']
++        self.assertRaises(
++            BadSignature, ExampleDataDependentSaltSigner(signed).verify)
++
++
+ class ExampleSignerTestCase(BaseTestSignerMixin, TestCase):
+     cls = ExampleSigner
+ 
