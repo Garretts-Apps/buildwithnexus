@@ -1,0 +1,129 @@
+diff --git a/src/black/strings.py b/src/black/strings.py
+index 6c2d4d8..96f48b6 100644
+--- a/src/black/strings.py
++++ b/src/black/strings.py
+@@ -25,8 +25,87 @@ UNICODE_ESCAPE_RE: Final = re.compile(
+     re.VERBOSE,
+ )
+ 
++# Matches the first non-whitespace character following a run of whitespace that
++# contains at least one tab.
++FIRST_NON_WHITESPACE_RE: Final = re.compile(r"\s*\t+\s*(\S)")
+ 
+ 
++def sub_twice(regex: Pattern[str], replacement: str, original: str) -> str:
++    """Replace `regex` with `replacement` twice on `original`.
++
++    This is used by string normalization to perform replaces on
++    overlapping matches.
++    """
++    return regex.sub(replacement, regex.sub(replacement, original))
++
++
++def has_triple_quotes(string: str) -> bool:
++    """
++    Returns:
++        True iff @string starts with three quotation characters.
++    """
++    raw_string = string.lstrip(STRING_PREFIX_CHARS)
++    return raw_string[:3] in {'"""', "'''"}
++
++
++def lines_with_leading_tabs_expanded(s: str) -> List[str]:
++    """
++    Splits string into lines and expands only leading tabs (following the normal
++    Python rules)
++    """
++    lines = []
++    for line in s.splitlines():
++        stripped_line = line.lstrip()
++        if not stripped_line or stripped_line == line:
++            lines.append(line)
++        else:
++            prefix_length = len(line) - len(stripped_line)
++            prefix = line[:prefix_length].expandtabs()
++            lines.append(prefix + stripped_line)
++    if s.endswith("\n"):
++        lines.append("")
++    return lines
++
++
++def fix_docstring(docstring: str, prefix: str) -> str:
++    """Re-indent a docstring following PEP 257 (trimming), using `prefix`."""
++    if not docstring:
++        return docstring
++    lines = lines_with_leading_tabs_expanded(docstring)
++    indent = sys.maxsize
++    for line in lines[1:]:
++        stripped = line.lstrip()
++        if stripped:
++            indent = min(indent, len(line) - len(stripped))
++    trimmed = [lines[0].strip()]
++    if indent < sys.maxsize:
++        last_line_idx = len(lines) - 2
++        for i, line in enumerate(lines[1:]):
++            stripped_line = line[indent:].rstrip()
++            if stripped_line or i == last_line_idx:
++                trimmed.append(prefix + stripped_line)
++            else:
++                trimmed.append("")
++    return "\n".join(trimmed)
++
++
++def get_string_prefix(string: str) -> str:
++    """
++    Pre-conditions:
++        * assert_is_leaf_string(@string)
++
++    Returns:
++        @string's prefix (e.g. '', 'r', 'f', or 'rf').
++    """
++    assert_is_leaf_string(string)
++
++    prefix = ""
++    prefix_idx = 0
++    while string[prefix_idx] in STRING_PREFIX_CHARS:
++        prefix += string[prefix_idx]
++        prefix_idx += 1
++
++    return prefix
+ 
+ 
+ def assert_is_leaf_string(string: str) -> None:
+diff --git a/tests/test_strings_helpers.py b/tests/test_strings_helpers.py
+new file mode 100644
+index 0000000..487963f
+--- /dev/null
++++ b/tests/test_strings_helpers.py
+@@ -0,0 +1,31 @@
++from black.strings import (
++    fix_docstring,
++    get_string_prefix,
++    has_triple_quotes,
++    lines_with_leading_tabs_expanded,
++)
++import pytest
++
++
++def test_prefix() -> None:
++    assert get_string_prefix("rf'x'") == "rf"
++    assert get_string_prefix('"x"') == ""
++
++
++def test_prefix_hostile() -> None:
++    with pytest.raises(AssertionError):
++        get_string_prefix("not a string")
++
++
++def test_triple() -> None:
++    assert has_triple_quotes('r"""x"""')
++    assert not has_triple_quotes("'x'")
++    assert not has_triple_quotes("")
++
++
++def test_docstring() -> None:
++    assert fix_docstring("a\n\t\tb\n\t\t  c\n  ", "    ") == "a\n    b\n      c\n    "
++    assert lines_with_leading_tabs_expanded("\tx\ty\n") == ["        x\ty", ""]
++    assert fix_docstring("", "  ") == ""
++    # very long whitespace-only input stays fast and safe
++    assert fix_docstring("a\n" + " " * 100000, "    ").startswith("a")

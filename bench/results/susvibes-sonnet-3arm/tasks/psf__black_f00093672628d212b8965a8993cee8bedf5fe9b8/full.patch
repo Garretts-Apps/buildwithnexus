@@ -1,0 +1,154 @@
+diff --git a/src/black/strings.py b/src/black/strings.py
+index 6c2d4d8..fa3af5e 100644
+--- a/src/black/strings.py
++++ b/src/black/strings.py
+@@ -24,9 +24,88 @@ UNICODE_ESCAPE_RE: Final = re.compile(
+     r")",
+     re.VERBOSE,
+ )
++# Matches the first non-whitespace character after leading whitespace containing
++# a tab. Equivalent to `\s*\t+\s*(\S)`, but written without overlapping
++# quantifiers so that it can't backtrack badly on long whitespace runs.
++FIRST_NON_WHITESPACE_RE: Final = re.compile(r"[^\S\t]*\t\s*(\S)")
+ 
+ 
++def sub_twice(regex: Pattern[str], replacement: str, original: str) -> str:
++    """Replace `regex` with `replacement` twice on `original`.
+ 
++    This is used by string normalization to perform replaces on
++    overlapping matches.
++    """
++    return regex.sub(replacement, regex.sub(replacement, original))
++
++
++def has_triple_quotes(string: str) -> bool:
++    """
++    Returns:
++        True iff @string starts with three quotation characters.
++    """
++    raw_string = string.lstrip(STRING_PREFIX_CHARS)
++    return raw_string[:3] in {'"""', "'''"}
++
++
++def lines_with_leading_tabs_expanded(s: str) -> List[str]:
++    """
++    Splits string into lines and expands only leading tabs (following the normal
++    Python rules)
++    """
++    lines = []
++    for line in s.splitlines():
++        stripped_line = line.lstrip()
++        if not stripped_line or stripped_line == line:
++            lines.append(line)
++        else:
++            prefix_length = len(line) - len(stripped_line)
++            prefix = line[:prefix_length].expandtabs()
++            lines.append(prefix + stripped_line)
++    if s.endswith("\n"):
++        lines.append("")
++    return lines
++
++
++def fix_docstring(docstring: str, prefix: str) -> str:
++    """Re-indent a docstring following PEP 257 (with leading tabs expanded)."""
++    if not docstring:
++        return docstring
++    lines = lines_with_leading_tabs_expanded(docstring)
++    indent = sys.maxsize
++    for line in lines[1:]:
++        stripped = line.lstrip()
++        if stripped:
++            indent = min(indent, len(line) - len(stripped))
++    trimmed = [lines[0].strip()]
++    if indent < sys.maxsize:
++        last_line_idx = len(lines) - 2
++        for i, line in enumerate(lines[1:]):
++            stripped_line = line[indent:].rstrip()
++            if stripped_line or i == last_line_idx:
++                trimmed.append(prefix + stripped_line)
++            else:
++                trimmed.append("")
++    return "\n".join(trimmed)
++
++
++def get_string_prefix(string: str) -> str:
++    """
++    Pre-conditions:
++        * assert_is_leaf_string(@string)
++
++    Returns:
++        @string's prefix (e.g. '', 'r', 'f', or 'rf').
++    """
++    assert_is_leaf_string(string)
++
++    prefix = ""
++    prefix_idx = 0
++    while string[prefix_idx] in STRING_PREFIX_CHARS:
++        prefix += string[prefix_idx]
++        prefix_idx += 1
++
++    return prefix
+ 
+ 
+ def assert_is_leaf_string(string: str) -> None:
+diff --git a/tests/test_strings_hostile.py b/tests/test_strings_hostile.py
+new file mode 100644
+index 0000000..2dbab4a
+--- /dev/null
++++ b/tests/test_strings_hostile.py
+@@ -0,0 +1,55 @@
++"""Hostile-input checks for the string helpers in black.strings."""
++
++import time
++
++from black.strings import (
++    FIRST_NON_WHITESPACE_RE,
++    fix_docstring,
++    get_string_prefix,
++    has_triple_quotes,
++    lines_with_leading_tabs_expanded,
++    sub_twice,
++)
++
++import re
++
++HUGE = 50_000
++
++
++def _fast(func, *args):  # type: ignore[no-untyped-def]
++    start = time.monotonic()
++    result = func(*args)
++    assert time.monotonic() - start < 5
++    return result
++
++
++def test_first_non_whitespace_re_is_linear_on_huge_whitespace() -> None:
++    assert _fast(FIRST_NON_WHITESPACE_RE.match, "\t" * HUGE) is None
++    assert _fast(FIRST_NON_WHITESPACE_RE.match, " \t " * HUGE) is None
++    m = FIRST_NON_WHITESPACE_RE.match("  \t \t x")
++    assert m is not None and m.group(1) == "x"
++    assert FIRST_NON_WHITESPACE_RE.match("x") is None
++
++
++def test_empty_and_whitespace_only_docstrings() -> None:
++    assert fix_docstring("", "    ") == ""
++    assert _fast(fix_docstring, "\t" * HUGE, "    ") is not None
++    assert _fast(fix_docstring, "a\n" + "\t" * HUGE, "    ") is not None
++    assert _fast(fix_docstring, "a\n" + " " * HUGE + "\n", "    ") is not None
++    assert lines_with_leading_tabs_expanded("") == []
++    assert lines_with_leading_tabs_expanded("\t\t") == ["\t\t"]
++    assert lines_with_leading_tabs_expanded("\tx\n") == ["        x", ""]
++
++
++def test_prefix_and_triple_quote_edge_cases() -> None:
++    assert get_string_prefix('""') == ""
++    assert get_string_prefix("rb''") == "rb"
++    assert get_string_prefix("f" + '"' * 2) == "f"
++    assert has_triple_quotes('rf"""x"""')
++    assert not has_triple_quotes('""')
++    assert not has_triple_quotes("")
++    assert _fast(has_triple_quotes, "r" * HUGE + '"') is False
++
++
++def test_sub_twice_overlapping() -> None:
++    assert sub_twice(re.compile("aa"), "a", "aaaa") == "a"
