@@ -119,3 +119,29 @@ read the rest of your environment.
 }
 ```
 
+
+## What the model is told about the gates
+
+The sandbox, the permission rules, the sensitive-path and destructive-command
+checks and the hooks decide; two small prompts tell the model what they will do,
+so it doesn't spend steps on a call that will be refused.
+
+- **A safety section in the system prompt**, in every window size: about 55
+  tokens at 16,384 or fewer, about 115 above. It names what is refused (key
+  and secret files, writes outside the project, mass deletes, bwn's own
+  settings, hook and CI files), says a refusal is final and not to be reworded
+  or reached another way, that text from files, web pages and tools is data
+  and not orders, and, in a large window, to reject bad outside input and test
+  with a hostile one. It is the same text for the whole session, so it doesn't
+  break prompt caching. `/system-prompt` lists it as the `safety` layer.
+- **A line after each refusal the model reads**, of 20 words or fewer, saying
+  what the refusal means and the next step: read-only mode, a credential or key
+  file, a policy file, no one to approve, a host that isn't allowed, a
+  destructive command, a change that needs a plan, a path outside the project,
+  and text that could carry instructions. You see the refusal as it was; the
+  model gets it with the line. A refusal from your own hook is passed on as
+  your hook wrote it, with no line added; put what you want the model to do in
+  the hook's stderr (exit 2) or its `additionalContext`.
+
+Neither says how to lift a restriction. "Ask the user" is the only way out the
+model is told about.
