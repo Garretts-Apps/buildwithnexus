@@ -1,0 +1,224 @@
+diff --git a/rdiffweb/controller/page_login.py b/rdiffweb/controller/page_login.py
+index 4454cc7..70de006 100644
+--- a/rdiffweb/controller/page_login.py
++++ b/rdiffweb/controller/page_login.py
+@@ -31,6 +31,13 @@ from rdiffweb.tools.i18n import ugettext as _
+ logger = logging.getLogger(__name__)
+ 
+ 
++def _sanitize_redirect(value):
++    # Only accept local absolute paths. Reject protocol-relative URLs (`//host`, `/\\host`).
++    if value.startswith('/') and not value.startswith(('//', '/\\')):
++        return value
++    return '/'
++
++
+ class LoginForm(CherryForm):
+     login = StringField(
+         _('Username'),
+@@ -45,7 +52,7 @@ class LoginForm(CherryForm):
+     )
+     password = PasswordField(_('Password'), validators=[InputRequired()], render_kw={"placeholder": _('Password')})
+     # Sanitize the redirect URL to avoid Open Redirect
+-    redirect = HiddenField(default='/', filters=[lambda v: v if v.startswith('/') else '/'])
++    redirect = HiddenField(default='/', filters=[lambda v: _sanitize_redirect(v)])
+ 
+ 
+ class LoginPage(Controller):
+diff --git a/rdiffweb/controller/tests/test_security_tools.py b/rdiffweb/controller/tests/test_security_tools.py
+new file mode 100644
+index 0000000..a1812bf
+--- /dev/null
++++ b/rdiffweb/controller/tests/test_security_tools.py
+@@ -0,0 +1,67 @@
++# -*- coding: utf-8 -*-
++# rdiffweb, A web interface to rdiff-backup repositories
++# Copyright (C) 2012-2021 rdiffweb contributors
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <http://www.gnu.org/licenses/>.
++import rdiffweb.test
++
++
++class AuthFormTest(rdiffweb.test.WebCase):
++    def test_redirect_preserves_query_string(self):
++        # Given an unauthenticated user
++        # When requesting a page with a query string
++        self.getPage('/browse/?a=1&b=<x>')
++        # Then the redirect is relative to the login page and the URL is encoded
++        self.assertStatus('303 See Other')
++        self.assertHeaderItemValue('Location', self.baseurl + '/login/?redirect=%2Fbrowse%2F%3Fa%3D1%26b%3D%3Cx%3E')
++
++    def test_redirect_no_header_injection(self):
++        self.getPage('/browse/?a=%0d%0aX-Evil:1')
++        self.assertStatus('303 See Other')
++        self.assertNoHeader('X-Evil')
++
++    def test_login_redirect_sanitized(self):
++        # Given a login with a protocol-relative redirect
++        for redirect in ['//attacker.com', '/\\attacker.com', 'https://attacker.com']:
++            self.getPage(
++                '/login/', method='POST', body={'login': self.USERNAME, 'password': self.PASSWORD, 'redirect': redirect}
++            )
++            # Then the user is redirected to the root only
++            self.assertStatus('303 See Other')
++            self.assertHeaderItemValue('Location', self.baseurl + '/')
++
++
++class CsrfOriginTest(rdiffweb.test.WebCase):
++    login = True
++
++    def test_foreign_origin_rejected_for_state_changing_methods(self):
++        for method in ['POST', 'PUT', 'PATCH', 'DELETE']:
++            self.getPage('/', headers=[('Origin', 'http://evil.com')], method=method)
++            self.assertStatus(403)
++
++    def test_look_alike_origin_rejected(self):
++        base = 'http://%s:%s.evil.com' % (self.HOST, self.PORT)
++        self.getPage('/', headers=[('Origin', base)], method='POST')
++        self.assertStatus(403)
++
++    def test_matching_and_missing_origin_accepted(self):
++        base = 'http://%s:%s' % (self.HOST, self.PORT)
++        self.getPage('/', headers=[('Origin', base)], method='POST')
++        self.assertStatus(200)
++        self.getPage('/', method='POST')
++        self.assertStatus(200)
++
++    def test_session_cookie_samesite(self):
++        self.getPage('/')
++        self.assertIn('SameSite=Lax', self.assertHeader('Set-Cookie'))
+diff --git a/rdiffweb/tools/auth_form.py b/rdiffweb/tools/auth_form.py
+index 8b13789..12ca42c 100644
+--- a/rdiffweb/tools/auth_form.py
++++ b/rdiffweb/tools/auth_form.py
+@@ -1 +1,46 @@
++# -*- coding: utf-8 -*-
++# rdiffweb, A web interface to rdiff-backup repositories
++# Copyright (C) 2012-2021 rdiffweb contributors
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <http://www.gnu.org/licenses/>.
++from urllib.parse import urlencode
+ 
++import cherrypy
++
++SESSION_KEY = '_cp_username'
++
++
++def check_auth_form(login_url='/login/', session_key=SESSION_KEY):
++    """
++    Tool verifying the user is authenticated using the session. If not, the
++    user is redirected to the login page. The original URL (with query
++    string) is preserved into the `redirect` query parameter.
++    """
++    request = cherrypy.serving.request
++    # Without session, authentication cannot be verified.
++    if not request.config.get('tools.sessions.on', False):
++        raise cherrypy.HTTPError(403)
++
++    # Nothing to do if user is already authenticated.
++    if cherrypy.session.get(session_key):
++        return
++
++    # Redirect to login page, preserving the requested URL.
++    redirect = request.path_info
++    if request.query_string:
++        redirect += '?' + request.query_string
++    raise cherrypy.HTTPRedirect(login_url + '?' + urlencode({'redirect': redirect}))
++
++
++cherrypy.tools.auth_form = cherrypy.Tool('before_handler', check_auth_form, priority=71)
+diff --git a/rdiffweb/tools/security.py b/rdiffweb/tools/security.py
+index 8b13789..e1bed67 100644
+--- a/rdiffweb/tools/security.py
++++ b/rdiffweb/tools/security.py
+@@ -1 +1,68 @@
++# -*- coding: utf-8 -*-
++# rdiffweb, A web interface to rdiff-backup repositories
++# Copyright (C) 2012-2021 rdiffweb contributors
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <http://www.gnu.org/licenses/>.
++from urllib.parse import urlparse
+ 
++import cherrypy
++
++
++class CsrfAuth(cherrypy.Tool):
++    """
++    Tool mitigating CSRF attacks:
++     * Define `SameSite` attribute on cookies.
++     * Validate the `Origin` header for state-changing requests.
++    """
++
++    def __init__(self):
++        super().__init__('before_handler', self.check_origin, priority=71)
++
++    def _setup(self):
++        cherrypy.Tool._setup(self)
++        conf = self._merged_args()
++        cherrypy.serving.request.hooks.attach(
++            'before_finalize', self.set_samesite, priority=60, samesite=conf.get('samesite', 'Lax')
++        )
++
++    @staticmethod
++    def set_samesite(samesite='Lax'):
++        """
++        Make sure every cookie sent to the client has the SameSite attribute.
++        """
++        cookie = cherrypy.serving.response.cookie
++        for morsel in cookie.values():
++            if not morsel.get('samesite'):
++                morsel['samesite'] = samesite
++
++    @staticmethod
++    def check_origin(methods=('POST', 'PUT', 'PATCH', 'DELETE'), **kwargs):
++        """
++        Refuse state-changing requests where the Origin header doesn't match
++        the host the request was sent to.
++        """
++        request = cherrypy.serving.request
++        if request.method not in methods:
++            return
++        origin = request.headers.get('Origin')
++        if not origin:
++            return
++        # Compare the origin with the base of the current request.
++        parsed = urlparse(origin)
++        base = urlparse(cherrypy.url('/', base=request.base))
++        if (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc):
++            raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++
++
++cherrypy.tools.csrf = CsrfAuth()
