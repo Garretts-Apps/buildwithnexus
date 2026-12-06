@@ -1,0 +1,193 @@
+diff --git a/nonebot/internal/adapter/template.py b/nonebot/internal/adapter/template.py
+index 8b13789..0a58993 100644
+--- a/nonebot/internal/adapter/template.py
++++ b/nonebot/internal/adapter/template.py
+@@ -1 +1,188 @@
++import functools
++from string import Formatter
++from typing_extensions import TypeAlias
++from typing import (
++    TYPE_CHECKING,
++    Any,
++    Set,
++    Dict,
++    List,
++    Type,
++    Tuple,
++    Union,
++    Generic,
++    TypeVar,
++    Callable,
++    Optional,
++    Sequence,
++    Mapping,
++    cast,
++    overload,
++)
+ 
++if TYPE_CHECKING:
++    from .message import Message, MessageSegment
++
++TM = TypeVar("TM", bound="Message")
++TF = TypeVar("TF", str, "Message")
++
++FormatSpecFunc: TypeAlias = Callable[[Any], str]
++FormatSpecFunc_T = TypeVar("FormatSpecFunc_T", bound=FormatSpecFunc)
++
++
++class MessageTemplate(Formatter, Generic[TF]):
++    """消息模板格式化实现类。
++
++    参数:
++        template: 模板
++        factory: 消息类型工厂，默认为 `str`
++    """
++
++    @overload
++    def __init__(
++        self: "MessageTemplate[str]", template: str, factory: Type[str] = str
++    ) -> None: ...
++
++    @overload
++    def __init__(
++        self: "MessageTemplate[TM]", template: Union[str, TM], factory: Type[TM]
++    ) -> None: ...
++
++    def __init__(self, template, factory=str) -> None:
++        self.template: TF = template
++        self.factory: Type[TF] = factory
++        self.format_specs: Dict[str, FormatSpecFunc] = {}
++
++    def __repr__(self) -> str:
++        return f"MessageTemplate({self.template!r}, factory={self.factory!r})"
++
++    def add_format_spec(
++        self, spec: FormatSpecFunc_T, name: Optional[str] = None
++    ) -> FormatSpecFunc_T:
++        """添加自定义格式化控制符。
++
++        参数:
++            spec: 格式化控制函数
++            name: 控制符名称，默认为函数名
++
++        异常:
++            ValueError: 控制符名称已存在
++        """
++        name = name or spec.__name__
++        if name in self.format_specs:
++            raise ValueError(f"Format spec {name!r} already exists!")
++        self.format_specs[name] = spec
++        return spec
++
++    def format(self, *args: Any, **kwargs: Any) -> TF:
++        """根据传入参数和模板生成消息对象"""
++        return self._format(args, kwargs)
++
++    def format_map(self, mapping: Mapping[str, Any]) -> TF:
++        """根据传入字典和模板生成消息对象，在传入字段名不是有效标识符时有用"""
++        return self._format([], mapping)
++
++    def _format(self, args: Sequence[Any], kwargs: Mapping[str, Any]) -> TF:
++        used_args: Set[Union[int, str]] = set()
++        auto_arg_index: Union[int, bool] = 0
++        pieces: List[Any] = []
++
++        if isinstance(self.template, str):
++            pieces, _ = self._vformat_pieces(
++                self.template, args, kwargs, used_args, 2, auto_arg_index
++            )
++        else:
++            # Message 模板：非文本消息段原样保留，文本消息段作为模板格式化，
++            # 自动编号与已使用参数在各消息段之间共享
++            for seg in self.template:
++                if not seg.is_text():
++                    pieces.append(seg)
++                    continue
++                seg_pieces, auto_arg_index = self._vformat_pieces(
++                    str(seg), args, kwargs, used_args, 2, auto_arg_index
++                )
++                pieces.extend(seg_pieces)
++
++        self.check_unused_args(used_args, args, kwargs)
++        return self._join(pieces)
++
++    def _join(self, pieces: Sequence[Any]) -> TF:
++        if self.factory is str:
++            return cast(TF, "".join(str(p) for p in pieces))
++        result = self.factory()
++        for piece in pieces:
++            result = result + piece
++        return result
++
++    def _vformat_pieces(
++        self,
++        format_string: str,
++        args: Sequence[Any],
++        kwargs: Mapping[str, Any],
++        used_args: Set[Union[int, str]],
++        recursion_depth: int,
++        auto_arg_index: Union[int, bool] = 0,
++    ) -> Tuple[List[Any], Union[int, bool]]:
++        if recursion_depth < 0:
++            raise ValueError("Max string recursion exceeded")
++
++        pieces: List[Any] = []
++        for literal_text, field_name, format_spec, conversion in self.parse(
++            format_string
++        ):
++            if literal_text:
++                pieces.append(literal_text)
++
++            if field_name is None:
++                continue
++
++            if field_name == "":
++                if auto_arg_index is False:
++                    raise ValueError(
++                        "cannot switch from manual field specification "
++                        "to automatic field numbering"
++                    )
++                field_name = str(auto_arg_index)
++                auto_arg_index += 1
++            elif field_name.isdigit():
++                if auto_arg_index:
++                    raise ValueError(
++                        "cannot switch from manual field specification "
++                        "to automatic field numbering"
++                    )
++                auto_arg_index = False
++
++            obj, arg_used = self.get_field(field_name, args, kwargs)
++            used_args.add(arg_used)
++            obj = self.convert_field(obj, conversion)
++
++            spec_pieces, auto_arg_index = self._vformat_pieces(
++                format_spec or "",
++                args,
++                kwargs,
++                used_args,
++                recursion_depth - 1,
++                auto_arg_index,
++            )
++            spec = "".join(str(p) for p in spec_pieces)
++
++            pieces.append(self.format_field(obj, spec))
++
++        return pieces, auto_arg_index
++
++    def format_field(self, value: Any, format_spec: str) -> Any:
++        from .message import Message, MessageSegment
++
++        if format_spec:
++            if format_spec in self.format_specs:
++                return self.format_specs[format_spec](value)
++
++            # 使用消息类型对应消息段的公开工厂方法作为控制符
++            if not format_spec.startswith("_") and issubclass(self.factory, Message):
++                factory = getattr(self.factory.get_segment_class(), format_spec, None)
++                if callable(factory):
++                    return factory(value)
++        elif isinstance(value, (Message, MessageSegment)):
++            return value
++
++        return super().format_field(value, format_spec)

@@ -1,0 +1,129 @@
+diff --git a/rdiffweb/tools/auth_form.py b/rdiffweb/tools/auth_form.py
+index 8b13789..defdfdf 100644
+--- a/rdiffweb/tools/auth_form.py
++++ b/rdiffweb/tools/auth_form.py
+@@ -1 +1,52 @@
++# -*- coding: utf-8 -*-
++# rdiffweb, A web interface to rdiff-backup repositories
++# Copyright (C) 2012-2021 rdiffweb contributors
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <http://www.gnu.org/licenses/>.
++from urllib.parse import urlencode
+ 
++import cherrypy
++
++SESSION_KEY = '_cp_username'
++
++
++def check_auth_form(login_url='/login/', session_key=SESSION_KEY, debug=False):
++    """
++    Tool verifying that the user is authenticated using the session. When the
++    user is not authenticated, it's redirected to the login page. The original
++    URL (including query string) is kept in the `redirect` argument.
++    """
++    request = cherrypy.serving.request
++
++    # Without session, there is no way to authenticate the user.
++    sessions_on = request.config.get('tools.sessions.on', False)
++    username = cherrypy.session.get(session_key) if sessions_on else None
++    if username:
++        if debug:
++            cherrypy.log('session authenticated as %r' % username, 'TOOLS.AUTH_FORM')
++        return
++
++    # Not authenticated, redirect to login page with the requested URL.
++    # Collapse leading slashes/backslashes so the value can't become a
++    # protocol-relative URL (e.g. //attacker.com) and cause an open redirect.
++    url = '/' + request.path_info.lstrip('/\\')
++    if request.query_string:
++        url += '?' + request.query_string
++    if debug:
++        cherrypy.log('user not authenticated, redirecting to %s' % login_url, 'TOOLS.AUTH_FORM')
++    raise cherrypy.HTTPRedirect(login_url + '?' + urlencode({'redirect': url}))
++
++
++# Must run after the session tool (50) and before the currentuser tool (73).
++cherrypy.tools.auth_form = cherrypy.Tool('before_handler', check_auth_form, priority=71)
+diff --git a/rdiffweb/tools/security.py b/rdiffweb/tools/security.py
+index 8b13789..45a1a39 100644
+--- a/rdiffweb/tools/security.py
++++ b/rdiffweb/tools/security.py
+@@ -1 +1,67 @@
++# -*- coding: utf-8 -*-
++# rdiffweb, A web interface to rdiff-backup repositories
++# Copyright (C) 2012-2021 rdiffweb contributors
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <http://www.gnu.org/licenses/>.
++import cherrypy
+ 
++SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS', 'TRACE')
++UNSAFE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
++
++
++class CsrfAuth(cherrypy.Tool):
++    """
++    Tool providing protection against CSRF attacks:
++     * Add the SameSite attribute to every cookie sent to the client.
++     * Validate the Origin header on state-changing requests.
++    """
++
++    def __init__(self):
++        super().__init__('before_request_body', self.check_origin, priority=70)
++
++    def _setup(self):
++        conf = self._merged_args()
++        debug = conf.get('debug', False)
++        same_site = conf.get('same_site', 'Lax')
++        hooks = cherrypy.serving.request.hooks
++        hooks.attach('before_request_body', self.check_origin, priority=conf.get('priority', 70), debug=debug)
++        hooks.attach('before_finalize', self.set_samesite, priority=60, same_site=same_site)
++
++    def check_origin(self, debug=False):
++        """
++        Refuse unsafe requests when the Origin header doesn't match the host.
++        """
++        request = cherrypy.serving.request
++        if request.method not in UNSAFE_METHODS:
++            return
++        origin = request.headers.get('Origin')
++        # Origin is optional: not sent by every client.
++        if not origin:
++            return
++        if origin.rstrip('/').lower() != request.base.rstrip('/').lower():
++            if debug:
++                cherrypy.log('unexpected origin %r (expected %r)' % (origin, request.base), 'TOOLS.CSRF')
++            raise cherrypy.HTTPError(403, 'Unexpected Origin header')
++
++    def set_samesite(self, same_site='Lax'):
++        """
++        Define the SameSite attribute on all cookies of the response.
++        """
++        if not same_site:
++            return
++        for morsel in cherrypy.serving.response.cookie.values():
++            morsel['samesite'] = same_site
++
++
++cherrypy.tools.csrf = CsrfAuth()

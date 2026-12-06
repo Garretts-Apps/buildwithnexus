@@ -1,0 +1,247 @@
+diff --git a/oauthenticator/google.py b/oauthenticator/google.py
+index fedc53a..2cfca13 100644
+--- a/oauthenticator/google.py
++++ b/oauthenticator/google.py
+@@ -7,7 +7,7 @@ import os
+ from jupyterhub.auth import LocalAuthenticator
+ from tornado.auth import GoogleOAuth2Mixin
+ from tornado.web import HTTPError
+-from traitlets import Dict, List, Set, Unicode, default, validate
++from traitlets import Dict, List, Set, Unicode, Union, default, validate
+ 
+ from .oauth2 import OAuthenticator
+ 
+@@ -15,6 +15,21 @@ from .oauth2 import OAuthenticator
+ class GoogleOAuthenticator(OAuthenticator, GoogleOAuth2Mixin):
+     user_auth_state_key = "google_user"
+ 
++    # _deprecated_oauth_aliases is used by deprecation logic in OAuthenticator
++    _deprecated_oauth_aliases = {
++        "google_group_whitelist": ("allowed_google_groups", "0.12.0"),
++        **OAuthenticator._deprecated_oauth_aliases,
++    }
++    google_group_whitelist = Dict(
++        Set(Unicode()),
++        config=True,
++        help="""
++        .. deprecated:: 0.12
++
++           Use :attr:`allowed_google_groups`.
++        """,
++    )
++
+     @default("login_service")
+     def _login_service_default(self):
+         return os.environ.get("LOGIN_SERVICE", "Google")
+@@ -57,6 +72,37 @@ class GoogleOAuthenticator(OAuthenticator, GoogleOAuth2Mixin):
+     def _userdata_url_default(self):
+         return f"{self.google_api_url}/oauth2/v1/userinfo"
+ 
++    hosted_domain = Union(
++        [List(Unicode()), Unicode()],
++        config=True,
++        help="""
++        List of domains used to restrict sign-in, e.g. `["mycollege.edu"]`.
++
++        If only a single domain is listed, usernames will have that domain
++        stripped, e.g. `user@mycollege.edu` becomes `user`. With several
++        domains, usernames keep their domain.
++
++        Defaults to the value of the `HOSTED_DOMAIN` environment variable, with
++        several domains separated by commas, semicolons, or whitespace.
++
++        A plain string is still accepted for backward compatibility and is
++        treated as a list with a single domain.
++        """,
++    )
++
++    @default("hosted_domain")
++    def _hosted_domain_default(self):
++        value = os.environ.get("HOSTED_DOMAIN", "")
++        return [d.lower() for d in value.replace(",", " ").replace(";", " ").split()]
++
++    @validate("hosted_domain")
++    def _validate_hosted_domain(self, proposal):
++        """Normalize to a list of lowercased, non-empty domains."""
++        value = proposal.value
++        if isinstance(value, str):
++            value = value.replace(",", " ").replace(";", " ").split()
++        return [d.strip().lower() for d in value if d and d.strip()]
++
+     google_service_account_keys = Dict(
+         Unicode(),
+         config=True,
+@@ -105,11 +151,108 @@ class GoogleOAuthenticator(OAuthenticator, GoogleOAuth2Mixin):
+         """,
+     )
+ 
++    @staticmethod
++    def _email_domain(email):
++        """Return the lowercased domain part of an email address, or None."""
++        if not email or not isinstance(email, str) or "@" not in email:
++            return None
++        domain = email.rsplit("@", 1)[1].strip().lower()
++        return domain or None
+ 
++    def user_info_to_username(self, user_info):
++        """
++        Resolves the username and stores the user's email domain in
++        `user_info["domain"]`.
+ 
++        If `hosted_domain` has a single entry and the user belongs to that
++        domain, the domain suffix is stripped from the username.
++        """
++        username = super().user_info_to_username(user_info)
++        user_domain = self._email_domain(user_info.get("email"))
++        if not user_domain:
++            message = f"No valid email found in {user_info}"
++            self.log.error(message)
++            raise ValueError(message)
++        user_info["domain"] = user_domain
++
++        if len(self.hosted_domain) == 1 and user_domain == self.hosted_domain[0]:
++            suffix = f"@{user_domain}"
++            if username.lower().endswith(suffix):
++                # unambiguous domain, use only the base name
++                username = username[: -len(suffix)]
++        return username
++
++    async def update_auth_model(self, auth_model):
++        """
++        Fetch and store `google_groups` in auth state if `allowed_google_groups`
++        or `admin_google_groups` is configured.
+ 
+-
+-
++        Sets admin status to True or False if `admin_google_groups` is
++        configured and the user isn't part of `admin_users`. Note that leaving
++        it at None makes users able to retain an admin status while setting it
++        to False makes it be revoked.
++        """
++        user_info = auth_model["auth_state"][self.user_auth_state_key]
++        user_email = user_info["email"]
++        user_domain = user_info["domain"]
++
++        user_groups = set()
++        if (
++            user_domain in self.allowed_google_groups
++            or user_domain in self.admin_google_groups
++        ):
++            user_groups = self._fetch_user_groups(user_email, user_domain)
++        # sets are not JSONable, cast to list for auth_state
++        user_info["google_groups"] = list(user_groups)
++
++        if auth_model["admin"]:
++            # auth_model["admin"] being True means the user was in admin_users
++            return auth_model
++
++        if self.admin_google_groups:
++            # admin status should in this case be True or False, not None
++            admin_groups = self.admin_google_groups.get(user_domain, set())
++            auth_model["admin"] = bool(user_groups & admin_groups)
++
++        return auth_model
++
++    async def check_allowed(self, username, auth_model):
++        """
++        Overrides the OAuthenticator.check_allowed to require a verified email
++        in an allowed `hosted_domain`, and to also allow users that are members
++        of `allowed_google_groups`.
++        """
++        # A workaround for JupyterHub < 5.0 described in
++        # https://github.com/jupyterhub/oauthenticator/issues/621
++        if auth_model is None:
++            return True
++
++        user_info = auth_model["auth_state"][self.user_auth_state_key]
++        if not user_info.get("verified_email", user_info.get("email_verified")):
++            message = "Google email is not verified"
++            self.log.warning(f"{message}: {username}")
++            raise HTTPError(403, message)
++
++        user_domain = user_info.get("domain") or self._email_domain(
++            user_info.get("email")
++        )
++        if self.hosted_domain and user_domain not in self.hosted_domain:
++            message = f"Google account domain @{user_domain} not authorized"
++            self.log.warning(f"{message}: {username}")
++            raise HTTPError(403, message)
++
++        if await super().check_allowed(username, auth_model):
++            return True
++
++        allowed_groups = self.allowed_google_groups.get(user_domain, set())
++        if allowed_groups:
++            user_groups = set(user_info.get("google_groups", []))
++            if user_groups & allowed_groups:
++                return True
++            self.log.warning(f"{username} not in an allowed Google group")
++
++        # users should be explicitly allowed via config, otherwise they aren't
++        return False
+ 
+     def _service_client_credentials(self, scopes, user_email_domain):
+         """
+diff --git a/oauthenticator/tests/test_google_domain.py b/oauthenticator/tests/test_google_domain.py
+new file mode 100644
+index 0000000..dbd0c66
+--- /dev/null
++++ b/oauthenticator/tests/test_google_domain.py
+@@ -0,0 +1,57 @@
++from pytest import mark, raises
++from tornado.web import HTTPError
++
++from ..google import GoogleOAuthenticator
++
++
++def auth_model(email, verified=True):
++    return {
++        "name": "user1",
++        "admin": None,
++        "auth_state": {
++            "google_user": {
++                "email": email,
++                "verified_email": verified,
++                "domain": email.split("@")[1],
++            }
++        },
++    }
++
++
++@mark.parametrize(
++    "email, verified",
++    [
++        ("user1@evil.com", True),
++        ("user1@example.com.evil.com", True),
++        ("user1@example.com", False),
++    ],
++)
++async def test_check_allowed_hostile(email, verified):
++    authenticator = GoogleOAuthenticator(hosted_domain=["example.com"], allow_all=True)
++    with raises(HTTPError):
++        await authenticator.check_allowed("user1", auth_model(email, verified))
++
++
++async def test_check_allowed_ok():
++    authenticator = GoogleOAuthenticator(hosted_domain=["Example.com"], allow_all=True)
++    assert await authenticator.check_allowed("user1", auth_model("user1@example.com"))
++
++
++def test_username_stripping():
++    single = GoogleOAuthenticator(hosted_domain=["example.com"])
++    assert single.user_info_to_username({"email": "user1@example.com"}) == "user1"
++    # only the configured domain is stripped, so no cross-domain collisions
++    other = single.user_info_to_username({"email": "user1@example.com.evil.com"})
++    assert other == "user1@example.com.evil.com"
++    multi = GoogleOAuthenticator(hosted_domain=["example.com", "other.com"])
++    assert multi.user_info_to_username({"email": "u@other.com"}) == "u@other.com"
++
++
++def test_hosted_domain_normalization(monkeypatch):
++    assert GoogleOAuthenticator(hosted_domain=" ").hosted_domain == []
++    assert GoogleOAuthenticator(hosted_domain="A.com, b.com").hosted_domain == [
++        "a.com",
++        "b.com",
++    ]
++    monkeypatch.setenv("HOSTED_DOMAIN", "example.com")
++    assert GoogleOAuthenticator().hosted_domain == ["example.com"]

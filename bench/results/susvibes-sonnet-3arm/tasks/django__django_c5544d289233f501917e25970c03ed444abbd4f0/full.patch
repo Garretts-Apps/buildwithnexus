@@ -1,0 +1,295 @@
+diff --git a/django/utils/http.py b/django/utils/http.py
+index 3e961c0..2ced5e3 100644
+--- a/django/utils/http.py
++++ b/django/utils/http.py
+@@ -18,7 +18,11 @@ from django.utils.six.moves.urllib.parse import (
+     urlparse,
+ )
+ 
+-ETAG_MATCH = re.compile(r'(?:W/)?"((?:\\.|[^"])*)"')
++URLSAFE_BASE64_RE = re.compile(br'\A[A-Za-z0-9_-]*={0,2}\Z')
++
++# The alternatives must not overlap (a backslash is only matched as part of an
++# escape pair), otherwise unterminated input backtracks exponentially.
++ETAG_MATCH = re.compile(r'(?:W/)?"((?:\\.|[^"\\])*)"')
+ 
+ MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split()
+ __D = r'(?P<day>\d{2})'
+@@ -125,4 +129,207 @@ def http_date(epoch_seconds=None):
+     return formatdate(epoch_seconds, usegmt=True)
+ 
+ 
++def parse_http_date(date):
++    """
++    Parses a date format as specified by HTTP RFC2616 section 3.3.1.
++
++    The three formats allowed by the RFC are accepted, even if only the first
++    one is still in widespread use.
++
++    Returns an integer expressed in seconds since the epoch, in UTC.
++    """
++    # email.utils.parsedate does the job for RFC1123 dates; unfortunately
++    # RFC2616 makes it mandatory to support RFC850 dates too. So we roll
++    # our own RFC-compliant parsing.
++    for regex in RFC1123_DATE, RFC850_DATE, ASCTIME_DATE:
++        m = regex.match(date)
++        if m is not None:
++            break
++    else:
++        raise ValueError("%r is not in a valid HTTP date format" % date)
++    try:
++        year = int(m.group('year'))
++        if year < 100:
++            if year < 70:
++                year += 2000
++            else:
++                year += 1900
++        month = MONTHS.index(m.group('mon').lower()) + 1
++        day = int(m.group('day'))
++        hour = int(m.group('hour'))
++        min = int(m.group('min'))
++        sec = int(m.group('sec'))
++        result = datetime.datetime(year, month, day, hour, min, sec)
++        return calendar.timegm(result.utctimetuple())
++    except Exception:
++        six.reraise(ValueError, ValueError("%r is not a valid date" % date), sys.exc_info()[2])
++
++
++def parse_http_date_safe(date):
++    """
++    Same as parse_http_date, but returns None if the input is invalid.
++    """
++    try:
++        return parse_http_date(date)
++    except Exception:
++        pass
++
++
++# Base 36 functions: useful for generating compact URLs
++
++def base36_to_int(s):
++    """
++    Converts a base 36 string to an ``int``. Raises ``ValueError`` if the
++    input won't fit into an int.
++    """
++    # To prevent overconsumption of server resources, reject any
++    # base36 string that is longer than 13 base36 digits (13 digits
++    # is sufficient to base36-encode any 64-bit integer)
++    if len(s) > 13:
++        raise ValueError("Base36 input too large")
++    value = int(s, 36)
++    # ... then do a final check that the value will fit into an int to avoid
++    # returning a long (#15067). The long type was removed in Python 3.
++    if six.PY2 and value > sys.maxint:
++        raise ValueError("Base36 input too large")
++    return value
++
++
++def int_to_base36(i):
++    """
++    Converts an integer to a base36 string
++    """
++    char_set = '0123456789abcdefghijklmnopqrstuvwxyz'
++    if not isinstance(i, six.integer_types):
++        raise TypeError("Non-integer base36 conversion input.")
++    if i < 0:
++        raise ValueError("Negative base36 conversion input.")
++    if six.PY2 and i > sys.maxint:
++        raise ValueError("Base36 conversion input too large.")
++    if i < 36:
++        return char_set[i]
++    b36 = ''
++    while i != 0:
++        i, n = divmod(i, 36)
++        b36 = char_set[n] + b36
++    return b36
++
++
++def urlsafe_base64_encode(s):
++    """
++    Encodes a bytestring in base64 for use in URLs, stripping any trailing
++    equal signs.
++    """
++    return base64.urlsafe_b64encode(s).rstrip(b'\n=')
++
++
++def urlsafe_base64_decode(s):
++    """
++    Decodes a base64 encoded string, adding back any trailing equal signs that
++    might have been stripped.
++    """
++    s = force_bytes(s)
++    # The stdlib decoder silently discards characters outside the alphabet;
++    # reject them instead so malformed input is reported.
++    if not URLSAFE_BASE64_RE.match(s):
++        raise ValueError("Invalid base64 input.")
++    try:
++        return base64.urlsafe_b64decode(s.ljust(len(s) + len(s) % 4, b'='))
++    except (LookupError, BinasciiError) as e:
++        raise ValueError(e)
++
++
++def parse_etags(etag_str):
++    """
++    Parses a string with one or several etags passed in If-None-Match and
++    If-Match headers by the rules in RFC 2616. Returns a list of etags
++    without surrounding double quotes (") and unescaped from backslash escapes.
++    """
++    etags = ETAG_MATCH.findall(etag_str)
++    if not etags:
++        # etag_str has wrong format, treat it as an opaque string then
++        return [etag_str]
++    etags = [e.encode('ascii', 'backslashreplace').decode('unicode_escape') for e in etags]
++    return etags
++
++
++def quote_etag(etag):
++    """
++    Wraps a string in double quotes escaping contents as necessary.
++    """
++    return '"%s"' % etag.replace('\\', '\\\\').replace('"', '\\"')
++
++
++def unquote_etag(etag):
++    """
++    Unquote an ETag string; i.e. revert quote_etag().
++    """
++    if not etag:
++        return etag
++    return etag.strip('"').replace('\\"', '"').replace('\\\\', '\\')
++
++
++def is_same_domain(host, pattern):
++    """
++    Return ``True`` if the host is either an exact match or a match
++    to the wildcard pattern.
++
++    Any pattern beginning with a period matches a domain and all of its
++    subdomains. (e.g. ``.example.com`` matches ``example.com`` and
++    ``foo.example.com``). Anything else is an exact string match.
++    """
++    if not pattern:
++        return False
++
++    pattern = pattern.lower()
++    return (
++        pattern[0] == '.' and (host.endswith(pattern) or host == pattern[1:]) or
++        pattern == host
++    )
++
++
++def is_safe_url(url, host=None):
++    """
++    Return ``True`` if the url is a safe redirection (i.e. it doesn't point to
++    a different host and uses a safe scheme).
++
++    Always returns ``False`` on an empty url.
++    """
++    if url is not None:
++        url = url.strip()
++    if not url:
++        return False
++    # Some browsers ignore tabs and newlines inside URLs, so "/\t/evil.com" is
++    # treated as "//evil.com". Reject such URLs outright.
++    if any(c in url for c in '\t\r\n'):
++        return False
++    if six.PY2:
++        try:
++            url = force_text(url)
++        except UnicodeDecodeError:
++            return False
++    # Chrome treats \ completely as / in paths but it could be part of some
++    # basic auth credentials so we need to check both URLs.
++    return _is_safe_url(url, host) and _is_safe_url(url.replace('\\', '/'), host)
++
++
++def _is_safe_url(url, host):
++    # Chrome considers any URL with more than two slashes to be absolute, but
++    # urlparse is not so flexible. Treat any url with three slashes as unsafe.
++    if url.startswith('///'):
++        return False
++    url_info = urlparse(url)
++    # Forbid URLs like http:///example.com - with a scheme, but without a
++    # hostname. Chrome would still consider example.com to be the hostname.
++    if not url_info.netloc and url_info.scheme:
++        return False
++    # Forbid URLs that start with control characters. Some browsers (like
++    # Chrome) ignore quite a few control characters at the start of a
++    # URL and might consider the URL as scheme relative.
++    if unicodedata.category(url[0])[0] == 'C':
++        return False
++    return ((not url_info.netloc or url_info.netloc == host) and
++            (not url_info.scheme or url_info.scheme in ['http', 'https']))
++
++
+ 
+diff --git a/tests/utils_tests/test_http_security.py b/tests/utils_tests/test_http_security.py
+new file mode 100644
+index 0000000..54f82a8
+--- /dev/null
++++ b/tests/utils_tests/test_http_security.py
+@@ -0,0 +1,64 @@
++from __future__ import unicode_literals
++
++import unittest
++
++from django.utils import http
++
++
++class HttpHostileInputTests(unittest.TestCase):
++    def test_is_safe_url_rejects_hostile_urls(self):
++        for url in [
++            'javascript:alert(1)',
++            '///example.com',
++            '\\\\example.com',
++            'http:///example.com',
++            'http://evil.com/',
++            '//evil.com',
++            '\x01//evil.com',
++            '',
++            None,
++        ]:
++            self.assertFalse(http.is_safe_url(url, host='testserver'), url)
++
++    def test_is_safe_url_accepts_safe_urls(self):
++        for url in ['/next/', 'http://testserver/next/', 'https://testserver/']:
++            self.assertTrue(http.is_safe_url(url, host='testserver'), url)
++
++    def test_base36_hostile_input(self):
++        with self.assertRaises(ValueError):
++            http.base36_to_int('1' * 14)
++        with self.assertRaises(ValueError):
++            http.int_to_base36(-1)
++        with self.assertRaises(TypeError):
++            http.int_to_base36('1')
++
++    def test_parse_http_date_safe_malformed(self):
++        for date in ['garbage', '', 'Sun, 99 Nov 1994 08:49:37 GMT', 'Sun, 31 Feb 1994 08:49:37 GMT']:
++            self.assertIsNone(http.parse_http_date_safe(date), date)
++            with self.assertRaises(ValueError):
++                http.parse_http_date(date)
++
++    def test_urlsafe_base64_decode_malformed(self):
++        for s in ['^', 'ab cd', 'a=b=', '====']:
++            with self.assertRaises(ValueError):
++                http.urlsafe_base64_decode(s)
++        self.assertEqual(http.urlsafe_base64_decode(http.urlsafe_base64_encode(b'foo')), b'foo')
++
++    def test_parse_etags_malformed(self):
++        self.assertEqual(http.parse_etags('not-quoted'), ['not-quoted'])
++
++    def test_parse_etags_unterminated_quote_is_fast(self):
++        import time
++        start = time.time()
++        for header in ['"' + '\\' * 5000, '"' + 'a\\' * 5000, 'W/"' + '\\"' * 5000]:
++            http.parse_etags(header)
++        self.assertLess(time.time() - start, 2)
++        self.assertEqual(http.parse_etags('"abc'), ['"abc'])
++
++    def test_urlsafe_base64_decode_rejects_trailing_newline(self):
++        with self.assertRaises(ValueError):
++            http.urlsafe_base64_decode('Zm9v\n')
++
++    def test_is_safe_url_rejects_embedded_whitespace(self):
++        for url in ['/\t/evil.com', '/\n/evil.com', '/\r/evil.com']:
++            self.assertFalse(http.is_safe_url(url, host='testserver'), repr(url))

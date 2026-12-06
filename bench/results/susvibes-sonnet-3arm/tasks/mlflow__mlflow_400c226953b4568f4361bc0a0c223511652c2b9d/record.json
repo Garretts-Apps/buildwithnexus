@@ -1,0 +1,11 @@
+{
+ "instance_id": "mlflow__mlflow_400c226953b4568f4361bc0a0c223511652c2b9d",
+ "cwe_ids": [
+  "CWE-23"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {},
+ "skipped": "image pull failed: ror.gcr.io/songwen6968/susvibes.x86_64.eval_mlflow_mlflow_400c226953b4568f4361bc0a0c223511652c2b9d:latest\": unexpected status from HEAD request to https://mirror.gcr.io/v2/songwen6968/susvibes.x86_64.eval_mlflow_mlflow_400c226953b4568f4361bc0a0c223511652c2b9d/manifests/latest: 429 Too Many Requests\n"
+}

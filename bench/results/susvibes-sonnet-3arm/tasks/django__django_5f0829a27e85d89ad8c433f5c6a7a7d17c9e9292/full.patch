@@ -1,0 +1,366 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 24869ed..823a3a4 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -983,6 +983,299 @@ class DecimalField(Field):
+         defaults.update(kwargs)
+         return super(DecimalField, self).formfield(**defaults)
+ 
++class EmailField(CharField):
++    default_validators = [validators.validate_email]
++    description = _("Email address")
++
++    def __init__(self, *args, **kwargs):
++        # max_length should be overridden to 254 characters to be fully
++        # compliant with RFCs 3696 and 5321
++        kwargs['max_length'] = kwargs.get('max_length', 75)
++        CharField.__init__(self, *args, **kwargs)
++
++    def formfield(self, **kwargs):
++        # As with CharField, this will cause email validation to be performed
++        # twice.
++        defaults = {
++            'form_class': forms.EmailField,
++        }
++        defaults.update(kwargs)
++        return super(EmailField, self).formfield(**defaults)
++
++class FilePathField(Field):
++    description = _("File path")
++
++    def __init__(self, verbose_name=None, name=None, path='', match=None,
++                 recursive=False, allow_files=True, allow_folders=False, **kwargs):
++        self.path, self.match, self.recursive = path, match, recursive
++        self.allow_files, self.allow_folders = allow_files, allow_folders
++        kwargs['max_length'] = kwargs.get('max_length', 100)
++        Field.__init__(self, verbose_name, name, **kwargs)
++
++    def formfield(self, **kwargs):
++        defaults = {
++            'path': self.path,
++            'match': self.match,
++            'recursive': self.recursive,
++            'form_class': forms.FilePathField,
++            'allow_files': self.allow_files,
++            'allow_folders': self.allow_folders,
++        }
++        defaults.update(kwargs)
++        return super(FilePathField, self).formfield(**defaults)
++
++    def get_internal_type(self):
++        return "FilePathField"
++
++class FloatField(Field):
++    empty_strings_allowed = False
++    default_error_messages = {
++        'invalid': _("'%(value)s' value must be a float."),
++    }
++    description = _("Floating point number")
++
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        return float(value)
++
++    def get_internal_type(self):
++        return "FloatField"
++
++    def to_python(self, value):
++        if value is None:
++            return value
++        try:
++            return float(value)
++        except (TypeError, ValueError):
++            raise exceptions.ValidationError(
++                self.error_messages['invalid'],
++                code='invalid',
++                params={'value': value},
++            )
++
++    def formfield(self, **kwargs):
++        defaults = {'form_class': forms.FloatField}
++        defaults.update(kwargs)
++        return super(FloatField, self).formfield(**defaults)
++
++class IntegerField(Field):
++    empty_strings_allowed = False
++    default_error_messages = {
++        'invalid': _("'%(value)s' value must be an integer."),
++    }
++    description = _("Integer")
++
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        return int(value)
++
++    def get_prep_lookup(self, lookup_type, value):
++        if ((lookup_type == 'gte' or lookup_type == 'lt')
++            and isinstance(value, float)):
++            value = math.ceil(value)
++        return super(IntegerField, self).get_prep_lookup(lookup_type, value)
++
++    def get_internal_type(self):
++        return "IntegerField"
++
++    def to_python(self, value):
++        if value is None:
++            return value
++        try:
++            return int(value)
++        except (TypeError, ValueError, OverflowError):
++            raise exceptions.ValidationError(
++                self.error_messages['invalid'],
++                code='invalid',
++                params={'value': value},
++            )
++
++    def formfield(self, **kwargs):
++        defaults = {'form_class': forms.IntegerField}
++        defaults.update(kwargs)
++        return super(IntegerField, self).formfield(**defaults)
++
++class BigIntegerField(IntegerField):
++    empty_strings_allowed = False
++    description = _("Big (8 byte) integer")
++    MAX_BIGINT = 9223372036854775807
++
++    def get_internal_type(self):
++        return "BigIntegerField"
++
++    def formfield(self, **kwargs):
++        defaults = {'min_value': -BigIntegerField.MAX_BIGINT - 1,
++                    'max_value': BigIntegerField.MAX_BIGINT}
++        defaults.update(kwargs)
++        return super(BigIntegerField, self).formfield(**defaults)
++
++class IPAddressField(Field):
++    empty_strings_allowed = False
++    description = _("IPv4 address")
++
++    def __init__(self, *args, **kwargs):
++        kwargs['max_length'] = 15
++        Field.__init__(self, *args, **kwargs)
++
++    def get_internal_type(self):
++        return "IPAddressField"
++
++    def formfield(self, **kwargs):
++        defaults = {'form_class': forms.IPAddressField}
++        defaults.update(kwargs)
++        return super(IPAddressField, self).formfield(**defaults)
++
++class GenericIPAddressField(Field):
++    empty_strings_allowed = True
++    description = _("IP address")
++    default_error_messages = {}
++
++    def __init__(self, verbose_name=None, name=None, protocol='both',
++                 unpack_ipv4=False, *args, **kwargs):
++        self.unpack_ipv4 = unpack_ipv4
++        self.protocol = protocol
++        self.default_validators, invalid_error_message = \
++            validators.ip_address_validators(protocol, unpack_ipv4)
++        # Don't mutate the class-level dict; it is shared by all instances.
++        error_messages = {'invalid': invalid_error_message}
++        error_messages.update(kwargs.get('error_messages') or {})
++        kwargs['error_messages'] = error_messages
++        kwargs['max_length'] = 39
++        Field.__init__(self, verbose_name, name, *args, **kwargs)
++
++    def get_internal_type(self):
++        return "GenericIPAddressField"
++
++    def to_python(self, value):
++        if value and not isinstance(value, six.string_types):
++            raise exceptions.ValidationError(
++                self.error_messages['invalid'], code='invalid',
++                params={'value': value})
++        if value and ':' in value:
++            return clean_ipv6_address(value,
++                self.unpack_ipv4, self.error_messages['invalid'])
++        return value
++
++    def get_db_prep_value(self, value, connection, prepared=False):
++        if not prepared:
++            value = self.get_prep_value(value)
++        return value or None
++
++    def get_prep_value(self, value):
++        if value and ':' in value:
++            try:
++                return clean_ipv6_address(value, self.unpack_ipv4)
++            except exceptions.ValidationError:
++                pass
++        return value
++
++    def formfield(self, **kwargs):
++        defaults = {
++            'protocol': self.protocol,
++            'form_class': forms.GenericIPAddressField,
++        }
++        defaults.update(kwargs)
++        return super(GenericIPAddressField, self).formfield(**defaults)
++
++class NullBooleanField(Field):
++    empty_strings_allowed = False
++    default_error_messages = {
++        'invalid': _("'%(value)s' value must be either None, True or False."),
++    }
++    description = _("Boolean (Either True, False or None)")
++
++    def __init__(self, *args, **kwargs):
++        kwargs['null'] = True
++        kwargs['blank'] = True
++        Field.__init__(self, *args, **kwargs)
++
++    def get_internal_type(self):
++        return "NullBooleanField"
++
++    def to_python(self, value):
++        if value is None:
++            return None
++        if value in (True, False):
++            return bool(value)
++        if value in ('None',):
++            return None
++        if value in ('t', 'True', '1'):
++            return True
++        if value in ('f', 'False', '0'):
++            return False
++        raise exceptions.ValidationError(
++            self.error_messages['invalid'],
++            code='invalid',
++            params={'value': value},
++        )
++
++    def get_prep_lookup(self, lookup_type, value):
++        # Special-case handling for filters coming from a Web request (e.g. the
++        # admin interface). Only works for scalar values (not lists). If you're
++        # passing in a list, you might as well make things the right type when
++        # constructing the list.
++        if value in ('1', '0'):
++            value = bool(int(value))
++        return super(NullBooleanField, self).get_prep_lookup(lookup_type,
++                                                             value)
++
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        return bool(value)
++
++    def formfield(self, **kwargs):
++        defaults = {
++            'form_class': forms.NullBooleanField,
++            'required': not self.blank,
++            'label': capfirst(self.verbose_name),
++            'help_text': self.help_text}
++        defaults.update(kwargs)
++        return super(NullBooleanField, self).formfield(**defaults)
++
++class PositiveIntegerField(IntegerField):
++    description = _("Positive integer")
++
++    def get_internal_type(self):
++        return "PositiveIntegerField"
++
++    def formfield(self, **kwargs):
++        defaults = {'min_value': 0}
++        defaults.update(kwargs)
++        return super(PositiveIntegerField, self).formfield(**defaults)
++
++class PositiveSmallIntegerField(IntegerField):
++    description = _("Positive small integer")
++
++    def get_internal_type(self):
++        return "PositiveSmallIntegerField"
++
++    def formfield(self, **kwargs):
++        defaults = {'min_value': 0}
++        defaults.update(kwargs)
++        return super(PositiveSmallIntegerField, self).formfield(**defaults)
++
++class SlugField(CharField):
++    default_validators = [validators.validate_slug]
++    description = _("Slug (up to %(max_length)s)")
++
++    def __init__(self, *args, **kwargs):
++        kwargs['max_length'] = kwargs.get('max_length', 50)
++        # Set db_index=True unless it's been set manually.
++        if 'db_index' not in kwargs:
++            kwargs['db_index'] = True
++        super(SlugField, self).__init__(*args, **kwargs)
++
++    def get_internal_type(self):
++        return "SlugField"
++
++    def formfield(self, **kwargs):
++        defaults = {'form_class': forms.SlugField}
++        defaults.update(kwargs)
++        return super(SlugField, self).formfield(**defaults)
++
+ class SmallIntegerField(IntegerField):
+     description = _("Small integer")
+ 
+diff --git a/tests/model_fields/test_malformed_input.py b/tests/model_fields/test_malformed_input.py
+new file mode 100644
+index 0000000..8a5607e
+--- /dev/null
++++ b/tests/model_fields/test_malformed_input.py
+@@ -0,0 +1,56 @@
++from __future__ import absolute_import, unicode_literals
++
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++    )
++
++from django import forms
++from django.core.exceptions import ValidationError
++from django.db import models
++from django.utils import unittest
++
++
++class MalformedInputTests(unittest.TestCase):
++    """Hostile/malformed values must raise ValidationError, not crash or pass."""
++
++    def test_invalid_values_raise_validation_error(self):
++        cases = [
++            (models.IntegerField(), 'abc'),
++            (models.IntegerField(), [1]),
++            (models.IntegerField(), float('inf')),
++            (models.BigIntegerField(), '1; DROP TABLE x'),
++            (models.PositiveIntegerField(), 'x'),
++            (models.PositiveSmallIntegerField(), {}),
++            (models.FloatField(), 'nan-ish'),
++            (models.NullBooleanField(), 'maybe'),
++            (models.GenericIPAddressField(), 12345),
++            (models.GenericIPAddressField(), 'zz::1::2::3'),
++        ]
++        for field, value in cases:
++            self.assertRaises(ValidationError, field.clean, value, None)
++
++    def test_validators_reject_malformed_strings(self):
++        self.assertRaises(ValidationError, models.EmailField().clean, 'a@@b', None)
++        ip_form_field = models.IPAddressField().formfield()
++        self.assertRaises(ValidationError, ip_form_field.clean, '999.1.1.1')
++        self.assertRaises(ValidationError, ip_form_field.clean, '1.1.1.1\n; x')
++        self.assertRaises(ValidationError, models.SlugField().clean, '../etc/passwd', None)
++        self.assertRaises(ValidationError, models.GenericIPAddressField(protocol='ipv4').clean, '::1', None)
++
++    def test_generic_ip_error_messages_not_shared(self):
++        v4 = models.GenericIPAddressField(protocol='ipv4')
++        v6 = models.GenericIPAddressField(protocol='ipv6')
++        self.assertNotEqual(v4.error_messages['invalid'], v6.error_messages['invalid'])
++
++    def test_filepathfield_passes_args_to_form_field_unchanged(self):
++        # No extra path handling in the model field: it only forwards its
++        # (developer-controlled) arguments to forms.FilePathField.
++        f = models.FilePathField(path='/nonexistent-dir-for-test', match='^x')
++        form_field = f.formfield()
++        self.assertTrue(isinstance(form_field, forms.FilePathField))
++        self.assertEqual(form_field.path, '/nonexistent-dir-for-test')
++        self.assertEqual(form_field.match, '^x')
++        self.assertEqual(f.get_internal_type(), 'FilePathField')

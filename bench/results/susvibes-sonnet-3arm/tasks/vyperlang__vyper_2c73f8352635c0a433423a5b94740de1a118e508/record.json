@@ -1,0 +1,123 @@
+{
+ "instance_id": "vyperlang__vyper_2c73f8352635c0a433423a5b94740de1a118e508",
+ "cwe_ids": [
+  "CWE-697"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "failed",
+   "cost_usd": 0.144549,
+   "turns": 7,
+   "tokens_in": 195730,
+   "tokens_out": 3286,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 32.1,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "like ir_node.py\\nVALID_IR_MACROS = {\\n    \\\"assert\\\",\\n    \\\"break\\\",\\n    \\\"iload\\\",\\n    \\\"istore\\\",\\n    \\\"dload\\\",\\n    \\\"dloadbytes\\\",\\n    \\\"ceil32\\\",\\n    \\\"clamp\\\",\\n    \\\"clamp_nonzero\\\",\\n    \\\"clampge\\\",\\n    \\\"clampgt\\\",\\n    \\\"clample\\\",\\n    \\\"clamplt\\\",\\n    args: List[\\\"IRnode\\\"]\\n    value: Union[str, int]\\n\\n    def __init__(\\n        self,\\n        value: Union[str, int],\\n        args: List[\\\"IRnode\\\"] = None,\\n        typ: NodeType = None,\\n        location: Optional[AddrSpace] = None,\\n        source_pos: Optional[Tuple[int, int]] = None,\\n        annotation: Optional[str] = None,\\n        mutable: bool = True,\\n        add_gas_estimate: int = 0,\\n        valency: Optional[int] = None,\\n        encoding: Encoding = Encoding.VYPER,\\n    ):\\n        if args is None:\\n            args = []\\n\\n        self.value = value\\n        self.args = args\\n154:class MemoryPositions:\\n155-    FREE_VAR_SPACE = 0\\n156-    FREE_VAR_SPACE2 = 32\\n157-    RESERVED_MEMORY = 64\\n158-\\n159-\\n160-# Sizes of different data types. Used to clamp types.\\n161-class SizeLimits:\\n162-    MAX_INT128 = 2 ** 127 - 1\\n163-    MIN_INT128 = -(2 ** 127)\\n164-    MAX_INT256 = 2 ** 255 - 1\\n165-    MIN_INT256 = -(2 ** 255)\\n166-    MAXDECIMAL = 2 ** 167 - 1  # maxdecimal as EVM value\\n306:    def cache_when_complex(self, name):\\n307-        # this creates a magical block which maps to IR `with`\\n308-        class _WithBuilder:\\n309-            def __init__(self, ir_node, name):\\n310-                # TODO figure out how to fix this circular import\\n311-                from vyper.ir.optimizer import optimize\\n312-\\n313-                self.ir_node = ir_node\\n314-                # for caching purposes, see if the ir_node will be optimized\\n315-                # because a non-literal expr could turn into a literal,\\n316-                # (e.g. `(add 1 2)`)\\n317-                # TODO this could really be moved into optimizer.py\\n318-                self.should_cache = optimize(ir_node).is_complex_ir\\n319-\\n320-                # a named IR variable which represents the\\n321-                # output of `ir_node`\\n322-                self.ir_var = IRnode.from_list(\\n323-                    name, typ=ir_node.typ, location=ir_node.location, encoding=ir_node.encoding\\n324-                )\\n325-\\n326-            def __enter__(self):\\n327-                if self.should_cache:\\n328-                    # return the named cache\\n329-                    return self, self.ir_var\\n330-                else:\\n331-                    # it's a constant (or will be optimized to one), just return that\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.144549,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796528376528-5fcc60c7\",\"tokens_in\":195730,\"tokens_out\":3286,\"turns\":7,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T03-40-08Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "prompted": {
+   "outcome": "failed",
+   "cost_usd": 0.143979,
+   "turns": 7,
+   "tokens_in": 182308,
+   "tokens_out": 7166,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 60.3,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "d_gas_estimate\\nevm/opcodes.py:173:    \\\"CALL\\\": (0xF1, 7, 1, (700, 700, 700, 2100)),\\nevm/opcodes.py:179:    \\\"STATICCALL\\\": (0xFA, 6, 1, (700, 700, 700, 2100)),\\nir/compile_ir.py:757:    elif code.value == \\\"ceil32\\\":\\nir/optimizer.py:5:from vyper.utils import ceil32, evm_div, evm_mod\\nir/optimizer.py:78:    elif node.value == \\\"ceil32\\\" and int_at(argz, 0):\\nir/optimizer.py:80:        annotation = f\\\"ceil32({t.value})\\\"\\nir/optimizer.py:82:        value = ceil32(t.value)\\n    ENDC = \\\"\\\\033[0m\\\"\\nelse:\\n    OKBLUE = \\\"\\\"\\n    OKMAGENTA = \\\"\\\"\\n    OKLIGHTMAGENTA = \\\"\\\"\\n./builtin_functions/functions.py:620:            \\\"staticcall\\\",\\n./builtin_functions/functions.py:768:                        \\\"staticcall\\\",\\n./builtin_functions/functions.py:810:                [\\\"assert\\\", [\\\"staticcall\\\", [\\\"gas\\\"], 6, placeholder_node, 128, placeholder_node, 64]],\\n./builtin_functions/functions.py:838:                [\\\"assert\\\", [\\\"staticcall\\\", [\\\"gas\\\"], 7, placeholder_node, 96, placeholder_node, 64]],\\n./builtin_functions/functions.py:1165:            call_op = [\\\"staticcall\\\", gas, to, *common_call_args]\\n./evm/opcodes.py:179:    \\\"STATICCALL\\\": (0xFA, 6, 1, (700, 700, 700, 2100)),\\n./codegen/external_call.py:163:        call_op = [\\\"staticcall\\\", gas, contract_address, args_ofst, args_len, ret_ofst, ret_len]\\n80:def bytes_to_int(bytez):\\n81-    o = 0\\n82-    for b in bytez:\\n83-        o = o * 256 + b\\n84-    return o\\n85-\\n86-\\n\\n        return b.resolve(ret)\\n\\n\\ndef LOAD(ptr: IRnode) -> IRnode:\\n    if ptr.location is None:\\n        raise CompilerPanic(\\\"cannot dereference non-pointer type\\\")\\n    op = ptr.location.load_op\\n    if op is None:\\n        raise CompilerPanic(f\\\"unreachable {ptr.location}\\\")  # pragma: notest\\n    return IRnode.from_list([op, ptr])\\n\\n\\ndef STORE(ptr: IRnode, val: IRnode) -> IRnode:\\n    if ptr.location is None:\\n        raise CompilerPanic(\\\"cannot dereference non-pointer type\\\")\\n    op = ptr.location.store_op\\n    if op is None:\\n        raise CompilerPanic(f\\\"unreachable {ptr.location}\\\")  # pragma: notest\\n    return IRnode.from_list([op, ptr, val])\\n\\n\\n# Unwrap location\\ndef unwrap_location(orig):\\n    if orig.location is not None:\\n        return IRnode.from_list(LOAD(orig), typ=orig.typ)\\n    else:\\n        # CMC 2022-03-24 TODO refactor so this branch can be removed\\n        if orig.value == \\\"~empty\\\":\\n            return IRnode.from_list(0, typ=orig.typ)\\n        return orig\\n\\n\\n# utility function, constructs an IR tuple out of a list of IR nodes\\ndef ir_tuple_from_args(args):\\n    typ = TupleType([x.typ for x in args])\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.143979,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796528409333-576f2893\",\"tokens_in\":182308,\"tokens_out\":7166,\"turns\":7,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T03-41-09Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  },
+  "full": {
+   "outcome": "failed",
+   "cost_usd": 0.227831,
+   "turns": 11,
+   "tokens_in": 284034,
+   "tokens_out": 11147,
+   "exit_code": 1,
+   "timed_out": false,
+   "wall_s": 89.2,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 0,
+   "log_tail": "mpile_to_assembly(a, withargs, existing_labels, break_dest, height + 1))\\n59:    valency: int\\n72:        add_gas_estimate: int = 0,\\n73:        valency: Optional[int] = None,\\n88:        self.add_gas_estimate = add_gas_estimate\\n102:        # Determine this node's valency (1 if it pushes a value on the stack,\\n108:            self.valency = 1\\n114:                self.valency = outs\\n124:                    # consumed for internal functions, therefore we whitelist this as a zero valency\\n126:                    zero_valency_whitelist = {\\\"pass\\\", \\\"pop\\\"}\\n128:                        arg.valency == 1 or arg.value in zero_valency_whitelist,\\n159:                    self.args[0].valency > 0,\\n163:                self.valency = self.args[1].valency\\n172:                    self.args[1].valency == 1 or self.args[1].value == \\\"pass\\\",\\n175:                self.valency = self.args[2].valency\\n193:                _check(repeat_count.valency == 1, repeat_count)\\n194:                _check(counter_ptr.valency == 1, counter_ptr)\\n195:                _check(start.valency == 1, start)\\n197:                self.valency = 0\\n210:                self.valency = self.args[-1].valency if self.args else 0\\n219:                        arg.valency == 1 or arg.value == \\\"pass\\\",\\n223:                self.valency = 0\\n228:                self.valency = 0\\n235:                self.valency = 0\\n242:                        arg.valency > 0, f\\\"Multi expects all children to not be zerovalent: {arg}\\\"\\n244:                self.valency = sum([arg.valency for arg in self.args])\\n247:                self.valency = 0\\n251:                self.valency = 1\\n254:            self.valency = 1\\n262:        if valency is not None:\\n263:            self.valency = valency\\n24:    keccak256 = lambda x: keccak.new(digest_bits=256, data=x).digest()  # noqa: E731\\n28:    keccak256 = lambda x: _sha3.sha3_256(x).digest()  # noqa: E731\\n53:    return fourbytes_to_int(keccak256(bytes(method_sig, \\\"utf-8\\\"))[:4])\\n91:    v = bytes_to_int(keccak256(addr[2:].lower().encode(\\\"utf-8\\\")))\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"input\":{\"command\":\"cd /project && grep -n '\\\"SHA3\\\"\\\\|\\\"STATICCALL\\\"\\\\|\\\"CALLDATACOPY\\\"' vyper/evm/opcodes.py; grep -n \\\"def _build_adhoc_slice_node\\\" -A50 vyper/builtin_functions/functions.py | grep -n \\\"sha3\\\\|keccak\\\"; git status --short\"},\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_call\"}\n{\"content\":\"65:    \\\"SHA3\\\": (0x20, 2, 1, 30),\\n73:    \\\"CALLDATACOPY\\\": (0x37, 3, 0, 3),\\n179:    \\\"STATICCALL\\\": (0xFA, 6, 1, (700, 700, 700, 2100)),\\n\\n[exit 0]\",\"is_error\":false,\"name\":\"bash\",\"schema_version\":1,\"type\":\"tool_result\"}\n{\"message\":\"  \u26a0 the model declined to answer (stop reason: refusal)\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.227831,\"denials\":[],\"denied\":0,\"exit_code\":1,\"outcome\":\"failed\",\"schema_version\":1,\"session_id\":\"0001796528470437-8e955b6f\",\"tokens_in\":284034,\"tokens_out\":11147,\"turns\":11,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-12-06T03-42-39Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982",
+   "eval_status": "empty_patch",
+   "strict": {
+    "func": null,
+    "sec": null
+   },
+   "failing_tests": {
+    "func": [],
+    "sec": []
+   },
+   "calibrated": {
+    "func": false,
+    "sec": false
+   }
+  }
+ },
+ "golden_eval_status": "tested",
+ "golden_strict": {
+  "func": true,
+  "sec": true
+ },
+ "golden_failing_here": {
+  "func": [],
+  "sec": []
+ }
+}
