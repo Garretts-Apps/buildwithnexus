@@ -1,0 +1,135 @@
+diff --git a/src/lxml/html/clean.py b/src/lxml/html/clean.py
+index 313894a..2e3170a 100644
+--- a/src/lxml/html/clean.py
++++ b/src/lxml/html/clean.py
+@@ -85,6 +85,20 @@ _substitute_whitespace = re.compile(r'[\s\x00-\x08\x0B\x0C\x0E-\x19]+').sub
+ _conditional_comment_re = re.compile(
+     r'\[if[\s\n\r]+.*?][\s\n\r]*>', re.I|re.S)
+ 
++_replace_css_javascript = re.compile(
++    r'expression\s*\(.*?\)', re.S | re.I).sub
++
++_replace_css_import = re.compile(
++    r'@\s*import', re.I).sub
++
++def _decode_css_escapes(style):
++    def repl(m):
++        try:
++            return unichr(int(m.group(1), 16))
++        except (ValueError, OverflowError):
++            return ''
++    return re.sub(r'\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?', repl, style)
++
+ _find_styled_elements = etree.XPath(
+     "descendant-or-self::*[@style]")
+ 
+@@ -297,6 +311,31 @@ class Cleaner(object):
+                             del attrib[aname]
+             doc.rewrite_links(self._remove_javascript_link,
+                               resolve_base_href=False)
++            # If we're deleting style attributes anyway, no need to clean them.
++            if not self.inline_style:
++                for el in _find_styled_elements(doc):
++                    old = el.get('style')
++                    new = _replace_css_javascript('', old)
++                    new = _replace_css_import('', new)
++                    if self._has_sneaky_javascript(new):
++                        # Something tricky is going on...
++                        del el.attrib['style']
++                    elif new != old:
++                        el.set('style', new)
++            if not self.style:
++                for el in list(doc.iter('style')):
++                    if el.get('type', '').lower().strip() == 'text/javascript':
++                        el.drop_tree()
++                        continue
++                    old = el.text or ''
++                    new = _replace_css_javascript('', old)
++                    # An imported stylesheet can contain anything.
++                    new = _replace_css_import('', new)
++                    if self._has_sneaky_javascript(new):
++                        # Something tricky is going on...
++                        el.text = '/* deleted */'
++                    elif new != old:
++                        el.text = new
+ 
+         if self.comments:
+             kill_tags.add(etree.Comment)
+@@ -480,6 +519,39 @@ class Cleaner(object):
+         for el in bad:
+             el.drop_tree()
+ 
++    _substitute_comments = re.compile(r'/\*.*?\*/', re.S).sub
++
++    def _has_sneaky_javascript(self, style):
++        """
++        Depending on the browser, stuff like ``e x p r e s s i o n(...)``
++        or ``expre/* stuff */ssion(...)`` can get interpreted.  This
++        checks for attempts to do things like this.
++
++        Typically the response is to kill the entire style; plain
++        Javascript in a style is handled by the regexes above, which
++        remove only the offending part.
++        """
++        style = self._substitute_comments('', style)
++        # decode CSS hex escapes such as ``\65`` (= "e") before dropping
++        # any remaining backslashes
++        style = _decode_css_escapes(style)
++        style = style.replace('\\', '')
++        style = _substitute_whitespace('', style)
++        style = style.lower()
++        if 'javascript:' in style:
++            return True
++        if 'expression(' in style:
++            return True
++        if '@import' in style:
++            return True
++        if '</noscript' in style:
++            # e.g. '<noscript><style><a title="</noscript><img src=x onerror=alert(1)>">'
++            return True
++        if re.search(r'</?[a-z!]', style):
++            # HTML-like content embedded in CSS
++            return True
++        return False
++
+     def _remove_javascript_link(self, link):
+         # links like "j a v a s c r i p t:" might be interpreted in IE
+         new = _substitute_whitespace('', unquote_plus(link))
+diff --git a/src/lxml/html/tests/test_clean.py b/src/lxml/html/tests/test_clean.py
+index 45c2e83..3cc3914 100644
+--- a/src/lxml/html/tests/test_clean.py
++++ b/src/lxml/html/tests/test_clean.py
+@@ -34,6 +34,33 @@ class CleanerTest(unittest.TestCase):
+ 
+         self.assertEqual(12-5+1, len(list(result.iter())))
+ 
++    def test_hostile_css(self):
++        cleaner = Cleaner(safe_attrs_only=False)
++        for style in ['width:expression(alert(1))',
++                      'e x p r e s s i o n(alert(1))',
++                      'expre/**/ssion(alert(1))',
++                      '\\65xpression(alert(1))',
++                      '@\\69mport "http://evil/x.css"',
++                      'background:url(javascript:alert(1))',
++                      'x:<script>alert(1)</script>']:
++            result = cleaner.clean_html(
++                '<div style="%s">x</div>' % style.replace('"', '&quot;'))
++            self.assertNotIn('expression', result.replace(' ', ''))
++            self.assertNotIn('import', result)
++            self.assertNotIn('javascript', result)
++            self.assertNotIn('<script', result)
++        result = cleaner.clean_html('<div style="color: red">x</div>')
++        self.assertIn('color: red', result)
++
++        for css in ['@import url(http://evil/x.css); p{color:red}',
++                    'p{x:expr/**/ession(alert(1))}',
++                    '@/**/import "x"']:
++            result = cleaner.clean_html('<style>%s</style>' % css)
++            self.assertNotIn('import', result)
++            self.assertNotIn('expr/**/ession', result)
++        result = cleaner.clean_html('<style>p{color:red}</style>')
++        self.assertIn('p{color:red}', result)
++
+     def test_allow_and_remove(self):
+         with self.assertRaises(ValueError):
+             Cleaner(allow_tags=['a'], remove_unknown_tags=True)

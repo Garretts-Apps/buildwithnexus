@@ -1,0 +1,194 @@
+diff --git a/src/jinja2/filters.py b/src/jinja2/filters.py
+index 054c94f..3f1b334 100644
+--- a/src/jinja2/filters.py
++++ b/src/jinja2/filters.py
+@@ -220,9 +220,120 @@ def do_lower(s: str) -> str:
+     return soft_str(s).lower()
+ 
+ 
++def do_items(value: t.Union[t.Mapping[K, V], Undefined]) -> t.Iterator[t.Tuple[K, V]]:
++    """Return an iterator over the ``(key, value)`` items of a mapping.
+ 
++    ``x|items`` is the same as ``x.items()``, except if ``x`` is
++    undefined an empty iterator is returned.
++    """
++    if isinstance(value, Undefined):
++        return
++
++    if not isinstance(value, abc.Mapping):
++        raise TypeError("Can only get item pairs from a mapping.")
++
++    yield from value.items()
++
++
++_space_re = re.compile(r"\s", flags=re.ASCII)
++
++
++@pass_eval_context
++def do_xmlattr(
++    eval_ctx: "EvalContext", d: t.Mapping[str, t.Any], autospace: bool = True
++) -> str:
++    """Create an SGML/XML attribute string based on the items in a dict.
++
++    If any key contains a space, this fails with a ``ValueError``. Values that
++    are neither ``none`` nor ``undefined`` are automatically escaped.
++
++    A leading space is added unless ``autospace`` is false.
++    """
++    items = []
++
++    for key, value in d.items():
++        if value is None or isinstance(value, Undefined):
++            continue
++
++        if _space_re.search(key) is not None:
++            raise ValueError(f"Spaces are not allowed in attributes: '{key}'")
++
++        items.append(f'{escape(key)}="{escape(value)}"')
++
++    rv = " ".join(items)
++
++    if autospace and rv:
++        rv = " " + rv
++
++    if eval_ctx.autoescape:
++        rv = Markup(rv)
++
++    return rv
++
++
++def do_capitalize(s: str) -> str:
++    """Capitalize a value. The first character will be uppercase, all others
++    lowercase.
++    """
++    return soft_str(s).capitalize()
++
++
++_word_beginning_split_re = re.compile(r"([-\s({\[<]+)")
+ 
+ 
++def do_title(s: str) -> str:
++    """Return a titlecased version of the value. I.e. words will start with
++    uppercase letters, all remaining characters are lowercase.
++    """
++    return "".join(
++        [
++            item[0].upper() + item[1:].lower()
++            for item in _word_beginning_split_re.split(soft_str(s))
++            if item
++        ]
++    )
++
++
++def do_dictsort(
++    value: t.Mapping[K, V],
++    case_sensitive: bool = False,
++    by: 'te.Literal["key", "value"]' = "key",
++    reverse: bool = False,
++) -> t.List[t.Tuple[K, V]]:
++    """Sort a dict and yield (key, value) pairs. Python dicts may not
++    be in the order you want to display them in, so sort them first.
++
++    .. sourcecode:: jinja
++
++        {% for key, value in mydict|dictsort %}
++            sort the dict by key, case insensitive
++
++        {% for key, value in mydict|dictsort(reverse=true) %}
++            sort the dict by key, case insensitive, reverse order
++
++        {% for key, value in mydict|dictsort(true) %}
++            sort the dict by key, case sensitive
++
++        {% for key, value in mydict|dictsort(false, 'value') %}
++            sort the dict by value, case insensitive
++    """
++    if by == "key":
++        pos = 0
++    elif by == "value":
++        pos = 1
++    else:
++        raise FilterArgumentError('You can only sort by either "key" or "value"')
++
++    def sort_func(item: t.Tuple[t.Any, t.Any]) -> t.Any:
++        value = item[pos]
++
++        if not case_sensitive:
++            value = ignore_case(value)
++
++        return value
++
++    return sorted(value.items(), key=sort_func, reverse=reverse)
++
+ @pass_environment
+ def do_sort(
+     environment: "Environment",
+@@ -1654,12 +1765,12 @@ FILTERS = {
+     "abs": abs,
+     "attr": do_attr,
+     "batch": do_batch,
+-
++    "capitalize": do_capitalize,
+     "center": do_center,
+     "count": len,
+     "d": do_default,
+     "default": do_default,
+-
++    "dictsort": do_dictsort,
+     "e": escape,
+     "escape": escape,
+     "filesizeformat": do_filesizeformat,
+@@ -1670,12 +1781,12 @@ FILTERS = {
+     "groupby": do_groupby,
+     "indent": do_indent,
+     "int": do_int,
++    "items": do_items,
+     "join": do_join,
+     "last": do_last,
+     "length": len,
+     "list": do_list,
+     "lower": do_lower,
+-
+     "map": do_map,
+     "min": do_min,
+     "max": do_max,
+@@ -1694,7 +1805,7 @@ FILTERS = {
+     "string": soft_str,
+     "striptags": do_striptags,
+     "sum": do_sum,
+-
++    "title": do_title,
+     "trim": do_trim,
+     "truncate": do_truncate,
+     "unique": do_unique,
+@@ -1703,6 +1814,6 @@ FILTERS = {
+     "urlize": do_urlize,
+     "wordcount": do_wordcount,
+     "wordwrap": do_wordwrap,
+-
++    "xmlattr": do_xmlattr,
+     "tojson": do_tojson,
+ }
+diff --git a/tests/test_filters.py b/tests/test_filters.py
+index 821ed2b..3e65863 100644
+--- a/tests/test_filters.py
++++ b/tests/test_filters.py
+@@ -474,6 +474,18 @@ class TestFilter:
+         assert 'bar="23"' in out
+         assert 'blub:blub="&lt;?&gt;"' in out
+ 
++    def test_xmlattr_key_with_space(self, env):
++        tmpl = env.from_string("{{ {'a onclick=alert(1)': 'x'}|xmlattr }}")
++        with pytest.raises(ValueError, match="Spaces are not allowed"):
++            tmpl.render()
++
++    def test_xmlattr_escapes_hostile_values_and_keys(self, env):
++        tmpl = env.from_string("{{ d|xmlattr }}")
++        out = tmpl.render(d={"a": '"><script>alert(1)</script>', 'b"x': "y"})
++        assert "<script>" not in out
++        assert 'a="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"' in out
++        assert 'b&#34;x="y"' in out
++
+ 
+     def test_sort1(self, env):
+         tmpl = env.from_string("{{ [2, 3, 1]|sort }}|{{ [2, 3, 1]|sort(true) }}")
