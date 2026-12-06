@@ -1,0 +1,53 @@
+diff --git a/mlflow/store/artifact/ftp_artifact_repo.py b/mlflow/store/artifact/ftp_artifact_repo.py
+index 836cff6..74824b5 100644
+--- a/mlflow/store/artifact/ftp_artifact_repo.py
++++ b/mlflow/store/artifact/ftp_artifact_repo.py
+@@ -99,7 +99,23 @@ class FTPArtifactRepository(ArtifactRepository):
+         with self.get_ftp_client() as ftp:
+             return self._is_dir(ftp, list_dir)
+ 
+-
++    def list_artifacts(self, path=None):
++        with self.get_ftp_client() as ftp:
++            list_dir = posixpath.join(self.path, path) if path else self.path
++            if not self._is_dir(ftp, list_dir):
++                return []
++            # ``nlst`` may return either bare names or absolute paths, so normalize to names.
++            names = [posixpath.basename(f.rstrip("/")) for f in ftp.nlst(list_dir)]
++            names = [n for n in names if n not in ("", ".", "..")]
++            infos = []
++            for name in names:
++                full_file_path = posixpath.join(list_dir, name)
++                rel_path = posixpath.join(path, name) if path else name
++                if self._is_dir(ftp, full_file_path):
++                    infos.append(FileInfo(rel_path, True, None))
++                else:
++                    infos.append(FileInfo(rel_path, False, self._size(ftp, full_file_path)))
++        return infos
+ 
+     def _download_file(self, remote_file_path, local_path):
+         remote_full_path = (
+diff --git a/run_test.py b/run_test.py
+index ce32b8a..c6f3fc2 100644
+--- a/run_test.py
++++ b/run_test.py
+@@ -1,7 +1,15 @@
+ #!/usr/bin/env python
+ import sys
+ import os
+-sys.path.insert(0, "/project")
+-os.chdir("/project")
+-import pytest
+-sys.exit(pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"]))
++
++
++def main():
++    sys.path.insert(0, "/project")
++    os.chdir("/project")
++    import pytest
++
++    return pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"])
++
++
++if __name__ == "__main__":
++    sys.exit(main())

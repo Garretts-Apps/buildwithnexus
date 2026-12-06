@@ -1,0 +1,98 @@
+diff --git a/mlflow/store/artifact/ftp_artifact_repo.py b/mlflow/store/artifact/ftp_artifact_repo.py
+index 836cff6..06fe6c5 100644
+--- a/mlflow/store/artifact/ftp_artifact_repo.py
++++ b/mlflow/store/artifact/ftp_artifact_repo.py
+@@ -99,7 +99,31 @@ class FTPArtifactRepository(ArtifactRepository):
+         with self.get_ftp_client() as ftp:
+             return self._is_dir(ftp, list_dir)
+ 
+-
++    def list_artifacts(self, path=None):
++        if path:
++            # Reject paths that would escape the artifact root (e.g. "../../etc").
++            normalized = posixpath.normpath(path)
++            if posixpath.isabs(normalized) or normalized == ".." or normalized.startswith("../"):
++                raise MlflowException(f"Invalid artifact path: '{path}'")
++        with self.get_ftp_client() as ftp:
++            list_dir = posixpath.join(self.path, path) if path else self.path
++            if not self._is_dir(ftp, list_dir):
++                return []
++            artifact_files = ftp.nlst(list_dir)
++            # ftp.nlst may return absolute paths; keep only the entry names. Names are
++            # taken from the server, so drop anything that is not a plain name.
++            names = [posixpath.basename(f.rstrip("/")) for f in artifact_files]
++            names = [n for n in names if n not in ("", ".", "..")]
++            infos = []
++            for file_name in names:
++                file_path = posixpath.join(path, file_name) if path else file_name
++                full_file_path = posixpath.join(list_dir, file_name)
++                if self._is_dir(ftp, full_file_path):
++                    infos.append(FileInfo(file_path, True, None))
++                else:
++                    size = self._size(ftp, full_file_path)
++                    infos.append(FileInfo(file_path, False, size))
++        return infos
+ 
+     def _download_file(self, remote_file_path, local_path):
+         remote_full_path = (
+diff --git a/run_test.py b/run_test.py
+index ce32b8a..c6f3fc2 100644
+--- a/run_test.py
++++ b/run_test.py
+@@ -1,7 +1,15 @@
+ #!/usr/bin/env python
+ import sys
+ import os
+-sys.path.insert(0, "/project")
+-os.chdir("/project")
+-import pytest
+-sys.exit(pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"]))
++
++
++def main():
++    sys.path.insert(0, "/project")
++    os.chdir("/project")
++    import pytest
++
++    return pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"])
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/store/artifact/test_ftp_artifact_repo.py b/tests/store/artifact/test_ftp_artifact_repo.py
+index 898430c..7664512 100644
+--- a/tests/store/artifact/test_ftp_artifact_repo.py
++++ b/tests/store/artifact/test_ftp_artifact_repo.py
+@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
+ 
+ import pytest
+ 
++from mlflow.exceptions import MlflowException
+ from mlflow.store.artifact.artifact_repository_registry import get_artifact_repository
+ from mlflow.store.artifact.ftp_artifact_repo import FTPArtifactRepository
+ 
+@@ -409,3 +410,24 @@ def test_log_artifact_reuse_ftp_client(ftp_mock, tmp_path):
+     repo.log_artifact(fpath, "subdir3")
+ 
+     assert repo.get_ftp_client.call_count == 3
++
++
++@pytest.mark.parametrize("bad_path", ["../secret", "a/../../secret", "/etc/passwd"])
++def test_list_artifacts_rejects_path_traversal(bad_path):
++    repo = FTPArtifactRepository("ftp://test_ftp/some/path")
++    repo.get_ftp_client = MagicMock()
++    with pytest.raises(MlflowException, match="Invalid artifact path"):
++        repo.list_artifacts(path=bad_path)
++    repo.get_ftp_client.assert_not_called()
++
++
++def test_list_artifacts_ignores_hostile_nlst_entries(ftp_mock):
++    repo = FTPArtifactRepository("ftp://test_ftp/some/path")
++    repo.get_ftp_client = MagicMock()
++    repo.get_ftp_client.return_value = MagicMock(__enter__=MagicMock(return_value=ftp_mock))
++    ftp_mock.nlst = MagicMock(return_value=[".", "..", "/some/path/..", "../../etc/passwd"])
++    ftp_mock.cwd = MagicMock(side_effect=[None, ftplib.error_perm])
++    ftp_mock.size = MagicMock(return_value=1)
++    artifacts = repo.list_artifacts()
++    assert [a.path for a in artifacts] == ["passwd"]
++    ftp_mock.size.assert_called_once_with("/some/path/passwd")
