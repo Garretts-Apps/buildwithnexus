@@ -1,0 +1,85 @@
+diff --git a/mlflow/store/artifact/ftp_artifact_repo.py b/mlflow/store/artifact/ftp_artifact_repo.py
+index 836cff6..67c0162 100644
+--- a/mlflow/store/artifact/ftp_artifact_repo.py
++++ b/mlflow/store/artifact/ftp_artifact_repo.py
+@@ -99,6 +99,26 @@ class FTPArtifactRepository(ArtifactRepository):
+         with self.get_ftp_client() as ftp:
+             return self._is_dir(ftp, list_dir)
+ 
++    def list_artifacts(self, path=None):
++        with self.get_ftp_client() as ftp:
++            list_dir = posixpath.join(self.path, path) if path else self.path
++            if not self._is_dir(ftp, list_dir):
++                return []
++            # Some servers return absolute paths, others relative ones; keep only the
++            # final component so results are always relative to `list_dir`. This also
++            # drops any directory components a server might smuggle into names.
++            names = [posixpath.basename(x.rstrip("/")) for x in ftp.nlst(list_dir)]
++            infos = []
++            for name in names:
++                if name in ("", ".", ".."):
++                    continue
++                file_path = posixpath.join(path, name) if path else name
++                full_file_path = posixpath.join(list_dir, name)
++                if self._is_dir(ftp, full_file_path):
++                    infos.append(FileInfo(file_path, True, None))
++                else:
++                    infos.append(FileInfo(file_path, False, self._size(ftp, full_file_path)))
++        return infos
+ 
+ 
+     def _download_file(self, remote_file_path, local_path):
+diff --git a/run_test.py b/run_test.py
+index ce32b8a..b527d5b 100644
+--- a/run_test.py
++++ b/run_test.py
+@@ -1,7 +1,10 @@
+ #!/usr/bin/env python
+ import sys
+ import os
+-sys.path.insert(0, "/project")
+-os.chdir("/project")
++
+ import pytest
+-sys.exit(pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"]))
++
++if __name__ == "__main__":
++    sys.path.insert(0, "/project")
++    os.chdir("/project")
++    sys.exit(pytest.main(["-v", "--confcutdir=/tmp", "tests/store/artifact/test_ftp_artifact_repo.py"]))
+diff --git a/tests/store/artifact/test_ftp_artifact_repo.py b/tests/store/artifact/test_ftp_artifact_repo.py
+index 898430c..9807c1e 100644
+--- a/tests/store/artifact/test_ftp_artifact_repo.py
++++ b/tests/store/artifact/test_ftp_artifact_repo.py
+@@ -409,3 +409,31 @@ def test_log_artifact_reuse_ftp_client(ftp_mock, tmp_path):
+     repo.log_artifact(fpath, "subdir3")
+ 
+     assert repo.get_ftp_client.call_count == 3
++
++
++def test_list_artifacts_ignores_hostile_nlst_entries(ftp_mock):
++    artifact_root_path = "/experiment_id/run_id/"
++    repo = FTPArtifactRepository("ftp://test_ftp" + artifact_root_path)
++
++    repo.get_ftp_client = MagicMock()
++    call_mock = MagicMock(return_value=ftp_mock)
++    repo.get_ftp_client.return_value = MagicMock(__enter__=call_mock)
++
++    # Entries a malicious/odd server might return: dot entries, traversal, absolute
++    # paths and trailing slashes. Only safe basenames may come back.
++    ftp_mock.nlst = MagicMock(
++        return_value=[".", "..", "../../etc/passwd", "/etc/shadow", "subdir/", "ok.txt"]
++    )
++    ftp_mock.size = MagicMock(return_value=1)
++    ftp_mock.cwd = MagicMock(side_effect=lambda p: None if p.endswith(("subdir", "run_id/")) else _raise_perm()
++    )
++
++    artifacts = repo.list_artifacts()
++
++    assert [a.path for a in artifacts] == ["passwd", "shadow", "subdir", "ok.txt"]
++    assert all(".." not in a.path and not a.path.startswith("/") for a in artifacts)
++    assert [a.is_dir for a in artifacts] == [False, False, True, False]
++
++
++def _raise_perm():
++    raise ftplib.error_perm
