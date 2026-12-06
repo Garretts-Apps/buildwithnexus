@@ -132,6 +132,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **An advisor model.** `advisor` (`{"provider", "model"}`, optionally
+  `base_url` and `context_tokens`) in your own settings names a second model on
+  its own endpoint. The `review` gate's reviewer runs on it, and so does any
+  helper whose agent file says `model: advisor`; the gate says which model
+  reviewed. Only your own files can set it: a project's value is dropped even
+  when trusted. Unset, requests are unchanged. See `docs/checks.md`.
+- **Helpers as skill folders.** `agents/<name>/SKILL.md` defines a helper like
+  `agents/<name>.md` does, and wins over a flat file of the same name. A
+  checkout's folder helpers wait for trust and are pinned by content, as its
+  agent files are.
 - **Prompts for the safety gates.** A short safety section is part of the
   system prompt at every window size (about 55 tokens in a window of 16,384
   or less, about 115 above; `/system-prompt` shows it as `safety`), and each

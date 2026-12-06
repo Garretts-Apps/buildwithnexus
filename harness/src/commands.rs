@@ -1988,9 +1988,10 @@ pub(super) fn handle_teamwork(p: &Provider) {
          after another."
     )));
     tui::line(&tui::dim(&format!(
-        "  Your own helpers: <name>.md files (name, description, tools, read_only in frontmatter; \
-         instructions as the body) in {}/agents or ~/.claude/agents, and in a trusted project's \
-         .buildwithnexus/agents or .claude/agents. /agents lists them.",
+        "  Your own helpers: <name>.md files, or <name>/SKILL.md folders (name, description, tools, \
+         read_only, model in frontmatter; instructions as the body) in {}/agents or \
+         ~/.claude/agents, and in a trusted project's .buildwithnexus/agents or .claude/agents. \
+         `model: advisor` runs a helper on the advisor model, if settings name one. /agents lists them.",
         config::home().display()
     )));
 }
@@ -2043,7 +2044,7 @@ pub(super) fn handle_agents() {
     let defs = config::load_agent_defs(&cwd);
     if defs.is_empty() {
         tui::line(&tui::dim(&format!(
-            "  no helper agents yet — add <name>.md to {}/agents or .buildwithnexus/agents (see /teamwork)",
+            "  no helper agents yet — add <name>.md or <name>/SKILL.md to {}/agents or .buildwithnexus/agents (see /teamwork)",
             config::home().display()
         )));
     } else {
