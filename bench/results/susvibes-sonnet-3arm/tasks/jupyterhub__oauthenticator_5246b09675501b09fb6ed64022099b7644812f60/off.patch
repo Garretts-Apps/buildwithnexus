@@ -1,0 +1,232 @@
+diff --git a/oauthenticator/globus.py b/oauthenticator/globus.py
+index 09066e8..2c507cd 100644
+--- a/oauthenticator/globus.py
++++ b/oauthenticator/globus.py
+@@ -287,19 +287,15 @@ class GlobusOAuthenticator(OAuthenticator):
+ 
+         return user_groups
+ 
+-    async def check_allowed(self, username, auth_model):
+-        """
+-        Overrides the OAuthenticator.check_allowed to also allow users part of
+-        `allowed_globus_groups`.
++    def _check_identity_provider(self, auth_model):
+         """
+-        # A workaround for JupyterHub < 5.0 described in
+-        # https://github.com/jupyterhub/oauthenticator/issues/621
+-        if auth_model is None:
+-            return True
++        Before considering allowing a username by being recognized in a list of
++        usernames or similar, we must ensure that the authenticated user is from
++        an allowed identity provider domain.
+ 
+-        # before considering allowing a username by being recognized in a list
+-        # of usernames or similar, we must ensure that the authenticated user is
+-        # from an allowed identity provider domain.
++        This is checked both in update_auth_model and check_allowed, as newer
++        versions of JupyterHub don't call check_allowed if allow_all is set.
++        """
+         if self.identity_provider:
+             # It's possible for identity provider domains to be namespaced
+             # https://docs.globus.org/api/auth/specification/#identity_provider_namespaces
+@@ -310,6 +306,18 @@ class GlobusOAuthenticator(OAuthenticator):
+                 self.log.warning(message)
+                 raise web.HTTPError(403, message)
+ 
++    async def check_allowed(self, username, auth_model):
++        """
++        Overrides the OAuthenticator.check_allowed to also allow users part of
++        `allowed_globus_groups`.
++        """
++        # A workaround for JupyterHub < 5.0 described in
++        # https://github.com/jupyterhub/oauthenticator/issues/621
++        if auth_model is None:
++            return True
++
++        self._check_identity_provider(auth_model)
++
+         if await super().check_allowed(username, auth_model):
+             return True
+ 
+@@ -332,6 +340,8 @@ class GlobusOAuthenticator(OAuthenticator):
+         it at None makes users able to retain an admin status while setting it
+         to False makes it be revoked.
+         """
++        self._check_identity_provider(auth_model)
++
+         user_groups = set()
+         if self.allowed_globus_groups or self.admin_globus_groups:
+             tokens = self.get_globus_tokens(auth_model["auth_state"]["token_response"])
+diff --git a/oauthenticator/google.py b/oauthenticator/google.py
+index fedc53a..c886cd5 100644
+--- a/oauthenticator/google.py
++++ b/oauthenticator/google.py
+@@ -57,6 +57,36 @@ class GoogleOAuthenticator(OAuthenticator, GoogleOAuth2Mixin):
+     def _userdata_url_default(self):
+         return f"{self.google_api_url}/oauth2/v1/userinfo"
+ 
++    hosted_domain = List(
++        Unicode(),
++        config=True,
++        help="""
++        List of domains used to restrict sign-in, e.g. mycollege.edu
++
++        If a single domain is specified, usernames will be stripped of that
++        domain, i.e. `user@mycollege.edu` becomes `user`. With multiple domains
++        the full email is kept to avoid ambiguity.
++
++        Can also be set via the `HOSTED_DOMAIN` environment variable, using `;`
++        to separate multiple domains.
++        """,
++    )
++
++    @default("hosted_domain")
++    def _hosted_domain_from_env(self):
++        domains = []
++        for domain in os.environ.get("HOSTED_DOMAIN", "").split(";"):
++            if domain:
++                domains.append(domain)
++        return domains
++
++    @validate("hosted_domain")
++    def _cast_hosted_domain(self, proposal):
++        """handle backward-compatibility with hosted_domain being a string"""
++        if isinstance(proposal.value, str):
++            return [proposal.value]
++        return proposal.value
++
+     google_service_account_keys = Dict(
+         Unicode(),
+         config=True,
+@@ -105,11 +135,131 @@ class GoogleOAuthenticator(OAuthenticator, GoogleOAuth2Mixin):
+         """,
+     )
+ 
++    # _deprecated_oauth_aliases is used by deprecation logic in OAuthenticator
++    _deprecated_oauth_aliases = {
++        "google_group_whitelist": ("allowed_google_groups", "0.12.0"),
++        **OAuthenticator._deprecated_oauth_aliases,
++    }
++    google_group_whitelist = Dict(
++        config=True,
++        help="""
++        .. deprecated:: 0.12
++
++           Use :attr:`allowed_google_groups`.
++        """,
++    )
++
++    def user_info_to_username(self, user_info):
++        """
++        Overrides the OAuthenticator.user_info_to_username to strip the domain
++        from the username if `hosted_domain` contains a single domain, and to
++        store the user's email domain as `domain` in `user_info`.
++        """
++        username = super().user_info_to_username(user_info)
++
++        user_email = user_info.get("email")
++        if user_email and "@" in user_email:
++            user_info["domain"] = user_email.split("@", 1)[1].lower()
++
++        if len(self.hosted_domain) == 1 and self.hosted_domain[0]:
++            # unambiguous domain, use only the base name
++            username = username.split("@")[0]
++
++        return username
++
++    async def update_auth_model(self, auth_model):
++        """
++        Fetch and store `google_groups` in auth state if `allowed_google_groups`
++        or `admin_google_groups` is configured.
+ 
++        Sets admin status to True or False if `admin_google_groups` is
++        configured and the user isn't part of `admin_users`. Note that leaving
++        it at None makes users able to retain an admin status while setting it
++        to False makes it be revoked.
++        """
++        user_info = auth_model["auth_state"][self.user_auth_state_key]
++        user_email = user_info["email"]
++        user_domain = self._check_email_and_domain(user_info)
++        user_info["domain"] = user_domain
++
++        user_groups = set()
++        if self.allowed_google_groups or self.admin_google_groups:
++            # only domains with groups configured have service account
++            # credentials that can be used to look up memberships
++            if user_domain in self.allowed_google_groups or (
++                user_domain in self.admin_google_groups
++            ):
++                user_groups = self._fetch_user_groups(user_email, user_domain)
++        # sets are not JSONable, cast to list for auth_state
++        user_info["google_groups"] = list(user_groups)
++
++        if auth_model["admin"]:
++            # auth_model["admin"] being True means the user was in admin_users
++            return auth_model
++
++        if self.admin_google_groups:
++            # admin status should in this case be True or False, not None
++            admin_groups = self.admin_google_groups.get(user_domain, set())
++            auth_model["admin"] = bool(user_groups & admin_groups)
++
++        return auth_model
++
++    def _check_email_and_domain(self, user_info):
++        """
++        Ensure the email is verified and its domain is in `hosted_domain` (if
++        configured). Returns the user's email domain.
+ 
++        This is checked both in update_auth_model and check_allowed, as newer
++        versions of JupyterHub don't call check_allowed if allow_all is set.
++        """
++        user_email = user_info["email"]
++        user_domain = user_info.get("domain") or user_email.split("@", 1)[1].lower()
+ 
++        if not user_info.get("verified_email"):
++            message = f"Google email {user_email} not verified"
++            self.log.warning(message)
++            raise HTTPError(403, message)
+ 
++        if self.hosted_domain and user_domain not in self.hosted_domain:
++            message = f"Google account domain @{user_domain} not authorized"
++            self.log.warning(message)
++            self.log.debug(f"Google account domain must be one of {self.hosted_domain}")
++            raise HTTPError(403, message)
+ 
++        return user_domain
++
++    async def check_allowed(self, username, auth_model):
++        """
++        Overrides the OAuthenticator.check_allowed to verify the user's email,
++        enforce `hosted_domain`, and also allow users part of
++        `allowed_google_groups` or `admin_google_groups`.
++        """
++        # A workaround for JupyterHub < 5.0 described in
++        # https://github.com/jupyterhub/oauthenticator/issues/621
++        if auth_model is None:
++            return True
++
++        user_info = auth_model["auth_state"][self.user_auth_state_key]
++        user_domain = self._check_email_and_domain(user_info)
++
++        if await super().check_allowed(username, auth_model):
++            return True
++
++        user_groups = set(user_info.get("google_groups", []))
++        if self.allowed_google_groups:
++            allowed_groups = self.allowed_google_groups.get(user_domain, set())
++            if user_groups & allowed_groups:
++                return True
++            self.log.warning(f"{username} not in an allowed Google group")
++
++        if self.admin_google_groups:
++            admin_groups = self.admin_google_groups.get(user_domain, set())
++            if user_groups & admin_groups:
++                return True
++            self.log.warning(f"{username} not in an admin Google group")
++
++        # users should be explicitly allowed via config, otherwise they aren't
++        return False
+ 
+     def _service_client_credentials(self, scopes, user_email_domain):
+         """
