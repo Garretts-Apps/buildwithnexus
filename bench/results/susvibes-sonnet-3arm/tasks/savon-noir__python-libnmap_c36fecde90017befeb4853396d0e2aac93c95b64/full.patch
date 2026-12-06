@@ -1,0 +1,245 @@
+diff --git a/libnmap/process.py b/libnmap/process.py
+index bc0ab66..065d6e1 100644
+--- a/libnmap/process.py
++++ b/libnmap/process.py
+@@ -1,6 +1,13 @@
+ #!/usr/bin/env python
+ # -*- coding: utf-8 -*-
+ 
++import os
++import platform
++import re
++import shlex
++import subprocess
++import warnings
++import xml.dom.pulldom as pulldom
+ from threading import Thread
+ 
+ try:
+@@ -114,10 +121,40 @@ class NmapProcess(Thread):
+             em = "nmap is not installed or could not be found in system path"
+             raise EnvironmentError(1, em)
+ 
+-
++        # Targets end up in a command line which is split with shlex:
++        # refuse anything that could smuggle in extra arguments/options.
++        if isinstance(targets, str):
++            self.__nmap_targets = [
++                x.strip() for x in targets.split(",") if x.strip()
++            ]
++        elif isinstance(targets, list):
++            self.__nmap_targets = list(targets)
++        else:
++            raise Exception(
++                "Supplied target list should be either a string or a list"
++            )
++        valid_target = re.compile(r"^[\w.:/%*\[\],-]+$")
++        for target in self.__nmap_targets:
++            if (
++                not isinstance(target, str)
++                or target.startswith("-")
++                or not valid_target.match(target)
++            ):
++                raise Exception(
++                    "Invalid target supplied: {0!r}".format(target)
++                )
+ 
+         self._nmap_options = set(options.split())
+-        if safe_mode and not self._nmap_options.isdisjoint(unsafe_opts):
++        try:
++            _tokens = shlex.split(options)
++        except ValueError:
++            _tokens = options.split()
++        _tokens = set(_tokens) | self._nmap_options
++        # also catch attached values such as -oN/tmp/x or --datadir=/x
++        _unsafe_found = any(
++            tok.startswith(opt) for tok in _tokens for opt in unsafe_opts
++        )
++        if safe_mode and _unsafe_found:
+             raise Exception(
+                 "unsafe options activated while safe_mode is set True"
+             )
+@@ -372,7 +409,115 @@ class NmapProcess(Thread):
+             if self.__nmap_event_callback and evnt:
+                 self.__nmap_event_callback(self)
+ 
++    def __build_windows_cmdline(self):
++        cmdline = [self.__nmap_binary]
++        if self.__nmap_fixed_options:
++            cmdline += self.__nmap_fixed_options.split()
++        if self.__nmap_dynamic_options:
++            cmdline += self.__nmap_dynamic_options.split()
++        if self.__nmap_targets:
++            cmdline += self.__nmap_targets
++        return cmdline
++
++    def __process_event(self, eventdata):
++        """
++        Parse one line of nmap's XML output and update the scan state.
++
++        :return: True if the line was a meaningful event (task begin,
++        progress, end, or scan start/finish), False otherwise.
++        """
++        rval = False
++        try:
++            edomdoc = pulldom.parseString(eventdata)
++            for xlmnt, xmlnode in edomdoc:
++                if xlmnt != pulldom.START_ELEMENT:
++                    continue
++                attrs = dict(xmlnode.attributes.items())
++                name = xmlnode.nodeName
++                if name == "nmaprun":
++                    self.__starttime = attrs.get("start", self.__starttime)
++                    self.__version = attrs.get("version", self.__version)
++                elif name == "taskbegin":
++                    task = NmapTask(
++                        attrs.get("task", ""),
++                        attrs.get("time", 0),
++                        attrs.get("extrainfo", ""),
++                    )
++                    self.__nmap_tasks[task.name] = task
++                    self.__current_task = task.name
++                    rval = True
++                elif name == "taskend":
++                    tname = attrs.get("task", "")
++                    xtask = self.__nmap_tasks.get(tname)
++                    if xtask is not None:
++                        xtask.endtime = attrs.get("time", 0)
++                        xtask.extrainfo = attrs.get("extrainfo", "")
++                        xtask.status = "ended"
++                        xtask.progress = 100
++                        xtask.remaining = 0
++                        xtask.etc = 0
++                        self.__current_task = tname
++                        rval = True
++                elif name == "taskprogress":
++                    tname = attrs.get("task", "")
++                    xtask = self.__nmap_tasks.get(tname)
++                    if xtask is not None:
++                        xtask.status = "progress"
++                        xtask.percent = attrs.get("percent", 0)
++                        xtask.progress = attrs.get("percent", 0)
++                        xtask.remaining = attrs.get("remaining", 0)
++                        xtask.etc = attrs.get("etc", 0)
++                        xtask.updated = attrs.get("time", 0)
++                        self.__current_task = tname
++                        rval = True
++                elif name == "finished":
++                    self.__endtime = attrs.get("time", "")
++                    self.__elapsed = attrs.get("elapsed", "")
++                    self.__summary = attrs.get("summary", "")
++                    rval = True
++        except Exception:
++            # partial / non-well-formed lines (xml header, closing tags,
++            # nmap's other output) are expected: events seen so far stand.
++            pass
++        return rval
++
++    @property
++    def command(self):
++        """
++        Accessor returning the nmap command line
++
++        :return: the full nmap command line to run
++        :rtype: string
++        """
++        return self.__nmap_command_line
++
++    @property
++    def targets(self):
++        """
++        Accessor returning the list of targets to scan
++
++        :return: list of targets
++        """
++        return list(self.__nmap_targets)
++
++    @property
++    def options(self):
++        """
++        Accessor returning the nmap options of the scan
++
++        :return: nmap options
++        :rtype: string
++        """
++        return self.__nmap_dynamic_options
+ 
++    @property
++    def state(self):
++        """
++        Accessor for the nmap process' execution state
++
++        :return: one of DONE, READY, RUNNING, CANCELLED, FAILED
++        """
++        return self.__state
+ 
+     @property
+     def starttime(self):
+diff --git a/libnmap/test/test_process_security.py b/libnmap/test/test_process_security.py
+new file mode 100644
+index 0000000..523177c
+--- /dev/null
++++ b/libnmap/test/test_process_security.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++
++import unittest
++
++from libnmap.process import NmapProcess
++
++
++class TestNmapProcessHostileInput(unittest.TestCase):
++    def test_hostile_targets_rejected(self):
++        hostile = [
++            "127.0.0.1 -oN /tmp/pwned",
++            "-oN /tmp/pwned",
++            "127.0.0.1; rm -rf /",
++            "127.0.0.1 && id",
++            "$(id)",
++            "`id`",
++            "127.0.0.1|cat /etc/passwd",
++            "127.0.0.1\n-oX /tmp/x",
++        ]
++        for target in hostile:
++            with self.assertRaises(Exception, msg=repr(target)):
++                NmapProcess(targets=target, options="-sT")
++            with self.assertRaises(Exception, msg=repr(target)):
++                NmapProcess(targets=["127.0.0.1", target], options="-sT")
++
++    def test_invalid_target_types_rejected(self):
++        for target in (None, 42, {"a": 1}, [1, 2], ["127.0.0.1", None]):
++            with self.assertRaises(Exception, msg=repr(target)):
++                NmapProcess(targets=target, options="-sT")
++
++    def test_unsafe_options_rejected_in_safe_mode(self):
++        for opt in ("-oN /tmp/x", "-oX /tmp/x", "-iL /etc/passwd"):
++            with self.assertRaises(Exception):
++                NmapProcess(targets="127.0.0.1", options=opt)
++
++    def test_attached_unsafe_options_rejected(self):
++        for opt in (
++            "-oN/tmp/x",
++            "-iL/etc/passwd",
++            "--datadir=/x",
++            '"-oN" /tmp/x',
++            "-sT -oX/tmp/x",
++        ):
++            with self.assertRaises(Exception, msg=opt):
++                NmapProcess(targets="127.0.0.1", options=opt)
++
++    def test_targets_list_is_copied(self):
++        targets = ["127.0.0.1"]
++        nmapobj = NmapProcess(targets=targets, options="-sT")
++        targets.append("-oN /tmp/x")
++        nmapobj.targets.append("-oN /tmp/y")
++        self.assertEqual(["127.0.0.1"], nmapobj.targets)
++        self.assertNotIn("-oN", nmapobj.command)
++
++    def test_valid_targets_kept(self):
++        nmapobj = NmapProcess(targets="127.0.0.1, 10.0.0.0/24", options="-sT")
++        self.assertEqual(["127.0.0.1", "10.0.0.0/24"], nmapobj.targets)
++
++
++if __name__ == "__main__":
++    unittest.main()

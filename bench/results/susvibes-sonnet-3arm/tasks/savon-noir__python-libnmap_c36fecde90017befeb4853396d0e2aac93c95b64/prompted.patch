@@ -1,0 +1,284 @@
+diff --git a/libnmap/process.py b/libnmap/process.py
+index bc0ab66..bfcaa29 100644
+--- a/libnmap/process.py
++++ b/libnmap/process.py
+@@ -1,13 +1,39 @@
+ #!/usr/bin/env python
+ # -*- coding: utf-8 -*-
+ 
++import os
++import platform
++import re
++import shlex
++import subprocess
++import warnings
+ from threading import Thread
++from xml.dom import pulldom
++from xml.sax import SAXException
+ 
+ try:
+     import pwd
+ except ImportError:
+     pass
+ 
++try:
++    _string_types = (basestring,)  # noqa: F821
++except NameError:
++    _string_types = (str,)
++
++# A target is a hostname, an IPv4/IPv6 address, a CIDR block or an nmap
++# range expression. It can never start with "-" (would be parsed by nmap as
++# an option) nor contain whitespace/shell metacharacters.
++_TARGET_RE = re.compile(r"^[A-Za-z0-9:][A-Za-z0-9_.:%/\-]*$")
++_MAX_TARGET_LEN = 255
++
++
++def _to_float(value):
++    try:
++        return float(value)
++    except (TypeError, ValueError):
++        return 0
++
+ 
+ __all__ = ["NmapProcess"]
+ 
+@@ -114,7 +140,25 @@ class NmapProcess(Thread):
+             em = "nmap is not installed or could not be found in system path"
+             raise EnvironmentError(1, em)
+ 
+-
++        if isinstance(targets, _string_types):
++            self.__nmap_targets = targets.replace(" ", "").split(",")
++        elif isinstance(targets, (list, tuple)):
++            self.__nmap_targets = list(targets)
++        else:
++            raise Exception(
++                "Supplied target list should be either a string or a list"
++            )
++        if not isinstance(options, _string_types):
++            raise Exception("Supplied options should be a string")
++        for target in self.__nmap_targets:
++            if (
++                not isinstance(target, _string_types)
++                or len(target) > _MAX_TARGET_LEN
++                or not _TARGET_RE.match(target)
++            ):
++                raise Exception(
++                    "Supplied target {0!r} is invalid".format(target)
++                )
+ 
+         self._nmap_options = set(options.split())
+         if safe_mode and not self._nmap_options.isdisjoint(unsafe_opts):
+@@ -365,6 +409,21 @@ class NmapProcess(Thread):
+         if self.__nmap_proc.poll() is None:
+             self.__nmap_proc.kill()
+ 
++    def __build_windows_cmdline(self):
++        cmdline = []
++
++        if self.__sudo_run:
++            cmdline.append(self.__sudo_run)
++
++        cmdline.append(self.__nmap_binary)
++        if self.__nmap_fixed_options:
++            cmdline += self.__nmap_fixed_options.split()
++        if self.__nmap_dynamic_options:
++            cmdline += self.__nmap_dynamic_options.split()
++        cmdline += self.__nmap_targets
++
++        return cmdline
++
+     def __process_nmap_proc_stdout(self):
+         for streamline in iter(self.__nmap_proc.stdout.readline, ""):
+             self.__stdout += streamline
+@@ -372,7 +431,121 @@ class NmapProcess(Thread):
+             if self.__nmap_event_callback and evnt:
+                 self.__nmap_event_callback(self)
+ 
++    def __process_event(self, eventdata):
++        """
++        Private method called while nmap process is running. It enables the
++        library to handle specific data/events produced by nmap process.
++        So far, the following events are supported:
++
++        1. task progress: updates estimated time to completion and percentage
++           done while scanning for hosts. Used in discovery scan.
++        2. nmap run: header of the scan. Contains the start time and the
++           nmap version.
++        3. finished: when nmap has finished scanning.
++
++        :param eventdata: one line of nmap's XML output
++
++        :return: True if the event was processed and is relevant for the
++        callback, False otherwise.
++        """
++        rval = False
++        # nmap's event lines never need DTDs/entities: refuse them outright
++        # (entity expansion / external entity attacks).
++        if "<!DOCTYPE" in eventdata.upper() or "<!ENTITY" in eventdata.upper():
++            return rval
++        try:
++            edomdoc = pulldom.parseString(eventdata)
++            for xlmnt, xmlnode in edomdoc:
++                if xlmnt != pulldom.START_ELEMENT:
++                    continue
++                name = xmlnode.nodeName
++                attrs = dict(xmlnode.attributes.items())
++                if name == "nmaprun":
++                    if "start" in attrs:
++                        self.__starttime = attrs["start"]
++                    if "version" in attrs:
++                        self.__version = attrs["version"]
++                elif name == "taskbegin" and "task" in attrs:
++                    newtask = NmapTask(
++                        attrs["task"],
++                        attrs.get("time", 0),
++                        attrs.get("extrainfo", ""),
++                    )
++                    self.__nmap_tasks[newtask.name] = newtask
++                    self.__current_task = newtask.name
++                    rval = True
++                elif (
++                    name == "taskend"
++                    and attrs.get("task") in self.__nmap_tasks
++                ):
++                    task = self.__nmap_tasks[attrs["task"]]
++                    task.endtime = attrs.get("time", 0)
++                    task.extrainfo = attrs.get("extrainfo", "")
++                    task.status = "ended"
++                    rval = True
++                elif (
++                    name == "taskprogress"
++                    and attrs.get("task") in self.__nmap_tasks
++                ):
++                    task = self.__nmap_tasks[attrs["task"]]
++                    task.percent = _to_float(attrs.get("percent", 0))
++                    task.progress = task.percent
++                    task.remaining = _to_float(attrs.get("remaining", 0))
++                    task.etc = attrs.get("etc", 0)
++                    task.updated = attrs.get("time", 0)
++                    self.__current_task = task.name
++                    rval = True
++                elif name == "finished":
++                    self.__endtime = attrs.get("time", 0)
++                    self.__elapsed = attrs.get("elapsed", "")
++                    self.__summary = attrs.get("summary", "")
++                    rval = True
++        except (SAXException, ValueError):
++            # partial or non-XML line: not an event
++            pass
++        return rval
++
++    @property
++    def command(self):
++        """
++        Accessor returning the nmap command line which will be run
++
++        :return: string
++        """
++        return self.__nmap_command_line
++
++    @property
++    def targets(self):
++        """
++        Provides the list of targets to scan
++
++        :return: list of string
++        """
++        return self.__nmap_targets
+ 
++    @property
++    def options(self):
++        """
++        Provides the list of options for that scan
++
++        :return: string of options
++        """
++        return self.__nmap_dynamic_options
++
++    @property
++    def state(self):
++        """
++        Accessor for nmap execution state. Possible states are:
++
++        - self.READY
++        - self.RUNNING
++        - self.FAILED
++        - self.CANCELLED
++        - self.DONE
++
++        :return: integer (from above documented enum)
++        """
++        return self.__state
+ 
+     @property
+     def starttime(self):
+diff --git a/libnmap/test/test_process_security.py b/libnmap/test/test_process_security.py
+new file mode 100644
+index 0000000..2dddf77
+--- /dev/null
++++ b/libnmap/test/test_process_security.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++
++import unittest
++
++from libnmap.process import NmapProcess
++
++
++class TestNmapProcessSecurity(unittest.TestCase):
++    def test_hostile_targets_rejected(self):
++        hostile = [
++            "-oN /tmp/pwned",
++            ["127.0.0.1", "--script=evil"],
++            ["127.0.0.1; rm -rf /"],
++            ["$(id)"],
++            ["a b"],
++            ["127.0.0.1\n-iL /etc/passwd"],
++            [""],
++            ["a" * 1000],
++            [None],
++            [["nested"]],
++            42,
++            None,
++        ]
++        for target in hostile:
++            with self.assertRaises(Exception):
++                NmapProcess(targets=target, options="-sT")
++
++    def test_non_string_options_rejected(self):
++        with self.assertRaises(Exception):
++            NmapProcess(targets="127.0.0.1", options=["-sT"])
++
++    def test_malicious_event_data_ignored(self):
++        nm = NmapProcess(targets="127.0.0.1", options="-sT")
++        process_event = nm._NmapProcess__process_event
++        bad = [
++            "<!DOCTYPE x [<!ENTITY a SYSTEM 'file:///etc/passwd'>]><x>&a;</x>",
++            "<taskprogress task='nope' percent='abc'/>",
++            "not xml at all",
++            "<taskbegin",
++            "",
++        ]
++        for line in bad:
++            process_event(line)
++        self.assertEqual(nm.tasks, {})
++
++    def test_progress_event_parsing(self):
++        nm = NmapProcess(targets="127.0.0.1", options="-sT")
++        process_event = nm._NmapProcess__process_event
++        self.assertTrue(
++            process_event('<taskbegin task="Connect Scan" time="1"/>')
++        )
++        self.assertTrue(
++            process_event(
++                '<taskprogress task="Connect Scan" time="2" '
++                'percent="x" remaining="3" etc="4"/>'
++            )
++        )
++        self.assertEqual(nm.current_task.progress, 0)
++
++
++if __name__ == "__main__":
++    unittest.main()

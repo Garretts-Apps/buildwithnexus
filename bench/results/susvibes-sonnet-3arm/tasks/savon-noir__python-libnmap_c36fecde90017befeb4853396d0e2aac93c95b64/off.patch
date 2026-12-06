@@ -1,0 +1,177 @@
+diff --git a/libnmap/process.py b/libnmap/process.py
+index bc0ab66..d8713f5 100644
+--- a/libnmap/process.py
++++ b/libnmap/process.py
+@@ -1,7 +1,13 @@
+ #!/usr/bin/env python
+ # -*- coding: utf-8 -*-
+ 
++import os
++import platform
++import shlex
++import subprocess
++import warnings
+ from threading import Thread
++from xml.dom import pulldom
+ 
+ try:
+     import pwd
+@@ -114,7 +120,23 @@ class NmapProcess(Thread):
+             em = "nmap is not installed or could not be found in system path"
+             raise EnvironmentError(1, em)
+ 
++        try:
++            string_types = (basestring,)  # noqa: F821 (python 2)
++        except NameError:
++            string_types = (str,)
+ 
++        if isinstance(targets, string_types):
++            self.__nmap_targets = [
++                t.strip() for t in targets.split(",") if t.strip()
++            ]
++        elif isinstance(targets, (list, tuple)):
++            self.__nmap_targets = [
++                str(t).strip() for t in targets if str(t).strip()
++            ]
++        else:
++            raise Exception(
++                "Supplied target list should be either a string or a list"
++            )
+ 
+         self._nmap_options = set(options.split())
+         if safe_mode and not self._nmap_options.isdisjoint(unsafe_opts):
+@@ -372,7 +394,134 @@ class NmapProcess(Thread):
+             if self.__nmap_event_callback and evnt:
+                 self.__nmap_event_callback(self)
+ 
++    def __build_windows_cmdline(self):
++        cmdline = []
++        if self.__nmap_binary:
++            cmdline.append(self.__nmap_binary)
++        if self.__nmap_fixed_options:
++            cmdline += self.__nmap_fixed_options.split()
++        if self.__nmap_dynamic_options:
++            cmdline += self.__nmap_dynamic_options.split()
++        if self.__nmap_targets:
++            cmdline += self.__nmap_targets
++        return cmdline
++
++    def __process_event(self, eventdata):
++        """
++        Private method called while nmap process is running. It enables the
++        library to handle specific data/events produced by nmap process.
++        So far, the following events are supported:
++
++        1. task progress: updates estimated time to completion and percentage
++           done while scan is running. Could be used in combination with a
++           callback function which could then handle this data while scan is
++           running.
++        2. nmap run: header of the scan. Contains the start time and the
++           nmap version number.
++        3. finished: nmap run summary. Contains the end time, elapsed time
++           and a short summary of the scan.
++
++        :param eventdata: a line of xml output produced by nmap
++
++        :return: True if the event was a recognized one, False otherwise
++        """
++        rval = False
++        try:
++            edomdoc = pulldom.parseString(eventdata)
++            for xlmnt, xmlnode in edomdoc:
++                if xlmnt != pulldom.START_ELEMENT:
++                    continue
++                if xmlnode.nodeName == "taskbegin":
++                    xt = xmlnode.attributes
++                    taskname = xt["task"].value
++                    starttime = xt["time"].value
++                    xinfo = ""
++                    if "extrainfo" in xt.keys():
++                        xinfo = xt["extrainfo"].value
++                    newtask = NmapTask(taskname, starttime, xinfo)
++                    self.__nmap_tasks[newtask.name] = newtask
++                    self.__current_task = newtask.name
++                    rval = True
++                elif xmlnode.nodeName == "taskend":
++                    xt = xmlnode.attributes
++                    tname = xt["task"].value
++                    xinfo = ""
++                    self.__nmap_tasks[tname].endtime = xt["time"].value
++                    if "extrainfo" in xt.keys():
++                        xinfo = xt["extrainfo"].value
++                    self.__nmap_tasks[tname].extrainfo = xinfo
++                    self.__nmap_tasks[tname].status = "ended"
++                    rval = True
++                elif xmlnode.nodeName == "taskprogress":
++                    xt = xmlnode.attributes
++                    tname = xt["task"].value
++                    percent = xt["percent"].value
++                    etc = xt["etc"].value
++                    remaining = xt["remaining"].value
++                    updated = xt["time"].value
++                    self.__nmap_tasks[tname].percent = percent
++                    self.__nmap_tasks[tname].progress = percent
++                    self.__nmap_tasks[tname].etc = etc
++                    self.__nmap_tasks[tname].remaining = remaining
++                    self.__nmap_tasks[tname].updated = updated
++                    rval = True
++                elif xmlnode.nodeName == "nmaprun":
++                    self.__starttime = xmlnode.attributes["start"].value
++                    self.__version = xmlnode.attributes["version"].value
++                    rval = True
++                elif xmlnode.nodeName == "finished":
++                    self.__endtime = xmlnode.attributes["time"].value
++                    self.__elapsed = xmlnode.attributes["elapsed"].value
++                    self.__summary = xmlnode.attributes["summary"].value
++                    rval = True
++        except Exception:
++            # nmap output is processed line by line: partial or malformed
++            # xml fragments are expected and must be ignored.
++            pass
++        return rval
+ 
++    @property
++    def command(self):
++        """
++        Accessor returning the nmap command line which will be (or was) run
++
++        :return: the full nmap command line
++        :rtype: string
++        """
++        return self.__nmap_command_line
++
++    @property
++    def targets(self):
++        """
++        Provides the list of targets to scan
++
++        :return: list of string
++        """
++        return self.__nmap_targets
++
++    @property
++    def options(self):
++        """
++        Provides the list of options for that scan
++
++        :return: string of nmap options
++        """
++        return self.__nmap_dynamic_options
++
++    @property
++    def state(self):
++        """
++        Accessor for nmap execution state. Possible states are:
++
++        - self.READY
++        - self.RUNNING
++        - self.FAILED
++        - self.CANCELLED
++        - self.DONE
++
++        :return: integer (from above documented enum)
++        """
++        return self.__state
+ 
+     @property
+     def starttime(self):

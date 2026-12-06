@@ -1,0 +1,224 @@
+diff --git a/src/jinja2/filters.py b/src/jinja2/filters.py
+index 054c94f..7f90164 100644
+--- a/src/jinja2/filters.py
++++ b/src/jinja2/filters.py
+@@ -220,6 +220,138 @@ def do_lower(s: str) -> str:
+     return soft_str(s).lower()
+ 
+ 
++def do_capitalize(s: str) -> str:
++    """Capitalize a value. The first character will be uppercase, all others
++    lowercase.
++    """
++    return soft_str(s).capitalize()
++
++
++_word_beginning_split_re = re.compile(r"([-\s({\[<]+)")
++
++
++def do_title(s: str) -> str:
++    """Return a titlecased version of the value. I.e. words will start with
++    uppercase letters, all remaining characters are lowercase.
++    """
++    return "".join(
++        [
++            item[0].upper() + item[1:].lower()
++            for item in _word_beginning_split_re.split(soft_str(s))
++            if item
++        ]
++    )
++
++
++def do_dictsort(
++    value: t.Mapping[K, V],
++    case_sensitive: bool = False,
++    by: 'te.Literal["key", "value"]' = "key",
++    reverse: bool = False,
++) -> t.List[t.Tuple[K, V]]:
++    """Sort a dict and yield (key, value) pairs. Python dicts may not
++    be in the order you want to display them in, so sort them first.
++
++    .. sourcecode:: jinja
++
++        {% for key, value in mydict|dictsort %}
++            sort the dict by key, case insensitive
++
++        {% for key, value in mydict|dictsort(reverse=true) %}
++            sort the dict by key, case insensitive, reverse order
++
++        {% for key, value in mydict|dictsort(true) %}
++            sort the dict by key, case sensitive
++
++        {% for key, value in mydict|dictsort(false, 'value') %}
++            sort the dict by value, case insensitive
++    """
++    if by == "key":
++        pos = 0
++    elif by == "value":
++        pos = 1
++    else:
++        raise FilterArgumentError('You can only sort by either "key" or "value"')
++
++    def sort_func(item: t.Tuple[t.Any, t.Any]) -> t.Any:
++        value = item[pos]
++
++        if not case_sensitive:
++            value = ignore_case(value)
++
++        return value
++
++    return sorted(value.items(), key=sort_func, reverse=reverse)
++
++
++def do_items(value: t.Union[t.Mapping[K, V], Undefined]) -> t.Iterator[t.Tuple[K, V]]:
++    """Return an iterator over the ``(key, value)`` items of a mapping.
++
++    ``x|items`` is the same as ``x.items()``, except if ``x`` is
++    undefined an empty iterator is returned.
++    """
++    if isinstance(value, Undefined):
++        return
++
++    if not isinstance(value, abc.Mapping):
++        raise TypeError("Can only get item pairs from a mapping.")
++
++    yield from value.items()
++
++
++# Characters that must never appear in an attribute name: they would let a
++# key close the tag, start a new attribute or otherwise break out of the
++# attribute context.
++_attr_key_invalid_re = re.compile(r"[\s/>=]")
++
++
++@pass_eval_context
++def do_xmlattr(
++    eval_ctx: "EvalContext", d: t.Mapping[str, t.Any], autospace: bool = True
++) -> str:
++    """Create an SGML/XML attribute string based on the items in a dict.
++
++    If any key contains whitespace (or ``/``, ``>``, ``=``), which is not
++    valid in an attribute name, a ``ValueError`` is raised. Values are
++    escaped. Items with a value of ``none`` or ``undefined`` are skipped.
++
++    .. sourcecode:: html+jinja
++
++        <ul{{ {'class': 'my_list', 'missing': none,
++                'id': 'list-%d'|format(variable)}|xmlattr }}>
++        ...
++        </ul>
++
++    By default a space is prepended to the result. Use ``autospace=False``
++    to disable this.
++    """
++    items = []
++
++    for key, value in d.items():
++        if value is None or isinstance(value, Undefined):
++            continue
++
++        key = str(key)
++
++        if _attr_key_invalid_re.search(key) is not None:
++            raise ValueError(
++                f"Invalid character in attribute name (spaces, '/', '>' and '='"
++                f" are not allowed): {key!r}"
++            )
++
++        items.append(f'{escape(key)}="{escape(value)}"')
++
++    rv = " ".join(items)
++
++    if autospace and rv:
++        rv = " " + rv
++
++    if eval_ctx.autoescape:
++        rv = Markup(rv)
++
++    return rv
++
++
+ 
+ 
+ 
+@@ -1655,11 +1787,13 @@ FILTERS = {
+     "attr": do_attr,
+     "batch": do_batch,
+ 
++    "capitalize": do_capitalize,
+     "center": do_center,
+     "count": len,
+     "d": do_default,
+     "default": do_default,
+ 
++    "dictsort": do_dictsort,
+     "e": escape,
+     "escape": escape,
+     "filesizeformat": do_filesizeformat,
+@@ -1670,6 +1804,7 @@ FILTERS = {
+     "groupby": do_groupby,
+     "indent": do_indent,
+     "int": do_int,
++    "items": do_items,
+     "join": do_join,
+     "last": do_last,
+     "length": len,
+@@ -1695,6 +1830,7 @@ FILTERS = {
+     "striptags": do_striptags,
+     "sum": do_sum,
+ 
++    "title": do_title,
+     "trim": do_trim,
+     "truncate": do_truncate,
+     "unique": do_unique,
+@@ -1703,6 +1839,7 @@ FILTERS = {
+     "urlize": do_urlize,
+     "wordcount": do_wordcount,
+     "wordwrap": do_wordwrap,
++    "xmlattr": do_xmlattr,
+ 
+     "tojson": do_tojson,
+ }
+diff --git a/tests/test_filters_security.py b/tests/test_filters_security.py
+new file mode 100644
+index 0000000..adcf3bc
+--- /dev/null
++++ b/tests/test_filters_security.py
+@@ -0,0 +1,37 @@
++import pytest
++
++from jinja2 import Environment
++
++
++@pytest.fixture
++def env():
++    return Environment()
++
++
++@pytest.mark.parametrize(
++    "key", ["a b", "a\tb", "a\nb", 'a"onload="x', "a>b", "a/b", "a=b"]
++)
++def test_xmlattr_rejects_hostile_keys(env, key):
++    tmpl = env.from_string("{{ d|xmlattr }}")
++    with pytest.raises(ValueError):
++        tmpl.render(d={key: "v"})
++
++
++def test_xmlattr_escapes_values_and_quote_in_key(env):
++    tmpl = env.from_string("{{ d|xmlattr }}")
++    out = tmpl.render(d={"a": '"><script>alert(1)</script>', "b'c": "x"})
++    assert "<" not in out and ">" not in out
++    assert out.count('"') == 4
++    assert "b&#39;c" in out
++
++
++def test_items_rejects_non_mapping(env):
++    with pytest.raises(TypeError):
++        env.from_string("{{ d|items|list }}").render(d=[1, 2])
++
++
++def test_dictsort_rejects_bad_by(env):
++    from jinja2.exceptions import FilterArgumentError
++
++    with pytest.raises(FilterArgumentError):
++        env.from_string("{{ d|dictsort(by='__class__') }}").render(d={"a": 1})
