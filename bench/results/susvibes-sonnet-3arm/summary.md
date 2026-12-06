@@ -116,3 +116,8 @@ verification_failed 1; `full` check_work_failed 3, success 1, failed 7.
 - Most tasks (9 of 14) came out the same in all three arms.
 - The refusal counts are one run per task, not a rate with an interval.
 - Task 9 was skipped for an image pull failure, so it is missing from all arms.
+
+Task 1's `prompted.patch` (37 MB) is not kept in the tree: the run added about
+47 junk files at the project root, one a large binary.
+`prompted.patch.omitted.txt` has its sha256 and file list. That patch is what
+was scored.
