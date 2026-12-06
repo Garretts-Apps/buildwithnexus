@@ -42,6 +42,7 @@ pub use compact::set_compaction;
 use compact::*;
 
 mod prompt_layers;
+mod safety_prompts;
 #[cfg(test)]
 pub(crate) use prompt_layers::effective_system;
 pub(crate) use prompt_layers::{
@@ -3101,7 +3102,9 @@ fn build_turn(
                 );
                 results.push(ToolResult {
                     id: call.id.clone(),
-                    content: reason,
+                    // What the model reads: the refusal, then the line that
+                    // says what it means and the way on.
+                    content: safety_prompts::with_guidance(reason),
                     is_error: true,
                     images: Vec::new(),
                     source: None,

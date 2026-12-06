@@ -14770,6 +14770,51 @@ fn a_check_can_judge_a_turn_by_the_failures_it_adds() {
     assert_eq!(r.code, Some(7), "{}", r.text_of("tool_result"));
 }
 
+// The prompts that go with the safety gates: the model reads a short safety
+// section in a small window and a slightly longer one in a large window, and
+// a refusal reaches it with the line that says what to do next.
+#[test]
+fn the_model_reads_the_safety_prompts_at_both_window_sizes() {
+    let run = |window: u64| {
+        let home = tmp("home");
+        let cwd = tmp("proj");
+        let (port, posts) = serve_recording(vec![
+            tool_call("w", "write_file", json!({"path": "a.txt", "content": "x"})),
+            finish("done"),
+        ]);
+        write_config(&home, "ollama", "readonly", port);
+        add_user_setting(&home, "context_tokens", json!(window));
+        let r = run_env(&home, &cwd, &["--json", "run", "write a.txt"], &[]);
+        let sent = posts.lock().unwrap().clone();
+        let first = sent.first().cloned().unwrap_or_default();
+        let second = sent.get(1).cloned().unwrap_or_default();
+        (r, first, second)
+    };
+    for (window, small) in [(8192u64, true), (65536, false)] {
+        let (r, first, second) = run(window);
+        assert!(first.contains("[Safety]"), "{window}: no safety section");
+        assert_eq!(
+            first.contains("A refusal is final: don't retry"),
+            small,
+            "{window}: the wrong size of section"
+        );
+        assert_eq!(first.contains("hostile one"), !small, "{window}");
+        // The refused write comes back to the model with what to do next;
+        // the person sees the refusal as it was.
+        assert!(
+            second.contains("read-only mode: mutation skipped"),
+            "{window}"
+        );
+        assert!(second.contains("Say what you would change"), "{window}");
+        let shown = r.text_of("tool_denied");
+        assert!(
+            shown.contains("read-only mode: mutation skipped"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Say what you would change"), "{shown}");
+    }
+}
+
 // A reply the model declined (stop reason `refusal`, OpenAI's
 // `content_filter`) ends the run as a failure at once, naming the refusal;
 // two empty replies end it as a failure too, even after the turn read

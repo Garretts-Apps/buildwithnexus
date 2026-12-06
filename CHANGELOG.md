@@ -132,6 +132,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **Prompts for the safety gates.** A short safety section is part of the
+  system prompt at every window size (about 55 tokens in a window of 16,384
+  or less, about 115 above; `/system-prompt` shows it as `safety`), and each
+  refusal the model reads now ends with a line of 20 words or fewer on what
+  it means and what to do next. Both say "ask the user" and never how to
+  lift a restriction. You see refusals as before. Added guidance, not a
+  measured gain: the section changes what a benchmark's gate-off arm sees.
 - **`new_failures_only` on a check.** For a project whose tests already
   fail: the check runs when a turn starts, and the turn fails only for
   failing tests that weren't failing then. It reads pytest, unittest, cargo

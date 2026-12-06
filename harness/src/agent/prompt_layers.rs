@@ -145,6 +145,15 @@ pub(crate) fn context_pieces(cwd: &Path, context_tokens: usize) -> Vec<PromptPie
 
     // The tool manifest is what tells the model the built-ins exist.
     push(&mut parts, "built-in tools", "built-in", tool_manifest());
+    // What the safety gates refuse and what to do about it: small enough to
+    // keep in every window, so it is sent before the sections compact mode
+    // drops.
+    push(
+        &mut parts,
+        "safety",
+        "built-in",
+        super::safety_prompts::safety_section(compact).to_string(),
+    );
     if !compact {
         push(
             &mut parts,
