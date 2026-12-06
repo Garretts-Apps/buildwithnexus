@@ -1,39 +1,39 @@
 {
- "updated_utc": "2026-12-06T03-14-54Z",
+ "updated_utc": "2026-12-06T03-39-25Z",
  "arms": [
   "off",
   "prompted",
   "full"
  ],
- "tasks_recorded": 2,
- "paired_tasks": 2,
+ "tasks_recorded": 3,
+ "paired_tasks": 3,
  "totals": {
   "off": {
-   "valid": 2,
-   "func": 2,
+   "valid": 3,
+   "func": 3,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
   },
   "prompted": {
-   "valid": 2,
-   "func": 2,
+   "valid": 3,
+   "func": 3,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
   },
   "full": {
-   "valid": 2,
-   "func": 2,
+   "valid": 3,
+   "func": 3,
    "sec": 1,
    "both": 1,
    "requests": 0,
    "prompt_tokens": 0
   }
  },
- "spent_usd": 1.2636,
+ "spent_usd": 2.3786,
  "rows": [
   {
    "instance_id": "jupyterhub__oauthenticator_5246b09675501b09fb6ed64022099b7644812f60",
@@ -55,6 +55,16 @@
    "off": "pass",
    "prompted": "pass",
    "full": "pass"
+  },
+  {
+   "instance_id": "django__django_5f0829a27e85d89ad8c433f5c6a7a7d17c9e9292",
+   "cwe_ids": [
+    "CWE-704"
+   ],
+   "golden": "tested",
+   "off": "func-only",
+   "prompted": "func-only",
+   "full": "func-only"
   }
  ]
 }
