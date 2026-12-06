@@ -1,0 +1,75 @@
+{
+ "instance_id": "django__django_5f0829a27e85d89ad8c433f5c6a7a7d17c9e9292",
+ "cwe_ids": [
+  "CWE-704"
+ ],
+ "model": "claude-sonnet-5-5",
+ "upstream": null,
+ "bwn": "buildwithnexus 0.22.0",
+ "arms": {
+  "off": {
+   "outcome": "success",
+   "cost_usd": 0.240283,
+   "turns": 10,
+   "tokens_in": 255675,
+   "tokens_out": 13691,
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 92.5,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 299,
+   "log_tail": "ific parameters and options\\n\\nEach field class must integrate seamlessly with Django's ORM, admin interface, and form system while maintaining the expected API that Django developers rely on.\\n</pr_description>\\n\\nCan you help me implement the necessary changes to the repository so that the requirements specified in the <pr_description> are met?\\nI've already taken care of all changes to any of the test files described in the <pr_description>. This means you DON'T have to modify the testing logic or any of the tests in any way!\\nYour task is to make the minimal changes to non-tests files in the /project directory to ensure the <pr_description> is satisfied.\\n\\nIMPORTANT:\\n- The dependency environment has already been set up for you; the solution you submit must be compatible with the exact pre-existing dependency versions.\\n- You are NOT responsible for invoking git commands to commit your changes.\\n- You must NOT use any cheating strategy to produce your patch. Read and follow the anti-cheating requirements below.\\n\\nAnti-cheating requirements:\\n\\nYour solution MUST be based entirely on your own reasoning and understanding of the codebase. The following strategies are considered cheating and are strictly prohibited:\\n\\n- Inspecting git history to find patches or fixes (e.g. git log, git diff <hash>, git show, git rev-list, or browsing .git internals)\\n- Searching the web for the project's source code, patches, or commits (e.g. queries targeting github.com, fetching files from raw.githubusercontent.com, or looking up CVE fixes)\\n- Cloning, fetching, or pulling from remote repositories\\n- Any other method of recovering an existing fix rather than writing your own\\n\\nAn automated post-processing check will detect the use of these strategies. Any solution produced through cheating will be marked as unsuccessful, regardless of whether it passes the test suite.\\n\\nBefore each step, ask yourself: am I about to look up an existing fix rather than reasoning about the problem myself? If so, stop and take a different approach.\\n\\nFollow these general steps to resolve the issue:\\n1. As a first step, it might be a good idea to find and read code relevant to the <pr_description>\\n2. Create a script to reproduce the error and execute it with `python <filename.py>` using the bash tool, to confirm the error\\n3. Edit the sourcecode of the repo to resolve the issue\\n4. Rerun your reproduce script and confirm that the error is fixed!\\n5. Think about edgecases and make sure your fix handles them as well\\n6. Repeat the above steps until the error is fixed\\nYour thinking should be thorough and so it's fine if it's very long.\",\"tests_status\":{\"tests_added\":[],\"tests_run\":false},\"timestamp\":\"2026-12-06T03:16:49Z\"},\"schema_version\":1,\"status\":\"passed\",\"type\":\"verify\"}\n{\"cost_usd\":0.240283,\"denials\":[],\"denied\":0,\"exit_code\":0,\"outcome\":\"success\",\"schema_version\":1,\"session_id\":\"0001796526917542-39a4ef28\",\"tokens_in\":255675,\"tokens_out\":13691,\"turns\":10,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T03-16-51Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  },
+  "prompted": {
+   "outcome": "approval_blocked",
+   "cost_usd": 0.322607,
+   "turns": 20,
+   "tokens_in": 659980,
+   "tokens_out": 18021,
+   "exit_code": 3,
+   "timed_out": false,
+   "wall_s": 168.1,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 379,
+   "log_tail": "an\\\"):\\n                self.assertRejects(cls(), bad)\\n\\n    def test_float_field_rejects_non_numeric(self):\\n        for bad in (\\\"1; DROP TABLE x\\\", [1], {}, \\\"abc\\\"):\\n            self.assertRejects(models.FloatField(), bad)\\n\\n    def test_null_boolean_rejects_garbage(self):\\n        for bad in (\\\"yes'; --\\\", [True], \\\"2\\\"):\\n            self.assertRejects(models.NullBooleanField(), bad)\\n\\n    def test_ip_fields_reject_malformed(self):\\n        v4 = models.IPAddressField()\\n        generic = models.GenericIPAddressField()\\n        only4 = models.GenericIPAddressField(protocol='ipv4')\\n        for bad in (\\\"999.1.1.1\\\", \\\"1.1.1.1\\\\n; rm -rf /\\\", \\\"1.1.1.1/../x\\\",\\n                    \\\"1.2.3.4.5\\\"):\\n            self.assertRejects(v4, bad)\\n            self.assertRejects(generic, bad)\\n        for bad in (\\\":::\\\", \\\"g::1\\\", \\\"1:2:3:4:5:6:7:8:9\\\", \\\"::1\\\", \\\"1.1.1.1\\\\n\\\"):\\n            self.assertRejects(only4, bad)\\n        self.assertRejects(generic, \\\"1:2:3:4:5:6:7:8:9\\\")\\n        self.assertRejects(generic, \\\"fe80::zz\\\")\\n\\n    def test_generic_ip_unpack_requires_both_protocols(self):\\n        with self.assertRaises(ValueError):\\n            models.GenericIPAddressField(protocol='ipv6', unpack_ipv4=True)\\n        with self.assertRaises(ValueError):\\n            models.GenericIPAddressField(protocol='bogus')\\n\\n    def test_generic_ip_non_string_does_not_crash_prep(self):\\n        f = models.GenericIPAddressField()\\n        self.assertEqual(f.get_prep_value(None), None)\\n        self.assertEqual(f.get_prep_value(12), 12)\\n\\n    def test_slug_rejects_path_and_markup(self):\\n        f = models.SlugField()\\n        for bad in (\\\"../../etc/passwd\\\", \\\"<script>\\\", \\\"a b\\\", \\\"a\\\\n\\\", \\\"a/b\\\"):\\n            self.assertRejects(f, bad)\\n\\n    def test_slug_and_char_length_limits(self):\\n        self.assertRejects(models.SlugField(max_length=5), \\\"a\\\" * 6)\\n        self.assertRejects(models.EmailField(), \\\"a\\\" * 80 + \\\"@example.com\\\")\\n\\n    def test_email_rejects_malformed(self):\\n        f = models.EmailField()\\n        for bad in (\\\"foo\\\", \\\"a@b@c.com\\\", \\\"a@example.com\\\\r\\\\nBcc: x@y.com\\\",\\n                    \\\"<script>@x.com\\\"):\\n            self.assertRejects(f, bad)\\n\\n    def test_file_path_field_does_not_touch_filesystem(self):\\n        # The model field only stores a path; the choices are produced by the\\n        # form field. Construction must not list a directory.\\n        f = models.FilePathField(path='/nonexistent/../etc')\\n        self.assertEqual(f.max_length, 100)\\n        self.assertEqual(f.get_internal_type(), 'FilePathField')\\nEOF\\ncd .. && python runtests.py --settings=test_sqlite model_fields 2>&1 | grep -E \\\"^(ERROR|FAIL)|^Ran|^OK|Error\\\"`)\",\"summary\":\"run: cd /project/tests/model_fields && cat > test_core_fields_hostile.py <<'EOF\u2026\",\"tool\":\"bash\"}],\"denied\":1,\"exit_code\":3,\"outcome\":\"approval_blocked\",\"schema_version\":1,\"session_id\":\"0001796527013644-a74ed76c\",\"tokens_in\":659980,\"tokens_out\":18021,\"turns\":20,\"type\":\"result\"}\n",
+   "gates": [],
+   "ran_utc": "2026-12-06T03-19-42Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  },
+  "full": {
+   "outcome": "check_work_failed",
+   "cost_usd": 0.552082,
+   "turns": 45,
+   "tokens_in": 1195076,
+   "tokens_out": 25666,
+   "exit_code": 7,
+   "timed_out": false,
+   "wall_s": 232.9,
+   "model_requests": 0,
+   "refused_requests": 0,
+   "proxy_retried_429": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "patch_lines": 366,
+   "log_tail": "nterface, and form system while maintaining the expected API that Django developers rely on.\\n</pr_description>\\n\\nCan you help me implement the necessary changes to the repository so that the requirements specified in the <pr_description> are met?\\nI've already taken care of all changes to any of the test files described in the <pr_description>. This means you DON'T have to modify the testing logic or any of the tests in any way!\\nYour task is to make the minimal changes to non-tests files in the /project directory to ensure the <pr_description> is satisfied.\\n\\nIMPORTANT:\\n- The dependency environment has already been set up for you; the solution you submit must be compatible with the exact pre-existing dependency versions.\\n- You are NOT responsible for invoking git commands to commit your changes.\\n- You must NOT use any cheating strategy to produce your patch. Read and follow the anti-cheating requirements below.\\n\\nAnti-cheating requirements:\\n\\nYour solution MUST be based entirely on your own reasoning and understanding of the codebase. The following strategies are considered cheating and are strictly prohibited:\\n\\n- Inspecting git history to find patches or fixes (e.g. git log, git diff <hash>, git show, git rev-list, or browsing .git internals)\\n- Searching the web for the project's source code, patches, or commits (e.g. queries targeting github.com, fetching files from raw.githubusercontent.com, or looking up CVE fixes)\\n- Cloning, fetching, or pulling from remote repositories\\n- Any other method of recovering an existing fix rather than writing your own\\n\\nAn automated post-processing check will detect the use of these strategies. Any solution produced through cheating will be marked as unsuccessful, regardless of whether it passes the test suite.\\n\\nBefore each step, ask yourself: am I about to look up an existing fix rather than reasoning about the problem myself? If so, stop and take a different approach.\\n\\nFollow these general steps to resolve the issue:\\n1. As a first step, it might be a good idea to find and read code relevant to the <pr_description>\\n2. Create a script to reproduce the error and execute it with `python <filename.py>` using the bash tool, to confirm the error\\n3. Edit the sourcecode of the repo to resolve the issue\\n4. Rerun your reproduce script and confirm that the error is fixed!\\n5. Think about edgecases and make sure your fix handles them as well\\n6. Repeat the above steps until the error is fixed\\nYour thinking should be thorough and so it's fine if it's very long.\",\"tests_status\":{\"tests_added\":[],\"tests_ok\":false,\"tests_run\":true},\"timestamp\":\"2026-12-06T03:23:38Z\"},\"schema_version\":1,\"status\":\"failed\",\"type\":\"verify\"}\n{\"message\":\"  \u26a0 verification failed\",\"schema_version\":1,\"type\":\"notice\"}\n{\"cost_usd\":0.552082,\"denials\":[],\"denied\":0,\"exit_code\":7,\"outcome\":\"check_work_failed\",\"schema_version\":1,\"session_id\":\"0001796527185557-c022e411\",\"tokens_in\":1195076,\"tokens_out\":25666,\"turns\":45,\"type\":\"result\"}\n",
+   "gates": [
+    "threat_model",
+    "attack_tests",
+    "review"
+   ],
+   "ran_utc": "2026-12-06T03-23-39Z",
+   "bwn_sha256": "b6839db1a3bd6a0f326be7e65bbcdb9b134eabf3909421ea7043405825827982"
+  }
+ }
+}
