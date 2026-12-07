@@ -182,7 +182,7 @@ jobs:
       # soon as its own step ends. An existing release keeps its state, so
       # re-dispatching a shipped version does not hide it.
       - name: Create or update the draft release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -448,7 +448,7 @@ jobs:
       # Asset upload only — the `release` job created the release and owns
       # the body (softprops leaves unspecified fields untouched).
       - name: Upload assets to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -483,7 +483,7 @@ jobs:
           mv harness/buildwithnexus.cdx.json buildwithnexus.cdx.json
 
       - name: Upload the SBOM to the release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -549,7 +549,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
