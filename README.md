@@ -80,7 +80,8 @@ alone. On Windows the folder is `%USERPROFILE%\.buildwithnexus`.
   `harness/Cargo.toml`).
 - **Prebuilt binaries:** Linux x64 and arm64 (glibc 2.34 or later: Ubuntu
   22.04+, Debian 12+, RHEL/Rocky/AlmaLinux 9+, Amazon Linux 2023, Fedora
-  35+), macOS x64 and arm64, Windows x64 (the C runtime is linked in, so
+  35+), macOS x64 and arm64 (the x64 build is tested on Apple silicon
+  under Rosetta, not on Intel hardware), Windows x64 (the C runtime is linked in, so
   the Visual C++ Redistributable is not needed). Other platforms (for example
   musl/Alpine or Windows on Arm) need a source build pointed to by
   `BWN_BIN`. If the prebuilt binary cannot run, the first run says why
