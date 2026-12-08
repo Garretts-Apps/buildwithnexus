@@ -615,6 +615,12 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 }
 
 // ring, TLS 1.2 and 1.3: what ureq 2's default config used.
+//
+// `ring::default_provider()` is deprecated as of rustls 0.23.48 because the
+// `ring` crate has no post-quantum key-exchange groups; there's no
+// non-deprecated equivalent within the `ring` backend itself, and swapping to
+// `aws-lc-rs` for PQ support is a bigger change than this gate warrants.
+#[allow(deprecated)]
 fn client_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
     rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])

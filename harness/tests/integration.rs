@@ -1900,6 +1900,9 @@ fn a_tilde_attachment_uses_userprofile_when_home_is_unset() {
 // A throwaway CA, the PEM of its certificate, and a server config for a leaf
 // it signed for model.test and localhost — the shape of a TLS-inspecting
 // proxy whose root IT installed.
+// `ring::default_provider()` is deprecated (no PQ kx groups in `ring`); this
+// test harness deliberately stays on the `ring` backend, see harness/src/net.rs.
+#[allow(deprecated)]
 fn private_ca() -> (String, Arc<rustls::ServerConfig>) {
     let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
