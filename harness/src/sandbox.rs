@@ -948,7 +948,7 @@ const CREDENTIAL_EXACT_NAMES: &[&str] = &["TOKEN", "PASSWORD", "SECRET", "KEY", 
 /// …), or a provider preset's key variable (`HF_TOKEN`). Windows names are
 /// case-insensitive. A name the user lists in `shell_env_passthrough` is
 /// kept (see `credential_env`).
-fn is_credential(name: &str) -> bool {
+pub(crate) fn is_credential(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     CREDENTIAL_SUFFIXES.iter().any(|s| upper.ends_with(s))
         || CREDENTIAL_EXACT_NAMES.contains(&upper.as_str())

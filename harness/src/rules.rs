@@ -322,9 +322,14 @@ impl RuleEngine {
                     }
                 }
                 Condition::FileMatches(pattern) => {
-                    let pat = pattern.replace("**/*", "").replace("*", "");
-                    if ctx.changed_files.iter().any(|f| f.contains(&pat)) {
-                        applies = true;
+                    // A real regex: the shipped `artifact_quality_check`
+                    // rule uses `.*\.html$`, which a literal-substring match
+                    // (the previous implementation) can never satisfy. An
+                    // unparseable pattern matches nothing, same as before.
+                    if let Ok(re) = regex::Regex::new(pattern) {
+                        if ctx.changed_files.iter().any(|f| re.is_match(f)) {
+                            applies = true;
+                        }
                     }
                 }
                 Condition::DependencyAdded(expected) => {
@@ -610,6 +615,37 @@ mod tests {
         assert!(violations
             .iter()
             .any(|v| v.rule_id == "bug_fix_requires_regression_test"));
+    }
+
+    #[test]
+    fn file_matches_is_a_real_regex_not_a_literal_substring() {
+        // The shipped artifact_quality_check rule depends on this: a
+        // literal-substring match (the previous, broken implementation)
+        // never matches any real path for this pattern.
+        let rule = Rule {
+            id: "t".to_string(),
+            description: "t".to_string(),
+            severity: Severity::Low,
+            applies_when: vec![Condition::FileMatches(".*\\.html$".to_string())],
+            requires: vec!["security_review".to_string()],
+            message: "t".to_string(),
+            enabled: true,
+        };
+        let engine = RuleEngine { rules: vec![rule] };
+        let hit = EvaluationContext {
+            changed_files: vec!["site/index.html".to_string()],
+            ..Default::default()
+        };
+        assert!(engine.evaluate(&hit).iter().any(|v| v.rule_id == "t"));
+        let miss = EvaluationContext {
+            changed_files: vec!["site/index.htm".to_string()],
+            ..Default::default()
+        };
+        assert!(!miss
+            .changed_files
+            .iter()
+            .any(|f| regex::Regex::new(".*\\.html$").unwrap().is_match(f)));
+        assert!(!engine.evaluate(&miss).iter().any(|v| v.rule_id == "t"));
     }
 
     #[test]

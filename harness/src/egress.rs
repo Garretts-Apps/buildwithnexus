@@ -459,7 +459,18 @@ fn serve(client: TcpStream, cwd: &Path, private: bool) -> std::io::Result<()> {
                 TcpStream::connect_timeout(a, Duration::from_secs(10)).ok()
             }
         }),
-        // bwn's own proxy carries it: a tunnel to the checked name.
+        // bwn's own proxy carries it: a tunnel to the checked name. The
+        // upstream proxy does its own, independent resolution of that name
+        // to decide where the tunnel actually goes — the "connection goes
+        // to the address that was checked" guarantee at the top of this
+        // file holds for the no-hop path below, not for this one: an
+        // upstream proxy is a second resolver this code doesn't control.
+        // Pinning the CONNECT target to the already-checked address was
+        // tried and reverted: corporate TLS-inspecting/allowlisting
+        // proxies (Zscaler, Squid with domain ACLs) commonly key on the
+        // CONNECT target being a hostname and refuse or mis-handle a bare
+        // IP literal, which would break every user routed through one of
+        // those for no real safety gain on top of the resolution done here.
         Some((proxy, auth)) => tunnel(proxy, auth.as_deref(), &label),
         None => addrs
             .iter()
@@ -495,7 +506,10 @@ fn dial_private(_: SocketAddr) -> Option<TcpStream> {
     None
 }
 
-// A CONNECT tunnel to `target` through the upstream proxy at `proxy`.
+// A CONNECT tunnel to `target` through the upstream proxy at `proxy`. The
+// proxy resolves `target` itself; this is a known, documented gap in the
+// "connection goes to the checked address" guarantee (see the module doc
+// comment and the call site in `serve`), not something this function closes.
 fn tunnel(proxy: &str, auth: Option<&str>, target: &str) -> Option<TcpStream> {
     let addr = proxy.to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).ok()?;

@@ -112,6 +112,7 @@ dependencies = [
  "crossterm",
  "libc",
  "rcgen",
+ "regex",
  "ring",
  "rustls",
  "rustls-native-certs",

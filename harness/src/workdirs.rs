@@ -93,7 +93,7 @@ pub fn add(raw: &str, cwd: &Path) -> Result<Added, String> {
 }
 
 // Folders whose write access would reach far past a project.
-fn too_wide(dir: &Path) -> Result<(), String> {
+pub(crate) fn too_wide(dir: &Path) -> Result<(), String> {
     let shown = dir.display();
     if dir.parent().is_none() {
         return Err(format!(
