@@ -57,9 +57,27 @@ fn default_snapshotted() -> bool {
     true
 }
 
+// A stable, filesystem-safe name for `cwd`, shared by every per-project
+// subfolder under the checkpoint store (and `turn_file`'s own file name).
+fn cwd_key(cwd: &Path) -> String {
+    let key = cwd.to_string_lossy();
+    let mut hash = FNV_OFFSET;
+    for b in key.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("{hash:016x}")
+}
+
 #[cfg(not(test))]
-fn dir(_cwd: &Path) -> PathBuf {
-    config::home().join("checkpoints")
+fn dir(cwd: &Path) -> PathBuf {
+    // One subfolder per project: `list_since`, `prune_once` and `undo_by_id`
+    // otherwise read and JSON-parse every project's checkpoints on this
+    // machine just to throw most of them away on the `cp.cwd == cwd` filter
+    // below — every `/undo` paying for every other project's history. The
+    // filter stays, as a cheap defense against a 64-bit hash collision
+    // between two different absolute paths.
+    config::home().join("checkpoints").join(cwd_key(cwd))
 }
 
 #[cfg(test)]
@@ -146,13 +164,9 @@ static OWN_TURNS: Mutex<Vec<(PathBuf, u128)>> = Mutex::new(Vec::new());
 static PRUNED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn turn_file(cwd: &Path) -> PathBuf {
-    let key = cwd.to_string_lossy();
-    let mut hash = FNV_OFFSET;
-    for b in key.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    dir(cwd).join("turns").join(format!("{hash:016x}.json"))
+    dir(cwd)
+        .join("turns")
+        .join(format!("{}.json", cwd_key(cwd)))
 }
 
 fn save_turn(turn: &Turn) {

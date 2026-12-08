@@ -52,6 +52,9 @@ pub struct StreamRenderer {
     // tests: the open line is echoed into it as the alt-screen TUI echoes
     // into the screen, without a terminal or a frame.
     pub(super) local: Option<Box<screen::TranscriptState>>,
+    // Wall-clock time of the live preview's last full re-render (see
+    // `echo_partial`'s `due` check). `None` means it has never rendered yet.
+    live_render_at: Option<std::time::Instant>,
 }
 
 impl Default for StreamRenderer {
@@ -71,6 +74,7 @@ impl StreamRenderer {
             #[cfg(test)]
             sink: Vec::new(),
             local: None,
+            live_render_at: None,
         }
     }
 
@@ -167,6 +171,20 @@ impl StreamRenderer {
         if !live || self.pending.is_empty() {
             return;
         }
+        // A long line streamed in small chunks would otherwise re-render
+        // its whole pending text from scratch (or, in an open fence,
+        // re-highlight the whole buffered code) on every chunk: the cost
+        // per chunk grows with the line's length so far, O(chunks² ) over
+        // the line (bench_stream_md). The paint loop only shows a frame
+        // every FRAME_MS anyway (`frame_due`/`request_frame`, this module's
+        // parent), so recomputing a live preview faster than that is pure
+        // waste; bound it to the same cadence. This only throttles the
+        // in-progress preview — the committed line, rendered from scratch
+        // in `process_line` on the line's newline, is unaffected and always
+        // correct regardless of how often the preview updated meanwhile.
+        let due = self
+            .live_render_at
+            .is_none_or(|t| t.elapsed().as_millis() as u64 >= FRAME_MS);
         match &self.state {
             StreamState::Normal => {
                 let head = self.pending.trim_start();
@@ -188,7 +206,11 @@ impl StreamRenderer {
                     }
                     return;
                 }
+                if !due {
+                    return;
+                }
                 let rendered = render_md_line_at(&self.pending, self.w);
+                self.live_render_at = Some(std::time::Instant::now());
                 self.show_rendered(&rendered);
             }
             StreamState::InCode {
@@ -198,9 +220,13 @@ impl StreamRenderer {
                 header,
                 ..
             } if !hold && *header => {
+                if !due {
+                    return;
+                }
                 let mut st = *hi;
                 let rows = paint_code_rows(lang, &self.pending, self.w, &mut st);
                 if let Some(row) = rows.first() {
+                    self.live_render_at = Some(std::time::Instant::now());
                     self.show_rendered(row);
                 }
             }
