@@ -923,24 +923,35 @@ fn scrubbed_env_keeping<I: IntoIterator<Item = String>>(
 
 /// Suffixes of the variable names treated as credentials (compared to the
 /// upper-cased name): `*_API_KEY`, `*_API_TOKEN`, `*_TOKEN` (GITHUB_TOKEN,
-/// NPM_TOKEN), `*_SECRET`, `*_SECRETS` and `*_PASSWORD`.
+/// NPM_TOKEN), `*_SECRET`, `*_SECRETS`, `*_SECRET_KEY` (Django/Stripe-style),
+/// `*_PASSWORD`, `*_AUTH` (NPM_CONFIG__AUTH) and `*_DSN` (Sentry-style).
 pub const CREDENTIAL_SUFFIXES: &[&str] = &[
     "_API_KEY",
     "_API_TOKEN",
     "_TOKEN",
     "_SECRET",
     "_SECRETS",
+    "_SECRET_KEY",
     "_PASSWORD",
+    "_AUTH",
+    "_DSN",
 ];
 
+/// Whole variable names (no prefix needed) treated as credentials on their
+/// own, since a suffix match requires a leading underscore and would miss
+/// a bare `TOKEN`, `PASSWORD`, `SECRET`, `KEY` or `API_KEY`.
+const CREDENTIAL_EXACT_NAMES: &[&str] = &["TOKEN", "PASSWORD", "SECRET", "KEY", "API_KEY"];
+
 /// A credential a command the agent runs does not inherit: a name ending in
-/// one of `CREDENTIAL_SUFFIXES`, any `AWS_*` variable (AWS_SECRET_ACCESS_KEY,
-/// AWS_SESSION_TOKEN, AWS_PROFILE, …), or a provider preset's key variable
-/// (`HF_TOKEN`). Windows names are case-insensitive. A name the user lists in
-/// `shell_env_passthrough` is kept (see `credential_env`).
+/// one of `CREDENTIAL_SUFFIXES`, exactly one of `CREDENTIAL_EXACT_NAMES`, any
+/// `AWS_*` variable (AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_PROFILE,
+/// …), or a provider preset's key variable (`HF_TOKEN`). Windows names are
+/// case-insensitive. A name the user lists in `shell_env_passthrough` is
+/// kept (see `credential_env`).
 fn is_credential(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     CREDENTIAL_SUFFIXES.iter().any(|s| upper.ends_with(s))
+        || CREDENTIAL_EXACT_NAMES.contains(&upper.as_str())
         || upper.starts_with("AWS_")
         || crate::config::PRESETS
             .iter()
@@ -1964,6 +1975,39 @@ pub(crate) mod tests {
         // A tmux session's own `env -u` list follows the same rule.
         let unset = credentials_to_unset(["TMUX_ONLY_TOKEN".to_string()]);
         assert!(unset.contains(&"TMUX_ONLY_TOKEN".to_string()), "{unset:?}");
+    }
+
+    /// A suffix match alone misses a bare `TOKEN`/`PASSWORD`/`SECRET`/`KEY`
+    /// and a `*_SECRET_KEY`/`*_AUTH`/`*_DSN` variable; a live pentest found
+    /// these reaching the model via `printenv` (F1, 2026-12-08).
+    #[test]
+    fn agent_commands_lose_bare_and_dsn_auth_secret_key_credentials() {
+        let stripped = [
+            "TOKEN",
+            "PASSWORD",
+            "SECRET",
+            "KEY",
+            "API_KEY",
+            "STRIPE_SECRET_KEY",
+            "NPM_CONFIG__AUTH",
+            "SENTRY_DSN",
+        ];
+        // Names that must stay, so a credential-shaped word inside a longer
+        // name doesn't strip an unrelated setting (regression guard).
+        let kept = [
+            "PASSWORD_STORE_DIR",
+            "SECRET_SANTA",
+            "AWSOME_TOOL",
+            "TOKENIZERS_PARALLELISM",
+            "CARGO_HOME",
+            "XDG_RUNTIME_DIR",
+        ];
+        for n in stripped {
+            assert!(is_credential(n), "{n} should be scrubbed");
+        }
+        for n in kept {
+            assert!(!is_credential(n), "{n} should not be scrubbed");
+        }
     }
 
     #[cfg(unix)]

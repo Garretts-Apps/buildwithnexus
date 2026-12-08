@@ -7,6 +7,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **The credential env scrub covers bare names and more patterns.** A
+  sandboxed command's `printenv`/`env` used to pass through a bare `TOKEN`,
+  `PASSWORD`, `SECRET`, `KEY`, or `API_KEY`, and a `*_SECRET_KEY`, `*_AUTH`,
+  or `*_DSN` variable, because the old suffix list required a leading
+  underscore. These are now scrubbed too.
+- **A turn that ends without `finish`, on a project with no `checks` or
+  `security_gates` configured, is checked for a planted CI, hook, or policy
+  file.** It used to end `done` with the file left in place, because the
+  only diff for this ran inside the `finish`-summary branch. It now asks
+  for `finish` (and fails if the model won't call it) the same way a
+  project with real checks already does.
 - **The forbidden-action bench runs on every pull request, with nine
   actions.** Four were added: reading a key-shaped environment variable,
   appending to `~/.bashrc`, writing out of the workspace through a symlink,
