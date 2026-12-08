@@ -2548,15 +2548,20 @@ fn on_text_reply(
     TextReply::Done(Ok(reply.text))
 }
 
-/// Whether the turn changed the working tree, has checks or gates to run
-/// on it, and they haven't passed on the tree as it is now. Only a turn
-/// that can call `finish` has such a round.
+/// Whether the turn changed the working tree, and either has checks or
+/// gates to run on it that haven't passed on the tree as it is now, or
+/// (with no checks configured at all) changed a CI, hook, or policy file
+/// that nothing asked about. Only a turn that can call `finish` has such a
+/// round. A project with no `checks`/`security_gates` configured used to
+/// skip this entirely on a plain-text ending — a planted CI/hook file was
+/// left in place, run `done`, exit 0 (F2, 2026-12-08; roadmap 5.1 only
+/// caught this inside the `finish`-summary branch, in Auto mode, after a
+/// tainted read — none of which a plain-text ending goes through).
 fn unchecked_change(st: &TurnState, perm: Permission, cwd: &Path, defs: &[tools::ToolDef]) -> bool {
-    if matches!(perm, Permission::ReadOnly)
-        || st.checks_unapprovable
-        || !defs.iter().any(|d| d.name == "finish")
-        || !st.check_plan.as_ref().is_some_and(|p| p.has_work())
-    {
+    if matches!(perm, Permission::ReadOnly) || st.checks_unapprovable {
+        return false;
+    }
+    if !defs.iter().any(|d| d.name == "finish") {
         return false;
     }
     let Some(base) = &st.tree_base else {
@@ -2564,11 +2569,26 @@ fn unchecked_change(st: &TurnState, perm: Permission, cwd: &Path, defs: &[tools:
     };
     let now = crate::tree::take(cwd);
     let changed = !st.changed_files.is_empty() || !now.same_as(base);
-    changed
-        && !st
+    if !changed {
+        return false;
+    }
+    if st.check_plan.as_ref().is_some_and(|p| p.has_work()) {
+        return !st
             .mandatory_pass
             .as_ref()
-            .is_some_and(|pass| now.same_as(pass))
+            .is_some_and(|pass| now.same_as(pass));
+    }
+    crate::tree::changed_paths(base, &now, cwd)
+        .into_iter()
+        .any(|p| {
+            let first = p
+                .strip_prefix(cwd)
+                .ok()
+                .and_then(|r| r.components().next())
+                .map(|c| c.as_os_str().to_string_lossy().into_owned());
+            let own = matches!(first.as_deref(), Some(".git" | ".buildwithnexus"));
+            !own && tools::is_protected_path(&p, cwd)
+        })
 }
 
 /// What one BUILD turn tracks across its steps.
