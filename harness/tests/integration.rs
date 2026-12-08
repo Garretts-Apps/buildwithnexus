@@ -229,15 +229,57 @@ fn run_env(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run 
     // No test touches a real keychain: an empty stand-in means none, unless
     // a test passes its own.
     cmd.env("BWN_TEST_KEYRING", "");
-    let out = cmd
+    let mut child = cmd
         .args(args)
         .envs(env.iter().copied())
         .current_dir(cwd)
         .env("NEXUS_HOME", home)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null()) // non-terminal → anything that would prompt is denied, never hangs
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("spawn binary");
+    // A run that never ends (a browser that won't start, a stuck child) fails
+    // the test with what it had printed, instead of hanging the suite. The
+    // pipes are read on their own threads and given a moment after the exit,
+    // since a grandchild may still hold them open.
+    fn drain(r: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    }
+    let (out_rx, err_rx) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let status = loop {
+        match child.try_wait().expect("wait for binary") {
+            Some(s) => break s,
+            None if std::time::Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let err = err_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap_or_default();
+                panic!(
+                    "bwn {args:?} did not finish in 300 s; stderr so far:\n{}",
+                    String::from_utf8_lossy(&err)
+                );
+            }
+            None => thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    let grace = std::time::Duration::from_secs(10);
+    let out = std::process::Output {
+        status,
+        stdout: out_rx.recv_timeout(grace).unwrap_or_default(),
+        stderr: err_rx.recv_timeout(grace).unwrap_or_default(),
+    };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let events = stdout
         .lines()
@@ -8234,6 +8276,16 @@ fn invariant_bwrap_netns_screenshot_reaches_a_server_a_command_started() {
         .is_ok_and(|o| o.status.success());
     if !bwrap {
         eprintln!("skip: bubblewrap unusable here");
+        return;
+    }
+    // bwn doesn't use bubblewrap inside WSL (its own backend runs there), so
+    // there is no bubblewrap case to run.
+    let wsl = std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::env::var_os("WSL_INTEROP").is_some()
+        || std::fs::read_to_string("/proc/version")
+            .is_ok_and(|v| v.to_lowercase().contains("microsoft"));
+    if wsl {
+        eprintln!("skip: bwn does not use bubblewrap inside WSL");
         return;
     }
     netns_screenshot_case("bwrap");
