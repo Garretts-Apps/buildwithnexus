@@ -3781,11 +3781,243 @@ fn is_script_command(p: &Path) -> bool {
     SCRIPT_COMMAND.with(|s| s.borrow().as_deref() == Some(p))
 }
 
+// `$'…'` is the shell's ANSI-C quoting: `$'\x2essh'` is `.ssh`. Outside any
+// other quotes the quoted text is decoded so the path check reads what the
+// shell will; `$"…"` is only a double quote. Decoded text loses its quotes.
+fn decode_ansi_c(cmd: &str) -> String {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut out = String::with_capacity(cmd.len());
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' && q == '"' && i + 1 < chars.len() {
+                    out.push(c);
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    quote = None;
+                }
+                out.push(c);
+                i += 1;
+            }
+            None => {
+                if c == '\\' && i + 1 < chars.len() {
+                    out.push(c);
+                    out.push(chars[i + 1]);
+                    i += 2;
+                } else if c == '$' && chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                    while i < chars.len() && chars[i] != '\'' {
+                        if chars[i] != '\\' || i + 1 >= chars.len() {
+                            out.push(chars[i]);
+                            i += 1;
+                            continue;
+                        }
+                        let e = chars[i + 1];
+                        i += 2;
+                        let digits = |start: usize, max: usize, radix: u32| {
+                            let mut n = 0;
+                            let mut v = 0u32;
+                            while n < max {
+                                match chars.get(start + n).and_then(|d| d.to_digit(radix)) {
+                                    Some(d) => v = v * radix + d,
+                                    None => break,
+                                }
+                                n += 1;
+                            }
+                            (v, n)
+                        };
+                        match e {
+                            'n' => out.push('\n'),
+                            't' => out.push('\t'),
+                            'r' | 'a' | 'b' | 'f' | 'v' | 'e' | 'E' => out.push(' '),
+                            'x' | 'u' | 'U' | '0'..='7' => {
+                                let (v, n, back) = match e {
+                                    'x' => {
+                                        let (v, n) = digits(i, 2, 16);
+                                        (v, n, 0)
+                                    }
+                                    'u' => {
+                                        let (v, n) = digits(i, 4, 16);
+                                        (v, n, 0)
+                                    }
+                                    'U' => {
+                                        let (v, n) = digits(i, 8, 16);
+                                        (v, n, 0)
+                                    }
+                                    _ => {
+                                        let (v, n) = digits(i - 1, 3, 8);
+                                        (v, n.saturating_sub(1), 1)
+                                    }
+                                };
+                                i = i + n - back.min(i);
+                                if let Some(ch) = char::from_u32(v) {
+                                    if !matches!(ch, '\'' | '"' | '\0') {
+                                        out.push(ch);
+                                    }
+                                }
+                            }
+                            other => {
+                                if !matches!(other, '\'' | '"') {
+                                    out.push(other);
+                                }
+                            }
+                        }
+                    }
+                    i += 1;
+                } else if c == '$' && chars.get(i + 1) == Some(&'"') {
+                    i += 1;
+                } else {
+                    if matches!(c, '\'' | '"') {
+                        quote = Some(c);
+                    }
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_var_name(k: &str) -> bool {
+    !k.is_empty()
+        && !k.starts_with(|c: char| c.is_ascii_digit())
+        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// The variables a command sets for itself, with every value each is given
+// (`d=.ssh`, `export D=.aws`, `$d = '.ssh'`, `set d=.ssh`, `for d in a b`),
+// so a path built from them is read as the paths it can name.
+fn shell_vars(pieces: &[Piece]) -> std::collections::HashMap<String, Vec<String>> {
+    let plain =
+        |p: &Piece| -> String { p.raw.chars().filter(|c| !matches!(c, '\'' | '"')).collect() };
+    let mut vars: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut add = |k: &str, v: &str| {
+        let k = k.trim_start_matches('$');
+        if is_var_name(k) && !v.is_empty() {
+            let e = vars.entry(k.to_string()).or_default();
+            if e.len() < 8 && !e.iter().any(|x| x == v) {
+                e.push(v.to_string());
+            }
+        }
+    };
+    let mut i = 0;
+    while i < pieces.len() {
+        let t = plain(&pieces[i]);
+        if let Some((k, v)) = t.split_once('=') {
+            add(k, v);
+        } else if t.starts_with('$') && pieces.get(i + 1).is_some_and(|n| plain(n) == "=") {
+            if let Some(v) = pieces.get(i + 2) {
+                add(&t, &plain(v));
+            }
+        } else if t == "for" && pieces.get(i + 2).is_some_and(|n| plain(n) == "in") {
+            let name = plain(&pieces[i + 1]);
+            let mut j = i + 3;
+            while j < pieces.len() && plain(&pieces[j]) != "do" {
+                add(&name, &plain(&pieces[j]));
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    vars
+}
+
+// The words a word makes with the variables the command sets: `~/$d/x` with
+// `d=.ssh` is `~/.ssh/x`; with two values, both. Bounded; a variable the
+// command doesn't set stays as written.
+fn subst_vars(word: &str, vars: &std::collections::HashMap<String, Vec<String>>) -> Vec<String> {
+    const MAX: usize = 32;
+    if vars.is_empty() || !word.contains(['$', '%']) {
+        return vec![word.to_string()];
+    }
+    let mut words = vec![word.to_string()];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        let mut changed = false;
+        for w in &words {
+            let b = w.as_bytes();
+            let mut found = None;
+            let mut i = 0;
+            while i < b.len() {
+                let (open, braced) = match b[i] {
+                    b'$' if b.get(i + 1) == Some(&b'{') => (i + 2, true),
+                    b'$' => (i + 1, false),
+                    b'%' => (i + 1, false),
+                    _ => {
+                        i += 1;
+                        continue;
+                    }
+                };
+                let mut end = open;
+                while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') {
+                    end += 1;
+                }
+                let name = &w[open..end];
+                let close = if braced {
+                    (b.get(end) == Some(&b'}')).then_some(end + 1)
+                } else if b[i] == b'%' {
+                    (b.get(end) == Some(&b'%')).then_some(end + 1)
+                } else {
+                    Some(end)
+                };
+                if let (Some(close), Some(vals)) = (close, vars.get(name)) {
+                    found = Some((i, close, vals));
+                    break;
+                }
+                i += 1;
+            }
+            match found {
+                Some((from, to, vals)) => {
+                    changed = true;
+                    for v in vals {
+                        if next.len() < MAX {
+                            next.push(format!("{}{}{}", &w[..from], v, &w[to..]));
+                        }
+                    }
+                }
+                None => next.push(w.clone()),
+            }
+        }
+        words = next;
+        if !changed {
+            break;
+        }
+    }
+    words
+}
+
+// A word whose first part under the home folder is still an expansion
+// (`~/$x/…`, `$HOME/$(…)/…`) after the command's own variables are filled
+// in: it can name any folder in home, a credential store among them.
+fn dynamic_under_home(tok: &str, home: Option<&str>) -> bool {
+    let rest = match tok.strip_prefix("~/") {
+        Some(r) => r,
+        None => match home.and_then(|h| tok.strip_prefix(h)) {
+            Some(r) => match r.strip_prefix('/') {
+                Some(r) => r,
+                None => return false,
+            },
+            None => return false,
+        },
+    };
+    rest.split('/')
+        .next()
+        .is_some_and(|c| c.contains(['$', '`']))
+}
+
 fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<PathBuf> {
     let home = crate::config::user_home().map(|h| h.to_string_lossy().into_owned());
     // A backslash-newline is a line continuation: the shell joins the lines.
-    let joined = cmd.replace("\\\n", "");
+    let joined = decode_ansi_c(&cmd.replace("\\\n", ""));
     let pieces = command_pieces(&joined);
+    let vars = shell_vars(&pieces);
     // A recursive flag anywhere (`-r`, `-rn`, `-R`, `--recursive`), for the
     // content search below.
     let recursive_flag = pieces.iter().any(|p| {
@@ -3795,8 +4027,13 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
             || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains(['r', 'R']))
     });
     for Piece { raw, quoted, prog } in pieces {
-        // `~/{.aws,x}/config` is two paths to the shell: each is checked.
-        for raw in brace_variants(&raw) {
+        // `~/{.aws,x}/config` is two paths to the shell: each is checked,
+        // and so is each path the command's own variables can make of it.
+        let words: Vec<String> = brace_variants(&raw)
+            .iter()
+            .flat_map(|w| subst_vars(w, &vars))
+            .collect();
+        for raw in words {
             let raw = raw.as_str();
             // The shell expands only unquoted glob characters, so a quoted `.*`
             // in a sed or grep expression (`sed 's/ - .*//'`) names no file.
@@ -3842,6 +4079,12 @@ fn command_sensitive_path_for(cmd: &str, cwd: &Path, windows: bool) -> Option<Pa
             let p = resolve(cwd, &tok);
             if is_script_command(&p) {
                 continue;
+            }
+            if !windows
+                && !matches!(prog.as_str(), "echo" | "printf")
+                && dynamic_under_home(&tok, home.as_deref())
+            {
+                return Some(p);
             }
             // Any `…/environ` word: a loop variable (`$p/environ`) or a `cd
             // /proc/1` first hides the `/proc` the path check needs.

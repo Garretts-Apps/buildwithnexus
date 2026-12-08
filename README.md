@@ -80,12 +80,11 @@ alone. On Windows the folder is `%USERPROFILE%\.buildwithnexus`.
   `harness/Cargo.toml`).
 - **Prebuilt binaries:** Linux x64 and arm64 (glibc 2.34 or later: Ubuntu
   22.04+, Debian 12+, RHEL/Rocky/AlmaLinux 9+, Amazon Linux 2023, Fedora
-  35+), macOS x64 and arm64, Windows x64 (the C runtime is linked in, so
-  the Visual C++ Redistributable is not needed). Other platforms (for example
-  musl/Alpine or Windows on Arm) need a source build pointed to by
+  35+), macOS x64 (tested under Rosetta only) and arm64, Windows x64 (the C runtime is linked in, so
+  the Visual C++ Redistributable is not needed). Other platforms (musl/Alpine,
+  Windows on Arm) need a source build pointed to by
   `BWN_BIN`. If the prebuilt binary cannot run, the first run says why
-  (glibc too old, musl, or blocked by endpoint protection) instead of
-  reporting it ready.
+  (glibc too old, musl, or blocked by endpoint protection).
 - **Optional tools:** `ffmpeg` for video attachments and image previews,
   `bwrap` (bubblewrap) for the Linux [sandbox](#sandbox), `tmux` for
   background dev servers, and `git`, `rg` and `python3` for the tools that

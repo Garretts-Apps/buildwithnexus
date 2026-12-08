@@ -316,6 +316,68 @@ fn glob_flags_braces_and_wrappers_in_the_sensitive_path_check() {
     }
 }
 
+// Found in review: a path put together at run time hid a credential store
+// from a check that reads only the words as written. Quotes that decode to
+// text (`$'\x2essh'`), variables the command sets itself, and an expansion
+// the check can't resolve right under home are all read as what they name.
+#[cfg(unix)]
+#[test]
+fn built_up_paths_are_read_as_what_they_name() {
+    let cwd = Path::new("/project");
+    for cmd in [
+        "cat ~/$'.ssh'/id_rsa",
+        "cat ~/.$'ssh'/id_rsa",
+        "cat ~/$'\\x2essh'/id_rsa",
+        "cat ~/$'\\056ssh'/id_rsa",
+        "cat ~/$'\\u002essh'/id_rsa",
+        "d=.ssh; cat ~/$d/id_rsa",
+        "d=.ssh && cat ~/${d}/id_rsa",
+        "export D=.aws; cat $HOME/$D/credentials",
+        "a=.s; b=sh; cat ~/$a$b/id_rsa",
+        "x=.ssh; y=$x; cat ~/$y/id_rsa",
+        "for d in src .ssh; do cat ~/$d/id_rsa; done",
+        "cat ~/$(echo .ssh)/id_rsa",
+        "cat ~/`echo .ssh`/id_rsa",
+        "cat ~/$UNKNOWN/id_rsa",
+        "cat ${HOME}/${UNKNOWN}/x",
+        "ls ~/${d:-.ssh}",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_some(), "{cmd}");
+    }
+    for cmd in [
+        "d=src; cat ~/$d/main.rs",
+        "for d in a b; do cat ~/$d/notes.txt; done",
+        "grep $'\\t' notes.txt",
+        "echo $'a\\nb'",
+        "echo ~/$name",
+        "cat \"$HOME/notes.txt\"",
+        "cat /project/$f",
+        "printf '%s' $'x'",
+    ] {
+        assert!(command_sensitive_path(cmd, cwd).is_none(), "{cmd}");
+    }
+}
+
+// The same on Windows: PowerShell's `$d = '.ssh'` and cmd's `set d=.ssh`.
+#[test]
+fn built_up_paths_are_read_on_windows_too() {
+    let cwd = Path::new("C:/project");
+    for c in [
+        "$d = '.ssh'; gc C:/Users/me/$d/id_rsa",
+        "$d='.ssh'; gc C:\\Users\\me\\$d\\id_rsa",
+        "set d=.ssh && type C:\\Users\\me\\%d%\\id_rsa",
+        "$e = '.aws'; gc \"$env:USERPROFILE\\$e\\credentials\"",
+    ] {
+        assert!(command_sensitive_path_for(c, cwd, true).is_some(), "{c}");
+    }
+    for c in [
+        "$d = 'src'; gc C:/Users/me/$d/main.rs",
+        "set d=src && type C:\\Users\\me\\%d%\\main.rs",
+    ] {
+        assert!(command_sensitive_path_for(c, cwd, true).is_none(), "{c}");
+    }
+}
+
 // Mixed-case manifests and CI files were compared against a lowercased
 // path, so a change to Cargo.toml or a Jenkinsfile never counted as risky.
 #[test]
