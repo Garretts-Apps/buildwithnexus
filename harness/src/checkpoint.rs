@@ -57,9 +57,27 @@ fn default_snapshotted() -> bool {
     true
 }
 
+// A stable, filesystem-safe name for `cwd`, shared by every per-project
+// subfolder under the checkpoint store (and `turn_file`'s own file name).
+fn cwd_key(cwd: &Path) -> String {
+    let key = cwd.to_string_lossy();
+    let mut hash = FNV_OFFSET;
+    for b in key.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("{hash:016x}")
+}
+
 #[cfg(not(test))]
-fn dir(_cwd: &Path) -> PathBuf {
-    config::home().join("checkpoints")
+fn dir(cwd: &Path) -> PathBuf {
+    // One subfolder per project: `list_since`, `prune_once` and `undo_by_id`
+    // otherwise read and JSON-parse every project's checkpoints on this
+    // machine just to throw most of them away on the `cp.cwd == cwd` filter
+    // below — every `/undo` paying for every other project's history. The
+    // filter stays, as a cheap defense against a 64-bit hash collision
+    // between two different absolute paths.
+    config::home().join("checkpoints").join(cwd_key(cwd))
 }
 
 #[cfg(test)]
@@ -146,13 +164,9 @@ static OWN_TURNS: Mutex<Vec<(PathBuf, u128)>> = Mutex::new(Vec::new());
 static PRUNED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn turn_file(cwd: &Path) -> PathBuf {
-    let key = cwd.to_string_lossy();
-    let mut hash = FNV_OFFSET;
-    for b in key.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    dir(cwd).join("turns").join(format!("{hash:016x}.json"))
+    dir(cwd)
+        .join("turns")
+        .join(format!("{}.json", cwd_key(cwd)))
 }
 
 fn save_turn(turn: &Turn) {
@@ -745,12 +759,29 @@ fn inside_tree(target: &Path, cwd: &Path) -> bool {
     real.starts_with(root)
 }
 
+// Whether `root` is a trustworthy second root for `inside_tree`: a
+// checkpoint file on disk is not re-verified against a signature, so a
+// tampered one could claim any `root` it likes, including "/" — a path
+// every absolute target starts with, defeating the containment check
+// below for anything. A legitimately recorded `root` is always one
+// `workdirs::add` would have accepted (it is set from `workdirs::containing`,
+// which only ever returns an added folder); run it through the same
+// too-wide check `add` itself enforces, rather than the session's live
+// (and, after a resume, empty) workdir list, so a checkpoint from an
+// earlier session still restores.
+fn trusted_root(root: &Path) -> bool {
+    crate::workdirs::too_wide(root).is_ok()
+}
+
 fn restore_one(cp: &Checkpoint) -> Result<(), String> {
     check_restorable(cp)?;
     if cp.existed {
         let target = write_target(&cp.path);
         let in_a_root = inside_tree(&target, &cp.cwd)
-            || cp.root.as_deref().is_some_and(|r| inside_tree(&target, r));
+            || cp
+                .root
+                .as_deref()
+                .is_some_and(|r| trusted_root(r) && inside_tree(&target, r));
         if !in_a_root {
             return Err(format!(
                 "cannot restore {}: it now resolves outside the working tree ({})",
@@ -762,7 +793,11 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        let mode = cp.mode.or_else(|| file_mode(&target));
+        // Masked: a checkpoint file is plain JSON on disk with no integrity
+        // check, so a tampered one could carry a setuid/setgid bit that was
+        // never on the real file. The permission bits themselves are kept,
+        // since a legitimately captured mode may be e.g. 0600.
+        let mode = cp.mode.map(|m| m & 0o1777).or_else(|| file_mode(&target));
         write_atomic_mode(&target, cp.content.as_bytes(), mode)
             .map_err(|e| format!("cannot restore {}: {e}", cp.path.display()))?;
     } else if cp.path.symlink_metadata().is_ok() {
@@ -770,7 +805,10 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         // must still be inside the tree (it may have been swapped for a link).
         let folder = cp.path.parent().unwrap_or(&cp.cwd);
         if !(inside_tree(folder, &cp.cwd)
-            || cp.root.as_deref().is_some_and(|r| inside_tree(folder, r)))
+            || cp
+                .root
+                .as_deref()
+                .is_some_and(|r| trusted_root(r) && inside_tree(folder, r)))
         {
             return Err(format!(
                 "cannot restore {}: its folder now resolves outside the working tree",
@@ -1283,6 +1321,51 @@ mod tests {
         assert!(undo_by_id(&d, &cps[0].id, &mut |_| true).is_ok());
         assert!(!file_path.exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    // Found in review: a checkpoint file is unsigned JSON on disk, so a
+    // tampered one could claim `root: "/"` — a path every absolute target
+    // starts with — to defeat the containment check entirely, and an
+    // out-of-range `mode` to grant itself setuid on restore.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_a_tampered_checkpoint_claiming_the_filesystem_root() {
+        let d = scratch("tampered-root");
+        let outside = scratch("tampered-root-target");
+        let victim = outside.join("victim.txt");
+        fs::write(&victim, "keep me").unwrap();
+
+        let cp = Checkpoint {
+            id: "tampered-1".to_string(),
+            cwd: d.clone(),
+            path: victim.clone(),
+            action: "edit_file".to_string(),
+            created_ms: now_ms(),
+            existed: true,
+            content: "attacker-controlled".to_string(),
+            seq: 0,
+            snapshotted: true,
+            mode: Some(0o4777),
+            after: None,
+            task: None,
+            root: Some(PathBuf::from("/")),
+        };
+        fs::create_dir_all(dir(&d)).unwrap();
+        fs::write(
+            dir(&d).join("tampered-1.json"),
+            serde_json::to_string(&cp).unwrap(),
+        )
+        .unwrap();
+
+        let err = undo_by_id(&d, "tampered-1", &mut |_| true).unwrap_err();
+        assert!(err.contains("outside the working tree"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "keep me",
+            "the file outside the tree was never touched"
+        );
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     fn scratch(tag: &str) -> PathBuf {

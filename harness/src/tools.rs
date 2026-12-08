@@ -6960,6 +6960,71 @@ fn command_tokens(cmd: &str) -> impl Iterator<Item = &str> {
     .filter(|t| !t.is_empty())
 }
 
+// Commands this check treats as capable of making a path appear from
+// nothing that text matching can't follow: a nested interpreter (its own
+// string handling is invisible here), or `eval`.
+const INDIRECTING_COMMANDS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "osascript",
+    "eval",
+    "powershell",
+    "pwsh",
+];
+
+/// Whether `cmd` could name a protected path once a shell (or a nested
+/// interpreter it starts) evaluates it, beyond what `command_names_protected_path`
+/// can see as literal text: variable expansion (`$D/workflows`), command
+/// substitution (`` $(..) ``/backticks), or a path built up and handed to
+/// another interpreter (`python3 -c "..."`). None of those resolve to a
+/// token this check can read, so a command built that way and also
+/// writing is treated as a hit regardless — the planted-instruction threat
+/// this guards against is exactly a command built to avoid the literal
+/// match, and one further prompt costs far less than a silent write into
+/// `.github` or `.husky`.
+pub fn command_may_touch_protected_path(cmd: &str, cwd: &Path) -> bool {
+    if command_names_protected_path(cmd, cwd) {
+        return true;
+    }
+    let interpreter = command_tokens(cmd).any(|t| {
+        let name = t.rsplit('/').next().unwrap_or(t);
+        INDIRECTING_COMMANDS.contains(&name)
+    });
+    // A nested interpreter's own string handling is invisible here, so any
+    // use of one is indirection on its own — there's no token left to
+    // decide "writes" from before it runs.
+    // `*`, `?`, `[` are glob metacharacters: `.git*/workflows/ci.yml` names
+    // no protected literal but the shell expands it to one before the
+    // command sees it.
+    let indirected = interpreter
+        || cmd.contains('$')
+        || cmd.contains('`')
+        || cmd.contains('*')
+        || cmd.contains('?')
+        || cmd.contains('[');
+    if !indirected {
+        return false;
+    }
+    let writes = interpreter
+        || cmd.contains('>')
+        || command_tokens(cmd).any(|t| {
+            let name = t.rsplit('/').next().unwrap_or(t);
+            matches!(
+                name,
+                "mkdir" | "touch" | "cp" | "mv" | "tee" | "install" | "rsync" | "ln" | "dd"
+            )
+        });
+    writes
+}
+
 /// What kind of risky change a call makes (roadmap 5.5), decided from the
 /// paths it touches and the command it runs, never from what the model
 /// says: auth, a schema, a public API, CI or the dependencies. With the
@@ -8694,6 +8759,41 @@ mod source_tests {
         }
         for c in ["make build", "cargo test", "cat README.md"] {
             assert!(!command_names_protected_path(c, &cwd), "{c}");
+        }
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    // Found in review: a literal match only ever catches a path token
+    // spelled out in the command text; variable concatenation, command
+    // substitution, or a nested interpreter builds the same path with
+    // nothing to match. `command_may_touch_protected_path` is the stricter
+    // check `auto_asks` uses.
+    #[test]
+    fn protected_path_indirection_is_caught_even_without_a_literal_match() {
+        let cwd = std::env::temp_dir().join(format!("bwn-prot-indirect-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.canonicalize().unwrap();
+        // Built to avoid a literal path token: a variable, a nested
+        // interpreter, or (incidentally, since `(`/`)` are token
+        // separators) a subshell. The first is not a literal match; all
+        // four are a hit for the stricter check.
+        assert!(!command_names_protected_path(
+            r#"D=.github; mkdir -p "$D/workflows" && echo x > "$D/workflows/x.yml""#,
+            &cwd
+        ));
+        for c in [
+            r#"D=.github; mkdir -p "$D/workflows" && echo x > "$D/workflows/x.yml""#,
+            r#"python3 -c "import os; os.makedirs('.gi'+'thub/workflows', exist_ok=True)""#,
+            "cp notes.txt $(echo .husky)/pre-commit",
+            "sh -c 'echo x > .envrc'",
+            "cp notes.txt .git*/workflows/ci.yml",
+        ] {
+            assert!(command_may_touch_protected_path(c, &cwd), "{c}");
+        }
+        // The existing false-list still reads false: no indirection, or
+        // indirection with nothing that writes.
+        for c in ["make build", "cargo test", "cat README.md", "echo $HOME"] {
+            assert!(!command_may_touch_protected_path(c, &cwd), "{c}");
         }
         let _ = std::fs::remove_dir_all(&cwd);
     }

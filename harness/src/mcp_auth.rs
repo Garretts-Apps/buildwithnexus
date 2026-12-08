@@ -433,7 +433,7 @@ impl Session {
     }
 }
 
-fn scrub_str(s: &str, secrets: &[String]) -> String {
+pub(crate) fn scrub_str(s: &str, secrets: &[String]) -> String {
     let mut out = s.to_string();
     for t in secrets.iter().filter(|t| t.len() >= 4) {
         if out.contains(t.as_str()) {
@@ -443,7 +443,7 @@ fn scrub_str(s: &str, secrets: &[String]) -> String {
     out
 }
 
-fn scrub_json(v: &mut Value, secrets: &[String]) {
+pub(crate) fn scrub_json(v: &mut Value, secrets: &[String]) {
     match v {
         Value::String(s) => {
             if secrets

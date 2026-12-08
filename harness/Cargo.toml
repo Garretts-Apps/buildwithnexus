@@ -61,6 +61,9 @@ ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2.0"
+# rules.rs's FileMatches condition takes a regex (`.*\.html$`); already in
+# the tree transitively, this makes it direct.
+regex = "1"
 
 [target.'cfg(unix)'.dependencies]
 # Signal-safe terminal restore: SIGTERM/SIGHUP while in the alternate screen

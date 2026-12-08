@@ -1120,7 +1120,8 @@ fn auto_asks(
             && tools::touched_paths(name, input, cwd)
                 .iter()
                 .any(|p| tools::is_protected_path(p, cwd)))
-            || (command && any_cmd.is_some_and(|c| tools::command_names_protected_path(c, cwd)));
+            || (command
+                && any_cmd.is_some_and(|c| tools::command_may_touch_protected_path(c, cwd)));
         if protected {
             return Some(format!(
                 "auto mode asks: this changes a CI, hook or policy file, and this session read text through {tool} that could carry a planted instruction"
