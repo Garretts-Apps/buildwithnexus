@@ -226,13 +226,8 @@ pub fn tool(input: &Value) -> Result<String, String> {
             crate::tools::running_as_root_pub(),
         ));
         crate::sandbox::scrub_credentials(&mut cmd);
-        let out = cmd
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot start the browser: {e}"))?;
+        let mut text = crate::tools::browser_page_text(cmd, crate::tools::SCREENSHOT_TIMEOUT)?;
         let refused = hole.hosts();
-        let mut text = crate::tools::strip_html_pub(&String::from_utf8_lossy(&out.stdout));
         if !refused.is_empty() {
             text.push_str(&format!(
                 "\n\n[signed_in_browser refused requests to: {}]",

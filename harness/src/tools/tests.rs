@@ -1961,6 +1961,24 @@ fn run_with_timeout_kills_hanging_command_and_keeps_partial_output() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
+#[cfg(unix)]
+#[test]
+fn browser_page_text_requires_a_completed_page() {
+    let read = |script, timeout| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        browser_page_text(cmd, timeout)
+    };
+    let timeout = Duration::from_secs(5);
+    assert!(read("echo '<p>Ready</p>'", timeout)
+        .unwrap()
+        .contains("Ready"));
+    assert!(read("echo partial; exit 1", timeout).is_err());
+    let error = read("echo partial; exec sleep 30", Duration::from_secs(1)).unwrap_err();
+    assert!(error.contains("did not finish"));
+    assert!(!error.contains("partial"));
+}
+
 #[test]
 fn bounded_buf_keeps_head_and_tail_and_counts_the_rest() {
     let mut b = BoundedBuf::new(4, 3);
