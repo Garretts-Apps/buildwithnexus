@@ -1488,35 +1488,6 @@ class TrustScreenInstructionsTests(TerminalHarness):
                       "the text back in the input box")
 
 
-class InlineImageTests(TerminalHarness):
-    """The kitty graphics path, forced on: the PNG is uploaded once as a
-    virtual placement and the transcript row carries Unicode placeholders."""
-
-    def extra_env(self):
-        return {"NO_COLOR": None, "COLORTERM": "truecolor", "BWN_IMAGES": "kitty"}
-
-    def test_pasted_png_is_transmitted_with_placeholders(self):
-        shot = self.root / "shot.png"
-        tiny_png(shot, width=4, height=2)
-        self.send(f"\x1b[200~{shot}\x1b[201~")
-        self.wait_for(
-            lambda: b"\x1b_Ga=T,f=100,t=d,q=2,U=1,i=1,c=" in self.output,
-            "kitty transmit command",
-        )
-        out = bytes(self.output)
-        self.assertIn("\U0010EEEE".encode(), out)  # placeholder cells
-        self.assertIn("\u0305".encode(), out)  # row/column diacritic 0
-        self.assertIn(b"shot.png", out)  # the header line names the file
-        self.assertIn(b"4\xc3\x972", out)  # "4×2" pixel size
-        # A 4×2 px image in one cell: c=1,r=1 (never upscaled).
-        self.assertIn(b",c=1,r=1,m=0;", out)
-        # Leaving the screen frees the upload (Esc first: clear the draft).
-        self.send("\x1b")
-        self.pump(0.2)
-        self.send("/exit\r")
-        self.wait_for(lambda: b"\x1b_Ga=d,d=A,q=2\x1b\\" in self.output, "delete-all on exit")
-
-
 class ScriptedModel:
     """An OpenAI-compatible model on a local port: a request whose last
     message is a tool result gets "done", one without tools (a compaction
@@ -2514,6 +2485,10 @@ class InlineImageTests(TerminalHarness):
             lambda: b"\x1b_Ga=T,f=100,t=d,q=2,U=1,i=1,c=" in self.output,
             "kitty transmit command",
         )
+        # The upload and its visible cells can arrive in separate PTY reads.
+        self.wait_for(lambda: "\U0010EEEE".encode() in self.output
+                      and b"shot.png" in self.output and b"4\xc3\x972" in self.output,
+                      "image placeholders and header")
         out = bytes(self.output)
         self.assertIn("\U0010EEEE".encode(), out)  # placeholder cells
         self.assertIn("\u0305".encode(), out)  # row/column diacritic 0
