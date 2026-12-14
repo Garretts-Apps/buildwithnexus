@@ -46,7 +46,7 @@ crossterm = "0.29"
 # TLS: net/http.rs plugs the rustls below in through ureq's connector API,
 # which is outside ureq's semver promise (it changes only in minor
 # releases), hence ~3.5.
-ureq = { version = "~3.5.2", default-features = false, features = ["json", "gzip"] }
+ureq = { version = "~3.6.0", default-features = false, features = ["json", "gzip"] }
 # The one TLS stack, configured in net.rs: the bundled webpki roots plus the
 # OS trust store (or SSL_CERT_FILE), so a TLS-inspecting proxy whose CA IT
 # installed is trusted like curl trusts it.
