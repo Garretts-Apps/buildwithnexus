@@ -139,6 +139,7 @@ try {
   Say "installed $dest"
   & $dest version
   if ($LASTEXITCODE -ne 0) { throw "installed bwn version exited $LASTEXITCODE" }
+  Say "Open your project folder in PowerShell and run: bwn"
 } finally {
   Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath "$tmp.sha256" -Force -ErrorAction SilentlyContinue

@@ -9,6 +9,7 @@ pub(super) fn repl(
     cwd: &std::path::Path,
     raw: bool,
     initial_prompt: Option<String>,
+    first_run: bool,
 ) -> Result<(), String> {
     let settings = config::load_settings().unwrap_or_default();
     tui::configure_ui(&settings.images, &settings.notify);
@@ -38,7 +39,11 @@ pub(super) fn repl(
         .map(|(w, _)| w as usize)
         .unwrap_or(80);
     let room = cols.saturating_sub(2);
-    let tip = startup_tip();
+    let tip = if first_run && initial_prompt.is_none() {
+        "Try: Explain this folder without changing anything.  /exit to quit"
+    } else {
+        startup_tip()
+    };
     let tip = if tip.chars().count() <= room {
         tip.to_string()
     } else {
@@ -2806,14 +2811,15 @@ pub(super) fn swap_model(
     };
     let key_name = onboarding::key_slot(preset, &p.base_url);
     if let Some(k) = new_key.as_deref().filter(|k| !k.is_empty()) {
+        if !onboarding::save_checked_key(preset, &p.base_url, k) {
+            return;
+        }
         if preset.id == "custom" {
-            config::save_custom_key(&p.base_url, k);
             tui::line(&tui::green(&format!(
                 "  ✓ key saved for {}",
                 tui::sanitize_terminal(&config::endpoint_origin(&p.base_url))
             )));
         } else {
-            config::save_key(&key_name, k);
             tui::line(&tui::green(&format!("  ✓ {key_name} saved")));
         }
     }

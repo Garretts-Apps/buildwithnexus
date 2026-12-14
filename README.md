@@ -3,50 +3,51 @@
 [![npm version](https://img.shields.io/npm/v/buildwithnexus?style=flat-square&color=blue)](https://www.npmjs.com/package/buildwithnexus)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 
-An **agentic AI CLI** written in Rust. The native binary starts in about 1 ms (`--version`, [measured](https://github.com/Garretts-Apps/buildwithnexus/blob/main/BENCHMARKS.md)). Remote models via
-API key, or local models on your machine. It plans, edits files, and runs
-commands. By default it asks before each change; accept-edits, auto and
-readonly modes let you choose. It ships as one self-contained binary with
-10 direct dependencies. The terminal UI has live autocomplete, clickable files and links, and image paste.
-**F12** or `/debug` opens the debug panel. F8 breaks, F10 steps,
-F5 continues. **F2** tree, **F3** diff, **F4** jump, **F6** pane.
-`bwn debug export` and `bwn debug replay`.
+**Nexus** helps you understand a project, edit files and run commands from
+your terminal. By default it asks before making changes.
+
+## Get started
+
+[First time using a terminal?](https://github.com/Garretts-Apps/buildwithnexus/blob/main/docs/first-session.md)
+Open it in your project folder. Pick **one** installer.
+
+**Mac or Linux** — Terminal
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-bwn version
 ```
+
+**Windows** — PowerShell
 
 ```powershell
 irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex
-bwn version
 ```
+
+1. Run `bwn`. If a new Mac or Linux terminal can't find it, run `~/.local/bin/bwn`.
+2. **Local** — open [Ollama](https://ollama.com/download), choose Ollama
+   and press Enter for its address. If you have no models, accept the download.
+   **Remote** — choose your provider and paste its API key when asked.
+   [Data sent to providers](https://buildwithnexus.dev/docs/data) may incur charges.
+3. Press Enter for the suggested model and again for permission option 1.
+   Only trust folders you recognize.
+4. Try “Explain this folder without changing anything.” Use `/help` for
+   commands and `/exit` to quit. Run `bwn` to return, `bwn setup` to change
+   providers or `bwn doctor` for connection problems.
+
+<details>
+<summary>Homebrew, Cargo or npm</summary>
 
 ```bash
 brew tap Garretts-Apps/buildwithnexus https://github.com/Garretts-Apps/buildwithnexus
 brew install buildwithnexus
-bwn version
 ```
 
-```bash
-cargo install buildwithnexus --locked
-bwn version
-```
+`cargo install buildwithnexus --locked` or `npm install -g buildwithnexus`
 
-npm still works. After the first run, `bwn` is the native binary.
+</details>
 
-```bash
-npm install -g buildwithnexus
-bwn version
-```
-
-The first launch walks you through choosing a model, and setup finishes only
-once that model has answered. Then describe a task. What is sent to a hosted
-provider, and what stays on your machine, is on the
-[data and privacy page](https://buildwithnexus.dev/docs/data).
-
-A daily background check tells you when a new version is out;
+Nexus checks daily for updates.
 `buildwithnexus update` installs it (`buildwithnexus update --check` exits 10
 when one is available). Set `auto_update: "install"` in settings to apply
 patch releases automatically (a new minor version is announced, not
@@ -56,22 +57,14 @@ check. The check reads `BWN_UPDATE_REGISTRY`, else npm's
 
 ## Uninstall
 
-```bash
-rm -f ~/.local/bin/bwn ~/.local/bin/buildwithnexus
-npm uninstall -g buildwithnexus      # or: cargo uninstall buildwithnexus
-rm -rf ~/.buildwithnexus             # or $NEXUS_HOME, if you set it
-```
+- Mac/Linux script — `rm -f ~/.local/bin/bwn ~/.local/bin/buildwithnexus`
+- Windows script — delete `bwn.exe` and `buildwithnexus.exe` in
+  `%LOCALAPPDATA%\Programs\bwn` and remove that folder from your user Path.
+- Package manager — `npm uninstall -g buildwithnexus`, `brew uninstall buildwithnexus`
+  or `cargo uninstall buildwithnexus`.
 
-```powershell
-npm uninstall -g buildwithnexus
-Remove-Item -Recurse -Force $env:USERPROFILE\.buildwithnexus
-```
-
-That folder holds your settings, saved sessions, checkpoints, the binaries
-the npm launcher downloaded and your saved API keys (`.env.keys`), so remove
-it only if you want all of that gone. A project's own `.buildwithnexus/`
-folder (rules, skills, project settings) is part of that project and is left
-alone. On Windows the folder is `%USERPROFILE%\.buildwithnexus`.
+Delete `~/.buildwithnexus` (or `NEXUS_HOME`) separately **only** to erase
+settings, sessions, checkpoints, downloaded binaries and saved API keys.
 
 ## Requirements
 
@@ -111,6 +104,10 @@ Drop `--rm` to keep the sandbox between runs, or add `-v "$PWD":/work -w /work`
 to let it work on the current folder.
 
 ## The TUI
+
+**F12** or `/debug` opens the debugger. F8 breaks, F10 steps, F5 continues.
+**F2** tree, **F3** diff, **F4** jump, **F6** pane.
+`bwn debug export` and `bwn debug replay`.
 
 - **Startup** — chrome paints before anything
   else; dependency probes and connection warming run off the critical path.

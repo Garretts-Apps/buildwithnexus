@@ -6678,7 +6678,7 @@ fn read_pdf(p: &Path, input: &Value) -> Option<Outcome> {
 
 // ── screenshots ──────────────────────────────────────────────────────────────
 // See screenshot.rs for how the browser is found and kept off the network.
-const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn screenshot_url(input: &Value, cwd: &Path) -> Outcome {
     use crate::screenshot;
@@ -6816,9 +6816,24 @@ pub(crate) fn running_as_root_pub() -> bool {
     running_as_root()
 }
 
-/// A page's text, as `headless_browser` reads it.
-pub(crate) fn strip_html_pub(html: &str) -> String {
-    strip_html(html)
+/// Keep the temporary profile alive until the browser exits or is stopped.
+/// Never return a partial page on timeout or expose browser diagnostics.
+pub(crate) fn browser_page_text(cmd: Command, timeout: Duration) -> Result<String, String> {
+    let cap = run_with_timeout_keeping(cmd, None, timeout, MAX_TEXT_FILE as usize, 0)
+        .map_err(|e| format!("cannot start the browser: {e}"))?;
+    if cap.timed_out {
+        return Err(format!(
+            "The browser did not finish loading the page within {} seconds. Check the page in your browser and try again.",
+            timeout.as_secs()
+        ));
+    }
+    if cap.code != Some(0) || cap.stdout.trim().is_empty() {
+        return Err("The browser closed without returning a complete page.".into());
+    }
+    if cap.omitted > 0 {
+        return Err("The browser output was too large to read. Try a smaller page.".into());
+    }
+    Ok(strip_html(&cap.stdout))
 }
 
 fn running_as_root() -> bool {

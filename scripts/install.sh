@@ -181,10 +181,11 @@ install_into() {
 install_into
 echo "installed $PREFIX/bwn"
 case ":$PATH:" in
-  *":$PREFIX:"*) echo "bwn is already on PATH" ;;
+  *":$PREFIX:"*) echo "Open your project folder in a terminal and run: bwn" ;;
   *)
-    echo "Open a new terminal, or add this to your shell profile:"
+    echo "To use bwn in this terminal, run the line below. For future terminals, add it to your shell profile."
     echo "  export PATH=\"$PREFIX:\$PATH\""
+    echo "Then open your project folder in a terminal with that PATH and run: bwn"
     ;;
 esac
 "$PREFIX/bwn" version

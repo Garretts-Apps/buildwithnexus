@@ -19,16 +19,23 @@ enum Exit {
 }
 
 fn ask(prompt: &str) -> Result<String, Exit> {
-    tui::ask(prompt)
-        .map(|s| s.trim().to_string())
-        .ok_or(Exit::Stop)
+    let answer = tui::ask(prompt).ok_or(Exit::Stop)?;
+    let answer = answer.trim();
+    if is_back(answer) {
+        return Err(Exit::Back);
+    }
+    Ok(answer.to_string())
+}
+
+fn is_back(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("b") || answer.eq_ignore_ascii_case("back")
 }
 
 pub fn run() -> Option<Settings> {
     tui::clear();
     tui::line(&tui::accent("  buildwithnexus"));
     tui::line(&tui::dim(
-        "  an agentic AI coding CLI for remote or local models",
+        "  Describe a task in plain English. You choose what the AI can change.",
     ));
     tui::line("");
     wsl_notice();
@@ -60,7 +67,7 @@ pub fn run() -> Option<Settings> {
 fn local_check_line(found: Option<&[String]>) -> String {
     match found {
         None => "  no Ollama answering on this machine; local models need a running server (Ollama, LM Studio, llama.cpp).".into(),
-        Some([]) => "  Ollama is running but has no models — pull one with  ollama pull <model>".into(),
+        Some([]) => "  Ollama is running but has no models. Choose Ollama to download one.".into(),
         Some(models) => format!(
             "  found Ollama with {} model{}",
             models.len(),
@@ -112,13 +119,14 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
     tui::line("");
     tui::line("  Pick a model provider:");
     tui::line("");
-    tui::line(&tui::dim("  Local"));
+    tui::line(&tui::dim("  Local or self-hosted"));
     for (i, p) in shown.iter().enumerate() {
         if i > 0 && p.local != shown[i - 1].local {
             tui::line(&tui::dim("  Remote"));
         }
         let tag = match (p.local, p.id) {
             (true, "ollama") if ollama_found => tui::green("local · found, recommended"),
+            (true, "custom") => tui::blue("your server"),
             (true, _) => tui::green("local"),
             (false, _) => tui::blue("remote"),
         };
@@ -130,11 +138,19 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
         ));
     }
     tui::line("");
+    tui::line("  For local use, start Ollama or LM Studio on this computer.");
+    tui::line("  Remote sends prompts and relevant files to a service that may charge you.");
+    tui::line("  Have an API key? Pick the service that issued it.");
+    if ollama_found {
+        tui::line(&tui::green(
+            "  Press Enter to use the Ollama models found here.",
+        ));
+    }
     loop {
         let ans = tui::ask("  provider number or name: ")?;
         let ans = ans.trim();
         // 0 was Ollama's own row before it was folded into the list.
-        if ans == "0" && ollama_found {
+        if (ans.is_empty() || ans == "0") && ollama_found {
             return config::preset("ollama");
         }
         if let Ok(n) = ans.parse::<usize>() {
@@ -142,9 +158,15 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
                 return Some(shown[n - 1]);
             }
         }
+        let alias = match ans.to_ascii_lowercase().as_str() {
+            "lm studio" => "lmstudio",
+            "llama.cpp" => "llamacpp",
+            "claude" => "anthropic",
+            _ => ans,
+        };
         if let Some(p) = shown
             .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(ans) || p.label.eq_ignore_ascii_case(ans))
+            .find(|p| p.id.eq_ignore_ascii_case(alias) || p.label.eq_ignore_ascii_case(ans))
         {
             return Some(p);
         }
@@ -152,9 +174,23 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
     }
 }
 
+pub(crate) fn save_checked_key(pick: &Preset, url: &str, key: &str) -> bool {
+    let saved = if pick.id == "custom" {
+        config::save_custom_key(url, key)
+    } else {
+        config::save_key(&key_slot(pick, url), key)
+    };
+    if !saved {
+        tui::line(&tui::red("  Could not save your API key. Check that you can write to the Nexus settings folder and try again."));
+    }
+    saved
+}
+
 // Every step for one provider, ending in a probe that has to succeed before
 // anything is written.
 fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings, Exit> {
+    tui::line(&tui::accent(&format!("  Set up {}", pick.label)));
+    tui::line("  Enter accepts [defaults] · back changes provider · Esc cancels");
     let mut base_url = None;
     // A cloud preset's endpoint is the user's own resource.
     if pick.base_url.is_empty() {
@@ -175,6 +211,9 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
     }
     if pick.local {
+        tui::line(&tui::dim(
+            "  The endpoint is the server address. Keep the default for a standard local install.",
+        ));
         let u = ask(&format!("  endpoint [{}]: ", pick.base_url))?;
         if !u.is_empty() {
             base_url = Some(u);
@@ -245,6 +284,10 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
             tui::sanitize_terminal(&model),
             tui::sanitize_terminal(&host_of(url))
         )));
+        if pick.id != "ollama" {
+            tui::line("  To test the connection, Nexus sends a short ‘ping’ to this provider.");
+            tui::line("  You may see an access check now and again for your first task.");
+        }
         let fail = match check(&settings, key.as_deref()) {
             Ok(served) => {
                 if let Some(m) = served {
@@ -312,10 +355,8 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
     let url = url_now(&base_url);
     let slot = key_slot(pick, &url);
     if let Some(k) = &key {
-        if pick.id == "custom" {
-            config::save_custom_key(&url, k);
-        } else {
-            config::save_key(&slot, k);
+        if !save_checked_key(pick, &url, k) {
+            return Err(Exit::Stop);
         }
     }
     if let Some(k) = key.as_deref().or(stored.as_deref()) {
@@ -347,9 +388,6 @@ fn retry(base_url: &mut Option<String>, pick: &Preset) -> Result<(), Exit> {
         "  Enter to try again · b for another provider · Esc to stop: "
     };
     let ans = ask(prompt)?;
-    if ans.eq_ignore_ascii_case("b") || ans.eq_ignore_ascii_case("back") {
-        return Err(Exit::Back);
-    }
     if pick.local && ans.contains("://") {
         *base_url = Some(ans);
     }
@@ -397,7 +435,9 @@ fn detect_models(
                 tui::line(&tui::yellow(&format!(
                     "  Ollama is running but has no models — ollama pull {starter}"
                 )));
-                let pull = ask(&format!("  pull {starter} now? [y/N]: "))?;
+                let pull = ask(&format!(
+                    "  Download {starter} now? This may use several GB. [y/N]: "
+                ))?;
                 if matches!(pull.to_ascii_lowercase().as_str(), "y" | "yes") && pull_model(starter)
                 {
                     continue;
@@ -694,6 +734,7 @@ fn choose_key(pick: &Preset, stored: Option<&str>, url: &str) -> Result<Option<S
     if let Some(page) = key_page(pick.id) {
         tui::line(&tui::dim(&format!("  Get one at {page}")));
     }
+    tui::line("  Paste the secret key here. Your account password will not work.");
     ask_key(pick).map(Some)
 }
 
@@ -719,6 +760,7 @@ fn key_page(provider: &str) -> Option<&'static str> {
 // Setup's custom-endpoint key: Some(key), None for no key; Esc stops.
 fn custom_key(url: &str) -> Result<Option<String>, Exit> {
     match ask_custom_key(url) {
+        KeyAnswer::Key(k) if is_back(&k) => Err(Exit::Back),
         KeyAnswer::Key(k) => Ok(Some(k)),
         KeyAnswer::Empty => Ok(None),
         KeyAnswer::Cancel => Err(Exit::Stop),
@@ -731,7 +773,7 @@ fn ask_key(pick: &Preset) -> Result<String, Exit> {
     loop {
         match read_key(&format!("  {name}: ")) {
             KeyAnswer::Cancel => return Err(Exit::Stop),
-            KeyAnswer::Key(k) if k.eq_ignore_ascii_case("b") => return Err(Exit::Back),
+            KeyAnswer::Key(k) if is_back(&k) => return Err(Exit::Back),
             KeyAnswer::Key(k) => return Ok(k),
             KeyAnswer::Empty => tui::line(&tui::yellow(
                 "  a key is required for this provider — or pick a local one (b)",
@@ -742,17 +784,23 @@ fn ask_key(pick: &Preset) -> Result<String, Exit> {
 
 fn choose_model(pick: &Preset, detected: &[String]) -> Result<String, Exit> {
     if let Some(def) = detected.first() {
-        let s = ask(&format!(
-            "  model # or name [{}]: ",
-            tui::sanitize_terminal(def)
-        ))?;
-        if s.is_empty() {
-            return Ok(def.clone());
+        loop {
+            let s = ask(&format!(
+                "  model # or name [{}]: ",
+                tui::sanitize_terminal(def)
+            ))?;
+            if s.is_empty() {
+                return Ok(def.clone());
+            }
+            match s.parse::<usize>() {
+                Ok(n) if n >= 1 && n <= detected.len() => return Ok(detected[n - 1].clone()),
+                Ok(_) => tui::line(&tui::yellow(&format!(
+                    "  Choose a number from 1 to {}, type a model name or press Enter.",
+                    detected.len()
+                ))),
+                Err(_) => return Ok(s),
+            }
         }
-        return Ok(match s.parse::<usize>() {
-            Ok(n) if n >= 1 && n <= detected.len() => detected[n - 1].clone(),
-            _ => s,
-        });
     }
     let s = ask(&format!("  model [{}]: ", pick.default_model))?;
     Ok(if s.is_empty() {
@@ -946,10 +994,8 @@ pub(crate) fn login(settings: &Settings) -> Option<Provider> {
         let key = key.as_str();
         match check(settings, Some(key)) {
             Ok(served) => {
-                if preset.id == "custom" {
-                    config::save_custom_key(url, key);
-                } else {
-                    config::save_key(&slot, key);
+                if !save_checked_key(preset, url, key) {
+                    return None;
                 }
                 config::record_key_check(&slot, key, true);
                 tui::line(&tui::green(&format!("  ✓ {name} saved — {label} answered")));

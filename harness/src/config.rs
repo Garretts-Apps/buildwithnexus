@@ -3883,16 +3883,16 @@ pub fn load_key(name: &str) -> Option<String> {
         .cloned()
 }
 
-pub fn save_key(name: &str, value: &str) {
+pub fn save_key(name: &str, value: &str) -> bool {
     let mut map = read_keys_file();
     map.insert(name.to_string(), value.to_string());
-    write_keys_file(&map);
+    write_keys_file(&map)
 }
 
-fn write_keys_file(map: &BTreeMap<String, String>) {
+fn write_keys_file(map: &BTreeMap<String, String>) -> bool {
     ensure_home();
     let body: String = map.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    write_atomic(&keys_path(), &body, true);
+    write_atomic(&keys_path(), &body, true)
 }
 
 /// The hosts a cloud preset's credential may go to (roadmap 4.4): one of
@@ -4048,7 +4048,7 @@ pub fn saved_custom_key(base_url: &str) -> Option<String> {
 /// Saves `key` for the custom endpoint at `base_url`. The key an earlier
 /// version saved for no endpoint in particular is now tied to this one when
 /// it is the same key.
-pub fn save_custom_key(base_url: &str, key: &str) {
+pub fn save_custom_key(base_url: &str, key: &str) -> bool {
     let mut map = read_keys_file();
     map.insert(custom_key_name(base_url), key.to_string());
     if map
@@ -4057,7 +4057,7 @@ pub fn save_custom_key(base_url: &str, key: &str) {
     {
         map.remove(UNBOUND_CUSTOM_KEY);
     }
-    write_keys_file(&map);
+    write_keys_file(&map)
 }
 
 // Where a CUSTOM_API_KEY from before per-endpoint keys waits when the
