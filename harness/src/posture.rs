@@ -1000,6 +1000,9 @@ fn ask(lines: &[String]) -> Answer {
     if crate::report::is_json() || !std::io::stdin().is_terminal() {
         return Answer::NoOne;
     }
+    crate::tui::line(
+        "  Review the access listed above. Choose n to stop before sending the request.",
+    );
     match crate::tui::ask("  accept this posture and continue? [y]es / [n]o, stop: ") {
         Some(a) if matches!(a.trim().to_ascii_lowercase().as_str(), "y" | "yes") => Answer::Accept,
         _ => Answer::Stop,

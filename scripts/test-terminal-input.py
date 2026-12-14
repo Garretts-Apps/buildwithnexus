@@ -1323,6 +1323,68 @@ class SetupKeyShapeTests(TerminalHarness):
         self.until_asked(question)
         self.send(text + "\r")
 
+    def extra_env(self):
+        env = {"CUSTOM_API_KEY": None}
+        if self._testMethodName == "test_first_task_exit_and_return":
+            env["BWN_ACCEPT_POSTURE"] = None
+        return env
+
+    def accept_session(self, since=0):
+        self.wait_for(lambda: b"accept this posture and continue?" in self.output[since:],
+                      "session access summary", timeout=10)
+        self.send("y\r")
+
+    def open_gateway(self):
+        self.answer(b"provider number or name: ", "custom")
+        self.answer(b"endpoint [", self.gateway.url)
+        self.until_asked(b"API key for this endpoint")
+
+    def test_back_never_becomes_a_key_or_a_model(self):
+        self.open_gateway()
+        self.send("back\r")
+        self.until_asked(b"provider number or name: ")
+        self.assertEqual(self.gateway.keys_sent(), [])
+        self.open_gateway()
+        self.send(self.KEY + "\r")
+        self.answer(b"model # or name [mock-model]: ", "back")
+        self.until_asked(b"provider number or name: ")
+        self.assertFalse(self.gateway.posts())
+        self.assertFalse((self.home / ".env.keys").exists())
+
+    def test_first_task_exit_and_return(self):
+        self.open_gateway()
+        self.send(self.KEY + "\r")
+        self.answer(b"model # or name [mock-model]: ", "99")
+        self.wait_for(lambda: b"Choose a number from 1 to 1" in self.output, "invalid number")
+        self.assertFalse(self.gateway.posts())
+        self.answer(b"model # or name [mock-model]: ", "")
+        self.accept_session()
+        self.answer(b"choice [1]: ", "")
+        self.wait_for(lambda: b"Explain this folder" in self.output, "first task suggestion")
+        since = len(self.output)
+        self.send("Explain this folder without changing anything.\r")
+        self.accept_session(since)
+        self.wait_for(lambda: b"pong" in self.output, "first reply", timeout=15)
+        self.send("/exit\r")
+        self.wait_for(lambda: self.proc.poll() is not None, "normal exit")
+        self.STARTED = b"Shift+Tab mode"
+        self.relaunch()
+        self.assertNotIn(b"provider number or name", self.output)
+        self.assertNotIn(b"Try: Explain this folder", self.output)
+        self.send("hello again\r")
+        self.accept_session()
+        self.wait_for(lambda: b"pong" in self.output, "returning reply", timeout=15)
+
+    def test_failed_key_write_does_not_finish_setup(self):
+        self.open_gateway()
+        self.send(self.KEY + "\r")
+        self.answer(b"model # or name [mock-model]: ", "")
+        (self.home / ".env.keys").mkdir()
+        self.answer(b"choice [1]: ", "")
+        self.wait_for(lambda: b"Could not save your API key" in self.output, "save error")
+        self.wait_for(lambda: self.proc.poll() is not None, "setup ended")
+        self.assertFalse((self.home / "settings.json").exists())
+
     def test_setup_refuses_a_question_lists_models_and_offers_accept_edits(self):
         self.answer(b"provider number or name: ", "custom")
         self.answer(b"endpoint [", self.gateway.url)
@@ -1331,6 +1393,7 @@ class SetupKeyShapeTests(TerminalHarness):
         self.answer(b"API key for this endpoint", self.KEY)
         self.wait_for(lambda: b"detected models:" in self.output, "the gateway's models")
         self.answer(b"model # or name [mock-model]: ", "")
+        self.until_asked(b"choice [1]: ")
         self.assertIn(b"accept edits", self.output)
         self.answer(b"choice [1]: ", "7")
         self.wait_for(lambda: b"choose 1, 2, 3 or 4" in self.output, "refused")
@@ -2218,7 +2281,9 @@ class ApprovalHeaderTests(TerminalHarness):
         self.send("/mode build\r")
         self.wait_for(lambda: b"[BUILD]" in self.output, "build mode")
         self.send("create the file\r")
-        self.wait_for(lambda: b"ASK" in self.output, "the approval question")
+        # ASK also appears in the mode indicator before the model replies.
+        self.wait_for(lambda: b"run: touch made-approval.txt" in self.output
+                      and b"ASK" in self.output, "the command approval question", timeout=10)
         shown = bytes(self.output)
         self.assertIn(b"run: touch made-approval.txt", shown)
         self.assertNotIn("\u27a4".encode(), shown)

@@ -1938,7 +1938,7 @@ fn setup_not_finished() -> ! {
     eprintln!(
         "{}",
         tui::yellow(&format!(
-            "setup not finished{why} — nothing was saved. `buildwithnexus` (or `buildwithnexus init`) starts it again."
+            "setup not finished{why}. Run `bwn setup` in a terminal to try again."
         ))
     );
     std::process::exit(1);
@@ -2003,12 +2003,8 @@ fn interactive(initial_prompt: Option<String>, opts: CliOptions) {
         eprintln!("{}", tui::red(&broken_settings_msg()));
         std::process::exit(1);
     }
-    if !load
-        .settings
-        .as_ref()
-        .is_some_and(|s| !s.provider.is_empty())
-        && onboarding::run().is_none()
-    {
+    let first_run = load.settings.as_ref().is_none_or(|s| s.provider.is_empty());
+    if first_run && onboarding::run().is_none() {
         setup_not_finished();
     }
     // Every launch past setup scaffolds, so existing users also get the
@@ -2036,7 +2032,7 @@ fn interactive(initial_prompt: Option<String>, opts: CliOptions) {
     // turn's hooks, and the saved transcript all agree on it.
     hooks::notify("SessionStart", &cwd);
     tui::enter_alt(raw);
-    let result = repl(provider, perm, &cwd, raw, initial_prompt);
+    let result = repl(provider, perm, &cwd, raw, initial_prompt, first_run);
     kill_local_server();
     mcp::shutdown();
     tui::leave_alt();
