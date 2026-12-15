@@ -2379,7 +2379,9 @@ fn openai_stream_refuses_an_absurd_tool_call_index() {
         &mut |t| out.push_str(t),
         &mut |_| {},
     );
-    let e = r.err().expect("refused, not allocated");
+    let Err(e) = r else {
+        panic!("refused, not allocated")
+    };
     assert!(e.contains("tool call"), "{e}");
 }
 
