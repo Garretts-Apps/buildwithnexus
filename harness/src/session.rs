@@ -628,6 +628,7 @@ impl Tracked {
             .append(true)
             .open(&self.path)
             .map_err(io)?;
+        crate::config::keep_private(&log);
         let mut head = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -693,7 +694,7 @@ fn save_now(id: &str, cwd: &Path, model: &str, msgs: &[Msg], check: Check) -> Re
         // writing the whole file again puts every one of those right.
         kept = Some((t.created_ms, t.name, t.mode));
     }
-    let _ = std::fs::create_dir_all(dir());
+    let _ = crate::config::private_dir(&dir());
     let on_disk = read_info(&path).and_then(Result::ok);
     // Unless another bwn has added messages this one never saw: writing
     // this transcript over them would drop its turns. This one moves to a
@@ -801,7 +802,7 @@ fn write_whole(path: &Path, header: Header, msgs: &[Msg]) -> Result<Tracked, Str
     }
     // list() only picks up `.json` files, so the temp file is invisible
     // even if a crash leaves it behind.
-    crate::config::atomic_write(path, &text, crate::config::Perm::Default)
+    crate::config::atomic_write(path, &text, crate::config::Perm::Private)
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     let stamp = std::fs::metadata(path)
         .map(|m| Stamp::of(&m))
@@ -1254,6 +1255,27 @@ mod tests {
         std::env::remove_var("NEXUS_HOME");
         let _ = std::fs::remove_dir_all(&home);
         r
+    }
+
+    // A transcript holds what the model read; it is the owner's alone,
+    // whatever the folder above it allows, and stays so across appends.
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_and_its_folder_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_home(|| {
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let cwd = std::env::temp_dir();
+            let mut msgs = vec![Msg::User("one".into())];
+            assert!(save("private-t", &cwd, "m", &msgs));
+            assert_eq!(mode(&path("private-t")), 0o600);
+            assert_eq!(mode(&dir()), 0o700);
+            std::fs::set_permissions(path("private-t"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            msgs.push(Msg::User("two".into()));
+            assert!(save_round("private-t", &cwd, "m", &msgs));
+            assert_eq!(mode(&path("private-t")), 0o600);
+        });
     }
 
     #[test]

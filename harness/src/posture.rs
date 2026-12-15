@@ -1013,10 +1013,10 @@ fn store(sid: &str, fp: &str) {
     }
     let p = store_path(sid);
     if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::config::private_dir(dir);
     }
     let text = format!("{fp}\n");
-    if std::fs::write(&p, &text).is_ok() {
+    if crate::config::write_private(&p, &text) {
         crate::seal::seal(&seal_name(sid), text.as_bytes());
     }
 }

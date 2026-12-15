@@ -193,7 +193,7 @@ fn turn_file(cwd: &Path) -> PathBuf {
 fn save_turn(turn: &Turn) {
     let path = turn_file(&turn.cwd);
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = crate::config::private_dir(parent);
     }
     if let Ok(body) = serde_json::to_string_pretty(turn) {
         let _ = write_atomic(&path, body.as_bytes());
@@ -761,7 +761,7 @@ fn record_with(
         made_dir,
     };
     let checkpoint_dir = dir(cwd);
-    let _ = fs::create_dir_all(&checkpoint_dir);
+    let _ = crate::config::private_dir(&checkpoint_dir);
     if let Ok(body) = serde_json::to_string_pretty(&cp) {
         // Atomic: a truncated snapshot would silently drop out of list() —
         // that's a recovery point lost exactly when recovery matters.
@@ -783,13 +783,9 @@ fn file_mode(_path: &Path) -> Option<u32> {
 }
 
 // Same-directory temp + rename; a crash mid-write never leaves a partial file.
+// For bwn's own records (a snapshot holds file contents): owner-only.
 fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    write_atomic_mode(path, contents, None)
-}
-
-fn write_atomic_mode(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {
-    let perm = mode.map_or(crate::config::Perm::Default, crate::config::Perm::Mode);
-    crate::config::atomic_write(path, contents, perm)
+    crate::config::atomic_write(path, contents, crate::config::Perm::Private)
 }
 
 /// Returns all recorded checkpoints for the given workspace directory, sorted newest first.

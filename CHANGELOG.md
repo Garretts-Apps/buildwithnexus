@@ -7,6 +7,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **Session records are owner-only.** Transcripts, the decision log, traces,
+  the accepted-posture record and checkpoints were written readable by other
+  accounts (0644 in 0755 folders), protected only by the home folder above
+  them. They are now created 0600 in 0700 folders, and ones already there
+  are tightened the next time they are written.
 - **Hooks and MCP servers wait for the same answer commands do.** Where no
   sandbox backend works (every Windows session), commands were refused until
   you allowed unconfined running, but hooks and stdio MCP servers started

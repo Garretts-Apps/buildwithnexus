@@ -4585,9 +4585,50 @@ fn restrict(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     if let Ok(meta) = fs::metadata(path) {
         let mode = if meta.is_dir() { 0o700 } else { 0o600 };
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        if meta.permissions().mode() & 0o777 != mode {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        }
     }
 }
+
+/// Creates `dir` owner-only, and tightens it if it is already there and
+/// wider. For what bwn records about a session (transcripts, the decision
+/// log, traces, checkpoints): private on their own, whatever the folder
+/// above them allows.
+pub(crate) fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    restrict(dir);
+    Ok(())
+}
+
+/// Opens `path` for appending, creating it owner-only, and tightens a file
+/// that is already there and wider.
+pub(crate) fn open_private_append(path: &std::path::Path) -> std::io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let f = o.open(path)?;
+    keep_private(&f);
+    Ok(f)
+}
+
+/// Takes group and other access off an open file that has any.
+#[cfg(unix)]
+pub(crate) fn keep_private(file: &fs::File) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = file.metadata() {
+        if meta.permissions().mode() & 0o077 != 0 {
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn keep_private(_file: &fs::File) {}
 
 // Windows has no mode bits; the equivalent of 0600/0700 is an ACL that drops
 // inheritance and grants only the current user. Done by shelling out to the
@@ -4785,6 +4826,25 @@ mod tests {
         let good = d.join("good");
         fs::write(&good, "A=1\nB=2\n").unwrap();
         assert_eq!(read_keys_from(&good).unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_records_are_created_private_and_tightened_when_found_wider() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = atomic_dir("private-records");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let sub = d.join("audit");
+        fs::create_dir_all(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&sub).unwrap();
+        assert_eq!(mode(&sub), 0o700);
+        let log = sub.join("a.jsonl");
+        drop(open_private_append(&log).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_private_append(&log).unwrap());
+        assert_eq!(mode(&log), 0o600);
     }
 
     // A word that names a specific model (as opposed to a family prefix or
