@@ -112,6 +112,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for it now.
 
 ### Fixed
+- **A refused host's reason reaches the command on Windows.** The sandbox
+  proxy closed the connection straight after its 403, which could reset it
+  before the reason was read. It now finishes the reply before closing.
 - **Symbols are measured as the terminal draws them.** `✓`, `✗` and the
   other one-cell symbols were counted as two cells and a flag as four, so
   padding and the cursor drifted after them. A wide character after a word

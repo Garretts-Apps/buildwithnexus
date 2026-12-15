@@ -374,7 +374,21 @@ fn refuse(mut client: TcpStream, target: &str, why: &str) -> std::io::Result<()>
         client,
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    )
+    )?;
+    client.flush()?;
+    // Closing with request bytes still unread resets the connection on
+    // Windows, and the client then loses the reason it was refused.
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    let _ = client.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut sink = [0u8; 1024];
+    let mut left = 64 * 1024usize;
+    while left > 0 {
+        match client.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
+    Ok(())
 }
 
 // One client connection: a CONNECT (HTTPS) or an absolute-form request
