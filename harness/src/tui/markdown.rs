@@ -1028,6 +1028,64 @@ pub(super) fn code_box_line(text: &str, w: usize) -> String {
     format!("  {} {shown}{} {}", dim("│"), " ".repeat(pad), dim("│"))
 }
 
+// A row of a code box drawn for another width, drawn again for `w`: the
+// rules are made the new length and a code row is wrapped inside the new
+// frame. Without this a narrower window wrapped the old frame as if it were
+// text and left its corners and bars on rows of their own. None for a line
+// that is not part of a code box (or already fits `w` exactly).
+pub(super) fn reframe_code_row(line: &str, w: usize) -> Option<Vec<String>> {
+    let plain = strip_ansi(line);
+    if !plain.starts_with("  ") || str_width(&plain) == w.max(4) {
+        return None;
+    }
+    let body = &plain[2..];
+    if body.starts_with('╭') && body.ends_with('╮') {
+        let label = body
+            .strip_prefix("╭─ ")
+            .and_then(|r| r.split(' ').next())
+            .unwrap_or("");
+        return Some(vec![code_box_header(label, w)]);
+    }
+    if body.starts_with('╰')
+        && body.ends_with('╯')
+        && body.chars().skip(1).all(|c| c == '─' || c == '╯')
+    {
+        return Some(vec![code_box_footer(w)]);
+    }
+    if !(body.starts_with("│ ") && body.ends_with(" │") && body.matches('│').count() == 2) {
+        return None;
+    }
+    let first = line.find('│')? + '│'.len_utf8();
+    let last = line.rfind('│')?;
+    // Between the bars: the colour's end, a space, the code and its padding,
+    // a space, the next bar's colour.
+    let mut inner = &line[first..last];
+    while let Some(rest) = leading_sgr(inner) {
+        inner = rest;
+    }
+    inner = inner.strip_prefix(' ')?;
+    if let Some(at) = inner.rfind("\x1b[") {
+        if inner[at..].ends_with('m') && !inner[at + 2..inner.len() - 1].contains('\x1b') {
+            let seq = &inner[at + 2..inner.len() - 1];
+            if seq.chars().all(|c| c.is_ascii_digit() || c == ';') {
+                inner = &inner[..at];
+            }
+        }
+    }
+    let code = inner.trim_end_matches(' ');
+    let rows = wrap_ansi_line(code, code_frame_inner(w.max(4)));
+    Some(rows.iter().map(|r| code_box_line(r, w)).collect())
+}
+
+fn leading_sgr(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("\x1b[")?;
+    let end = rest.find('m')?;
+    rest[..end]
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == ';')
+        .then(|| &rest[end + 1..])
+}
+
 pub(super) fn starts_like_top_level_json(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with('{') || trimmed.starts_with('[')

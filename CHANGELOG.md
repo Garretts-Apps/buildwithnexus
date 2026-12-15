@@ -110,6 +110,33 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for it now.
 
 ### Fixed
+- **Symbols are measured as the terminal draws them.** `✓`, `✗` and the
+  other one-cell symbols were counted as two cells and a flag as four, so
+  padding and the cursor drifted after them. A wide character after a word
+  carried to the next row no longer runs one cell past the edge.
+- **Tabs move to the next 8-column stop** in the transcript and in code
+  blocks; they were counted as one cell and pushed frames out of line.
+- **Family emoji and joined scripts render.** A zero-width joiner between
+  two emoji, and either joiner between letters of a script that shapes with
+  them (Persian, Devanagari), is kept. Anywhere else, inside an ASCII name
+  included, both still show as `<U+200D>` / `<U+200C>`.
+- **A wrapped code line keeps its colour.** The second row of a long comment
+  or string was painted as code, and a comment could be cut mid-word. One
+  very long code line no longer takes seconds to draw.
+- **A code block is redrawn when the window changes width.** A narrower
+  window used to leave the old frame's corners and bars on rows of their own.
+- **A paste recalled from an earlier session is not sent as its token.** The
+  history entry shows `[pasted 20,024 chars — not kept]`, and sending it is
+  refused with a message. It can no longer pick up a new paste of the same
+  size. History also keeps a message's line breaks.
+- **The provider list fits a 24-row terminal and lines up.** Remote services
+  are two to a row, numbers are right-aligned, and each local row says what
+  it is. Setup text and other line-mode output wrap between words.
+- **`/model` details read `Anthropic (Claude) · needs ANTHROPIC_API_KEY`**
+  without nested brackets.
+- **Run times read `288ms`, `4.2s`, `3m 07s`** in the closing line.
+- **A signal in line mode turns bracketed paste off** before exiting, and the
+  crash handler no longer aborts when the terminal is already gone.
 - **Setup and `doctor` report the sandbox a session will really use.** Before
   any settings existed, setup's connection check and `bwn doctor` said
   "sandbox off (your setting)". They now show the default (`auto` and the

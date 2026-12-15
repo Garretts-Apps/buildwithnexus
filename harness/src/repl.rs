@@ -2184,13 +2184,13 @@ pub(super) fn handle_model(provider: &mut Provider) {
         options.push((
             p.id.to_string(),
             p.default_model.to_string(),
-            format!("{} ({})", p.label, status),
+            format!("{} · {}", p.label, status),
         ));
         for m in p.more_models {
             options.push((
                 p.id.to_string(),
                 m.to_string(),
-                format!("{} ({})", p.label, status),
+                format!("{} · {}", p.label, status),
             ));
         }
     }

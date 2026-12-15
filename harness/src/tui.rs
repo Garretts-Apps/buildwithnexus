@@ -408,7 +408,11 @@ impl Transcript {
         if w != self.width {
             self.open = None;
             self.width = w;
-            self.wrapped = self.lines.iter().map(|l| wrap_ansi_line(l, w)).collect();
+            self.wrapped = self
+                .lines
+                .iter()
+                .map(|l| reframe_code_row(l, w).unwrap_or_else(|| wrap_ansi_line(l, w)))
+                .collect();
             self.rows = self.wrapped.iter().map(Vec::len).sum();
         }
     }
@@ -3474,6 +3478,16 @@ mod signal_restore {
                     RESTORE.as_ptr() as *const libc::c_void,
                     RESTORE.len(),
                 );
+            } else if RAW.load(Ordering::Relaxed) {
+                // Line mode never entered the alternate screen, but raw
+                // mode turned these two on: left on, the shell that follows
+                // gets `^[[200~` around every paste.
+                const LINE_RESTORE: &[u8] = b"\x1b[?1004l\x1b[?2004l";
+                let _ = libc::write(
+                    libc::STDOUT_FILENO,
+                    LINE_RESTORE.as_ptr() as *const libc::c_void,
+                    LINE_RESTORE.len(),
+                );
             }
             if RAW.load(Ordering::Relaxed) {
                 if let Some(t) = ORIG_TERMIOS.get() {
@@ -3619,10 +3633,19 @@ fn install_panic_hook() {
     ONCE.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            reset_output_region();
-            cursor_reset_style();
-            cursor_show();
-            let _ = write!(io::stdout(), "\x1b[0m");
+            // Written with the errors dropped: `print!` panics when the
+            // terminal is gone, and a panic in here aborts the process.
+            let mut seq = String::new();
+            if ALT_SCREEN.load(Ordering::Relaxed) {
+                LAST_REGION_BOTTOM.store(0, Ordering::Relaxed);
+                seq.push_str("\x1b[r");
+            }
+            if !line_mode() {
+                seq.push_str("\x1b[0 q\x1b]112\x07\x1b[?25h");
+            }
+            seq.push_str("\x1b[0m");
+            let _ = io::stdout().write_all(seq.as_bytes());
+            let _ = io::stdout().flush();
             let _ = execute!(
                 io::stdout(),
                 DisableBracketedPaste,
@@ -4270,11 +4293,45 @@ pub fn line(s: &str) {
         // the last of them (see `request_frame`).
         request_frame();
     } else if is_raw() {
-        print!("{}\r\n", s.replace('\n', "\r\n"));
+        print!("{}\r\n", line_mode_rows(s).replace('\n', "\r\n"));
         flush();
     } else {
-        println!("{s}");
+        println!("{}", line_mode_rows(s));
     }
+}
+
+// Outside the full-screen view the terminal does the wrapping, and it cuts
+// at the last column, mid-word. On a terminal, a line too wide for it is
+// wrapped here between words first. Output to a pipe or file is left alone,
+// and so is a line carrying anything but colour (an image, a link).
+fn line_mode_rows(s: &str) -> std::borrow::Cow<'_, str> {
+    use std::io::IsTerminal;
+    if !io::stdout().is_terminal() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    wrap_for_terminal(s, term_size().0 as usize)
+}
+
+fn wrap_for_terminal(s: &str, cols: usize) -> std::borrow::Cow<'_, str> {
+    let plain = |l: &str| !(l.contains("\x1b_") || l.contains("\x1b]") || l.contains("\x1bP"));
+    if cols < 20
+        || !s
+            .split('\n')
+            .any(|l| plain(l) && l.len() > cols && str_width(&strip_ansi(l)) > cols)
+    {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let rows: Vec<String> = s
+        .split('\n')
+        .flat_map(|l| {
+            if plain(l) && !l.starts_with(IMG_MARK) {
+                wrap_ansi_line(l, cols)
+            } else {
+                vec![l.to_string()]
+            }
+        })
+        .collect();
+    std::borrow::Cow::Owned(rows.join("\n"))
 }
 
 pub fn write_stream(chunk: &str) {

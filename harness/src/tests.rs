@@ -2222,3 +2222,11 @@ fn each_command_has_its_own_help() {
     assert!(subcommand_usage("setup").unwrap().contains("init"));
     assert!(subcommand_usage("explain").is_none());
 }
+
+#[test]
+fn a_run_time_reads_as_a_person_would_say_it() {
+    use std::time::Duration;
+    assert_eq!(took(Duration::from_micros(288_150)), "288ms");
+    assert_eq!(took(Duration::from_millis(4_230)), "4.2s");
+    assert_eq!(took(Duration::from_secs(187)), "3m 07s");
+}

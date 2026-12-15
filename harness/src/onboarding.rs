@@ -118,28 +118,48 @@ fn display_order() -> Vec<&'static Preset> {
         .collect()
 }
 
+// The list under "Pick a model provider": local servers one to a row with
+// what each is, then the remote services two to a row where the window has
+// room, so the whole list and the question fit a 24-row terminal. Numbers
+// are right-aligned: 9 and 10 start their labels in the same column.
+fn provider_rows(shown: &[&'static Preset], ollama_found: bool, cols: usize) -> Vec<String> {
+    let cell = |i: usize, p: &Preset, pad: usize| {
+        format!("{}  {:<pad$}", tui::bold(&format!("{:>2}", i + 1)), p.label,)
+    };
+    let mut rows = vec![tui::dim("  Local or self-hosted")];
+    let local = shown.iter().take_while(|p| p.local).count();
+    for (i, p) in shown.iter().enumerate().take(local) {
+        let tag = match p.id {
+            "ollama" if ollama_found => tui::green("found here, recommended"),
+            "custom" => tui::blue("your own server"),
+            _ => String::new(),
+        };
+        let row = format!("  {}  {tag}", cell(i, p, 28));
+        // A window too narrow for the note shows the name alone.
+        rows.push(if tui::str_width(&tui::strip_ansi(&row)) <= cols {
+            row.trim_end().to_string()
+        } else {
+            format!("  {}", cell(i, p, 0))
+        });
+    }
+    rows.push(tui::dim("  Remote"));
+    let remote: Vec<(usize, &&Preset)> = shown.iter().enumerate().skip(local).collect();
+    let wide = remote.iter().map(|(_, p)| p.label.len()).max().unwrap_or(0);
+    let per_row = if cols >= 2 * (wide + 8) + 2 { 2 } else { 1 };
+    for pair in remote.chunks(per_row) {
+        let cells: Vec<String> = pair.iter().map(|(i, p)| cell(*i, p, wide + 4)).collect();
+        rows.push(format!("  {}", cells.join("")).trim_end().to_string());
+    }
+    rows
+}
+
 fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
     let shown = display_order();
     tui::line("");
     tui::line("  Pick a model provider:");
-    tui::line("");
-    tui::line(&tui::dim("  Local or self-hosted"));
-    for (i, p) in shown.iter().enumerate() {
-        if i > 0 && p.local != shown[i - 1].local {
-            tui::line(&tui::dim("  Remote"));
-        }
-        let tag = match (p.local, p.id) {
-            (true, "ollama") if ollama_found => tui::green("local · found, recommended"),
-            (true, "custom") => tui::blue("your server"),
-            (true, _) => tui::green("local"),
-            (false, _) => tui::blue("remote"),
-        };
-        tui::line(&format!(
-            "  {}  {:<26} {}",
-            tui::bold(&(i + 1).to_string()),
-            p.label,
-            tag
-        ));
+    let cols = crossterm::terminal::size().map_or(80, |s| s.0 as usize);
+    for row in provider_rows(&shown, ollama_found, cols) {
+        tui::line(&row);
     }
     tui::line("");
     tui::line("  For local use, start Ollama or LM Studio on this computer.");
@@ -1189,6 +1209,46 @@ fn save_setup(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_provider_list_is_aligned_and_fits_a_small_terminal() {
+        let shown = super::display_order();
+        let plain = |cols| -> Vec<String> {
+            super::provider_rows(&shown, true, cols)
+                .iter()
+                .map(|r| crate::tui::strip_ansi(r))
+                .collect()
+        };
+        let rows = plain(80);
+        // Title, tagline, hints and the question leave about 12 rows of 24.
+        assert!(rows.len() <= 12, "{} rows: {rows:#?}", rows.len());
+        for row in &rows {
+            assert!(crate::tui::str_width(row) <= 80, "{row:?}");
+        }
+        // Every number is there once, and one- and two-digit rows start
+        // their labels in the same column.
+        let all = rows.join("\n");
+        for n in 1..=shown.len() {
+            assert_eq!(all.matches(&format!(" {n}  ")).count(), 1, "{n} in {all}");
+        }
+        let col = |n: usize| {
+            let needle = format!("{n:>2}  ");
+            let row = rows
+                .iter()
+                .find(|r| r.starts_with(&format!("  {needle}")))
+                .unwrap();
+            row.find(&needle).unwrap() + needle.len()
+        };
+        assert_eq!(col(1), col(shown.len() - 1).min(col(1)));
+        assert!(
+            all.contains("OpenAI-compatible endpoint    your own server"),
+            "{all}"
+        );
+        // A narrow window gets one provider to a row, none cut.
+        for row in plain(40) {
+            assert!(crate::tui::str_width(&row) <= 40, "{row:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

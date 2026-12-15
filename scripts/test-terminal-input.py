@@ -343,8 +343,11 @@ class TerminalHarness(unittest.TestCase):
     def assert_submitted(self, expected):
         def saved():
             path = self.home / "history"
+            # One message per "\n" line; a line break inside a message is
+            # stored as U+2028 (which str.splitlines would split on).
             return path.exists() and expected in [
-                line.strip() for line in path.read_text().splitlines()
+                line.replace("\u2028", "\n").strip()
+                for line in path.read_text().split("\n")
             ]
         self.wait_for(saved, f"submitted prompt {expected!r}")
 
@@ -374,7 +377,7 @@ class TerminalInputTests(TerminalHarness):
         self.send("status")
         self.send("\x1b[Z")
         self.send("\r")
-        self.assert_submitted("/mouse  status")  # history flattens newlines
+        self.assert_submitted("/mouse \nstatus")  # history keeps the line break
 
     def test_tab_completion_in_middle_of_command(self):
         self.send("/help")
@@ -406,7 +409,7 @@ class TerminalInputTests(TerminalHarness):
     def test_editor_keeps_newlines(self):
         self.send("draft")
         self.send("\x07")  # Ctrl+G opens $EDITOR, which writes two lines
-        self.assert_submitted("line one line two")  # history flattens newlines
+        self.assert_submitted("line one\nline two")  # history keeps the line break
         # The transcript echoes the prompt as two rows, never flattened.
         self.wait_for(lambda: b"line two" in self.output, "multi-line echo")
         self.assertNotIn(b"line one line two", bytes(self.output))
@@ -943,6 +946,44 @@ class PostureTests(TerminalHarness):
         # question, so the screen text proves nothing here.)
         self.send("and again\r")
         self.wait_for(lambda: len(self.model.requests) == 2, "the second request", timeout=10)
+
+
+class NarrowPostureTests(PostureTests):
+    """The same check in a 40-column window: the question is written whole,
+    `d` and `y` still answer it, and no row is wider than the window."""
+
+    COLS = 40
+
+    def launch(self):
+        self.master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, self.COLS, 0, 0))
+        self.proc = subprocess.Popen(
+            [*self.wrapper(), BINARY, *self.args()], stdin=slave, stdout=slave, stderr=slave,
+            cwd=self.root, start_new_session=True, env=self.env,
+        )
+        os.close(slave)
+        self.output = bytearray()
+        self.wait_for_startup()
+
+    def test_the_posture_is_asked_once_and_n_stops(self):
+        since = len(self.output)
+        self.send("hello\r")
+        question = b"accept this posture? [y/n/d]"
+        self.wait_for(lambda: question in self.output[since:], "the question, unbroken", timeout=10)
+        self.send("d")
+        self.wait_for(lambda: b"this machine's network" in self.output[since:], "every row")
+        self.wait_for(lambda: self.output[since:].count(question) >= 2, "the question again")
+        # Every run of printable text the terminal was sent fits the window:
+        # nothing relies on the terminal to wrap, which is what overwrote
+        # the question at this width.
+        shown = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]", b"\n", bytes(self.output[since:]))
+        for run in re.split(rb"[\r\n]+", shown):
+            text = run.decode("utf-8", "replace")
+            self.assertLessEqual(len(text), self.COLS, repr(text))
+        self.send("y\r")
+        self.wait_for(lambda: b"posture ok." in self.output[since:], "the reply", timeout=10)
+        self.assertEqual(len(self.model.requests), 1)
+
 
 class ScrollTests(TerminalHarness):
     """A reply longer than the screen: once the output rows are full, each

@@ -1093,10 +1093,19 @@ fn provider_or_onboard(opts: &CliOptions) -> Result<(Provider, Permission), Stri
     Ok((provider, perm))
 }
 
+// How long a run took, as a person would say it: 288ms, 4.2s, 3m 07s.
+fn took(d: std::time::Duration) -> String {
+    let ms = d.as_millis();
+    match ms {
+        0..=999 => format!("{ms}ms"),
+        1_000..=59_999 => format!("{:.1}s", d.as_secs_f64()),
+        _ => format!("{}m {:02}s", d.as_secs() / 60, d.as_secs() % 60),
+    }
+}
+
 // `--permission-mode` wins over the setting. A misspelt flag is a usage
 // error (exit 2) before anything is sent; a misspelt setting warns and
-// falls back to ask, so a typo can neither lock the user out nor loosen
-// the gate.
+// falls back to readonly, so a typo can never loosen the gate.
 fn permission_from(flag: Option<&str>, setting: &str) -> Permission {
     match flag {
         Some(name) => agent::parse_permission(name).unwrap_or_else(|e| {
@@ -1868,27 +1877,29 @@ fn headless(
             println!(
                 "{}",
                 tui::yellow(&format!(
-                    "⚠ review found {blocking} blocking issue{} after {elapsed:.2?}",
-                    crate::report::plural(blocking)
+                    "⚠ review found {blocking} blocking issue{} after {}",
+                    crate::report::plural(blocking),
+                    took(elapsed)
                 ))
             );
         } else if outcome == agent::Outcome::Success {
-            println!("{}", tui::green(&format!("✓ done in {elapsed:.2?}")));
+            println!("{}", tui::green(&format!("✓ done in {}", took(elapsed))));
         } else if let (Ok(()), Some(line)) = (&r, &denied) {
             println!(
                 "{}",
                 tui::yellow(&format!(
-                    "⚠ {} after {elapsed:.2?}",
-                    tui::sanitize_terminal(line)
+                    "⚠ {} after {}",
+                    tui::sanitize_terminal(line),
+                    took(elapsed)
                 ))
             );
         } else if r.is_ok() {
             println!(
                 "{}",
-                tui::yellow(&format!("⚠ {} after {elapsed:.2?}", outcome.label()))
+                tui::yellow(&format!("⚠ {} after {}", outcome.label(), took(elapsed)))
             );
         } else {
-            println!("{}", tui::red(&format!("✗ failed after {elapsed:.2?}")));
+            println!("{}", tui::red(&format!("✗ failed after {}", took(elapsed))));
         }
     }
     report::result(outcome_name, code);

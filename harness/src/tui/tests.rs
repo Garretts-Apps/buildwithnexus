@@ -2330,3 +2330,100 @@ fn a_tab_in_code_keeps_the_frame_square() {
         assert_eq!(str_width(&strip_ansi(row)), 40, "{row:?}");
     }
 }
+
+// ── streaming cost ───────────────────────────────────────────────────────────
+#[test]
+fn a_long_streamed_list_costs_its_length_not_its_square() {
+    let cost = |items: usize| {
+        let text: String = (0..items)
+            .map(|i| format!("- item number {i} with a few words\n"))
+            .collect();
+        let mut r = StreamRenderer::with_local(80);
+        let t = std::time::Instant::now();
+        for chunk in text.as_bytes().chunks(7) {
+            r.push(std::str::from_utf8(chunk).unwrap());
+        }
+        r.flush();
+        t.elapsed().as_secs_f64()
+    };
+    let small = cost(150).max(0.001);
+    let large = cost(1_200);
+    eprintln!("stream cost: 150 items {small:.3}s, 1200 items {large:.3}s");
+    // Eight times the text: linear is 8x, quadratic 64x.
+    assert!(large < small * 24.0, "{small:.3}s -> {large:.3}s");
+}
+
+// ── resize ───────────────────────────────────────────────────────────────────
+#[test]
+fn a_code_box_is_drawn_again_when_the_window_changes_width() {
+    let code = vec![
+        "fn main() {".to_string(),
+        "    println!(\"a fairly long line of code that needs the room it has\"); // and a note"
+            .to_string(),
+        "}".to_string(),
+    ];
+    for (from, to) in [(80usize, 40usize), (40, 100), (80, 79)] {
+        let mut t = screen::TranscriptState::new();
+        t.text.ensure_width(from);
+        t.push_lines(&paint_fenced("rust", &code, from).join("\n"));
+        t.text.ensure_width(to);
+        let rows: Vec<String> = t
+            .text
+            .wrapped
+            .iter()
+            .flatten()
+            .map(|r| strip_ansi(r))
+            .collect();
+        for row in &rows {
+            // Every row is a whole frame row of the new width: no stray
+            // corner or bar on a row of its own.
+            assert_eq!(str_width(row), to, "{from}->{to}: {row:?}");
+            assert!(
+                row.starts_with("  ╭") || row.starts_with("  │ ") || row.starts_with("  ╰"),
+                "{row:?}"
+            );
+            assert!(
+                row.ends_with('╮') || row.ends_with(" │") || row.ends_with('╯'),
+                "{row:?}"
+            );
+        }
+        assert!(rows[0].starts_with("  ╭─ rust "), "{:?}", rows[0]);
+        let text: String = rows
+            .iter()
+            .filter(|r| r.starts_with("  │ "))
+            .map(|r| {
+                r.trim_start_matches("  │ ")
+                    .trim_end_matches('│')
+                    .trim()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("fn main() {") && text.contains("// and a note"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn line_mode_output_is_cut_between_words() {
+    let text = "  Remote sends prompts and relevant files to a service that may charge you for its commands.";
+    let out = wrap_for_terminal(text, 40);
+    for row in out.split('\n') {
+        assert!(str_width(row) <= 40, "{row:?}");
+        assert!(row.starts_with("  "), "the indent is kept: {row:?}");
+    }
+    let rejoined = out.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+    assert_eq!(rejoined, text.trim(), "no word is cut");
+    // What fits is not copied, and a link or image line is left to the terminal.
+    assert!(matches!(
+        wrap_for_terminal("short", 40),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let link = format!(
+        "\x1b]8;;https://example.com/{}\x1b\\x\x1b]8;;\x1b\\",
+        "a".repeat(60)
+    );
+    assert_eq!(wrap_for_terminal(&link, 40), link);
+}
