@@ -1817,6 +1817,20 @@ fn wrap_ansi_line_reference(s: &str, max_cols: usize) -> Vec<String> {
             }
             continue;
         }
+        let c = if c == '\t' {
+            let n = (8 - visible % 8).min(max_cols.saturating_sub(visible));
+            if n > 0 {
+                current.extend(std::iter::repeat_n(' ', n));
+                visible += n;
+                if seen_text {
+                    brk = Some((current.len(), visible, active.clone()));
+                }
+                continue;
+            }
+            ' '
+        } else {
+            c
+        };
         let w = char_width(c);
         // `visible > 0` guard: a width-2 char on a 1-column terminal still
         // gets a row of its own instead of an infinite run of empty rows.
@@ -1839,6 +1853,11 @@ fn wrap_ansi_line_reference(s: &str, max_cols: usize) -> Vec<String> {
             if c == ' ' {
                 // The space that ended the row is not carried over.
                 continue;
+            }
+            if visible + w > max_cols && visible > indent {
+                out.push(std::mem::take(&mut current));
+                current = format!("{active}{pad}");
+                visible = indent;
             }
         }
         current.push(c);
@@ -2194,4 +2213,120 @@ fn every_row_starts_from_the_theme_and_a_new_theme_repaints_them_all() {
     let themed = paint(&mut s, "\x1b[0m\x1b[48;5;17m");
     assert_eq!(themed.matches(";1H").count(), 3, "{themed:?}");
     assert!(themed.contains("\x1b[2;1H\x1b[0m\x1b[48;5;17mplain"));
+}
+
+// ── widths, tabs and joiners ─────────────────────────────────────────────────
+#[test]
+fn a_row_never_holds_more_cells_than_it_has() {
+    // A word carried to the next row fills it; the wide character after it
+    // used to be appended anyway, one cell past the edge.
+    for (line, width) in [("ab cdefghijk你", 10), ("x abcdefgh日本語", 9)] {
+        for row in wrap_ansi_line(line, width) {
+            assert!(str_width(&row) <= width, "{row:?} in {width} from {line:?}");
+        }
+    }
+}
+
+#[test]
+fn marks_are_one_cell_and_a_flag_is_two() {
+    for c in ['✓', '✗', '✔', '→', '☐', '❯'] {
+        assert_eq!(char_width(c), 1, "{c}");
+    }
+    for c in ['✅', '❌', '⚡', '⭐', '🎉', '你'] {
+        assert_eq!(char_width(c), 2, "{c}");
+    }
+    assert_eq!(str_width("🇯🇵"), 2);
+}
+
+#[test]
+fn a_tab_in_the_transcript_moves_to_the_next_stop() {
+    assert_eq!(wrap_ansi_line("a\tb", 40), vec!["a       b"]);
+    assert_eq!(wrap_ansi_line("\tb", 40), vec!["        b"]);
+    assert_eq!(wrap_ansi_line("12345678\tb", 40), vec!["12345678        b"]);
+    for row in wrap_ansi_line("ab\tcd\tef\tgh", 10) {
+        assert!(!row.contains('\t') && str_width(&row) <= 10, "{row:?}");
+    }
+}
+
+#[test]
+fn joiners_are_kept_between_emoji_and_between_shaped_letters_only() {
+    let family = "👨\u{200D}👩\u{200D}👧";
+    assert_eq!(sanitize_terminal(family), family);
+    let persian = "می\u{200C}خواهم";
+    assert_eq!(sanitize_terminal(persian), persian);
+    let hindi = "क\u{094D}\u{200D}ष";
+    assert_eq!(sanitize_terminal(hindi), hindi);
+    // Inside an ASCII name, at an edge, or beside punctuation: still marked.
+    assert_eq!(sanitize_terminal("ad\u{200D}min"), "ad<U+200D>min");
+    assert_eq!(sanitize_terminal("ad\u{200C}min"), "ad<U+200C>min");
+    assert_eq!(sanitize_terminal("\u{200D}👧"), "<U+200D>👧");
+    assert_eq!(sanitize_terminal("👧\u{200D}"), "👧<U+200D>");
+    assert_eq!(sanitize_terminal("👧\u{200D}a"), "👧<U+200D>a");
+    assert_eq!(sanitize_terminal("👧\u{200B}👧"), "👧<U+200B>👧");
+}
+
+// ── fenced code ──────────────────────────────────────────────────────────────
+#[test]
+fn a_very_long_code_line_is_tokenised_in_linear_time() {
+    // 200 KB of short tokens: quadratic scanning took tens of seconds.
+    let line = "ab ".repeat(70_000);
+    let t = std::time::Instant::now();
+    let rows = paint_code_rows("rust", &line, 80, &mut crate::highlight::State::default());
+    assert!(rows.len() > 1000);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn a_wrapped_comment_or_string_keeps_its_colour_on_every_row() {
+    let line = "let x = 1; // let this fn be a struct for the while of a match loop";
+    let whole = strip_ansi(&crate::highlight::highlight_line(
+        crate::highlight::lang_for("rust").unwrap(),
+        line,
+        &mut crate::highlight::State::default(),
+    ));
+    assert_eq!(whole, line);
+    let rows = paint_code_rows("rust", line, 34, &mut crate::highlight::State::default());
+    assert!(rows.len() >= 3, "{rows:?}");
+    // No row after the first paints a keyword: it is all comment.
+    let sgr_before = |row: &str, word: &str| {
+        let at = row.find(word).unwrap();
+        let start = row[..at].rfind("\x1b[").unwrap();
+        row[start..at].to_string()
+    };
+    let keyword = sgr_before(&rows[0], "let");
+    let first = rows.iter().position(|r| r.contains("//")).unwrap();
+    let comment = sgr_before(&rows[first], "//");
+    assert_ne!(keyword, comment);
+    assert!(rows.len() > first + 1, "{rows:?}");
+    for row in &rows[first + 1..] {
+        let body = row.split('│').nth(1).unwrap();
+        assert!(!body.contains(&keyword), "{row:?}");
+        assert!(body.contains(&comment), "{row:?}");
+    }
+    // The text itself is all there, in order.
+    let text: String = rows
+        .iter()
+        .map(|r| {
+            strip_ansi(r)
+                .replace('│', "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(text, line);
+}
+
+#[test]
+fn a_tab_in_code_keeps_the_frame_square() {
+    let rows = paint_code_rows("", "\tif x {\ty }", 40, &mut Default::default());
+    for row in &rows {
+        assert!(!row.contains('\t'));
+        assert_eq!(str_width(&strip_ansi(row)), 40, "{row:?}");
+    }
 }

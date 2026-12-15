@@ -969,12 +969,16 @@ fn hooks_dir() -> PathBuf {
     home().join("hooks")
 }
 
+// One entry per line in the file; a line break inside a message is kept as
+// U+2028, which no line reader splits on and older files never contain.
+const HISTORY_BREAK: &str = "\u{2028}";
+
 pub fn load_history() -> Vec<String> {
     fs::read_to_string(history_path())
         .map(|t| {
             t.lines()
                 .filter(|l| !l.trim().is_empty())
-                .map(str::to_string)
+                .map(|l| l.replace(HISTORY_BREAK, "\n"))
                 .collect()
         })
         .unwrap_or_default()
@@ -990,7 +994,7 @@ pub fn save_history(entries: &[String]) {
     };
     let body: String = tail
         .iter()
-        .map(|e| format!("{}\n", e.replace('\n', " ")))
+        .map(|e| format!("{}\n", e.replace('\n', HISTORY_BREAK)))
         .collect();
     write_atomic(&history_path(), &body, true);
 }
@@ -4955,6 +4959,23 @@ mod tests {
         static N: AtomicU64 = AtomicU64::new(0);
         let id = N.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("bwn-cfg-{id}"))
+    }
+
+    #[test]
+    fn history_keeps_the_line_breaks_of_a_message() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = unique_home();
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        std::env::set_var("NEXUS_HOME", &h);
+        let entries = vec!["one line".to_string(), "first\nsecond\n  third".to_string()];
+        save_history(&entries);
+        assert_eq!(load_history(), entries);
+        // A file written before this, one flat line per message, reads as is.
+        fs::write(history_path(), "old one\nold two\n").unwrap();
+        assert_eq!(load_history(), vec!["old one", "old two"]);
+        std::env::remove_var("NEXUS_HOME");
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
