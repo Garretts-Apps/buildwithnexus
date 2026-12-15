@@ -8120,6 +8120,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
                 dependencies_changed: vec![],
                 tests_passed: None,
                 security_checks_passed: false,
+                refused_actions: 0,
             };
             let report = verifier.verify(&ctx);
             ok(crate::verifier::Verifier::format_report(&report))

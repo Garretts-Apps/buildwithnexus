@@ -7,6 +7,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **A run whose actions were refused is not recorded as verified.** A
+  headless run that ended `approval_blocked` (exit 3) wrote a verification
+  record with status `passed` and confidence 1.0 beside it. The record now
+  says `blocked`, with confidence 0 and the number of refused actions.
 - **A server is local only when its host is this machine.** The check
   looked for `localhost` or `127.0.0.1` anywhere in the URL, so
   `https://localhost.example.com` or a remote URL with a loopback address in

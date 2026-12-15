@@ -3503,8 +3503,13 @@ fn build_turn(
             };
             if depth == 0 {
                 let verifier = crate::verifier::Verifier::new(&cwd.to_string_lossy());
+                // What makes the run's outcome "approval_blocked".
+                let refused = blocked_without_terminal().len().max(usize::from(
+                    stopped_short_outcome() == Some(Outcome::ApprovalBlocked),
+                ));
                 let ctx = crate::verifier::VerificationContext {
                     task_description: task.to_string(),
+                    refused_actions: refused,
                     changed_files: st.changed_files.clone(),
                     tool_calls: st.tool_records.clone(),
                     tests_passed: st.check_work_passed,
@@ -3539,6 +3544,10 @@ fn build_turn(
                     &crate::verifier::Verifier::format_report_json(&rep),
                 );
                 match rep.status {
+                    // Refused actions are not rule violations the model can
+                    // address: the run ends as blocked, which it already is.
+                    crate::verifier::VerificationStatus::Blocked
+                        if refused > 0 && rep.rule_violations.is_empty() => {}
                     // Failing checks had their own rounds above; more from
                     // the verifier would only repeat them.
                     crate::verifier::VerificationStatus::Blocked
