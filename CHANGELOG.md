@@ -7,6 +7,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **A remote MCP server cannot point a sign-in at this machine.** Its OAuth
+  metadata could name an authorization server or endpoint on `127.0.0.1` or
+  a private network, and `mcp login` would send requests there. Those
+  addresses are now accepted only when the MCP server is itself on this
+  machine.
+- **An authorization server must say it supports PKCE.** Metadata with no
+  `code_challenge_methods_supported` was accepted; a server that ignores the
+  challenge gives no protection for the code. Sign-in now stops and says
+  why.
 - **Session records are owner-only.** Transcripts, the decision log, traces,
   the accepted-posture record and checkpoints were written readable by other
   accounts (0644 in 0755 folders), protected only by the home folder above
