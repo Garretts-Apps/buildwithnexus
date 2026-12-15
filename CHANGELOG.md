@@ -56,6 +56,55 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **Setup and `doctor` report the sandbox a session will really use.** Before
+  any settings existed, setup's connection check and `bwn doctor` said
+  "sandbox off (your setting)". They now show the default (`auto` and the
+  backend found). Setup no longer writes a posture file with an empty name,
+  and an empty `.buildwithnexus/` folder no longer reads as trusted project
+  settings.
+- **The posture check is short where a person reads it.** In a terminal it
+  opens with the mode, sandbox, command network and every row marked `!`,
+  and counts the rest; `d` shows every row. A change mid-session shows only
+  the rows that changed. Setup's check shows where its one request goes. The
+  question takes one key: anything else typed or pasted there (an API key,
+  say) is not shown and is not an answer, and `b` in setup goes back. Logs,
+  `--json`, pipes and editors still get every row.
+- **Starting without a terminal ends plainly.** `echo hi | bwn` stopped at
+  the posture check, printed a prompt and exited 0; it now exits 3. A first
+  run with no terminal says so before drawing setup. `bwn doctor`'s provider
+  probe is no longer stopped by the posture question.
+- **Command-line slips are named.** A lone word one edit from a command
+  (`bwn docter`) is reported with the command it resembles instead of being
+  sent as a task. `bwn <command> --help` prints that command's usage.
+  `version --json` prints JSON. `--prompt` takes text that starts with a
+  dash, and `--max-budget-usd -5` gets the positive-amount message. Once a
+  bare task starts (`bwn explain what --plain does`), the rest of the line is
+  the task; options go before it or after a command such as `run`.
+- **A key in the environment or `--provider` starts an interactive session**
+  without the setup wizard, as it already did for headless runs. `bwn setup`
+  still saves a choice.
+- **Tool probes no longer hold up the first turn.** The seventeen
+  `--version` checks ran one after another on the first turn and on every
+  mode switch, with no time limit (6 s cold on one machine). They now run
+  once per process, side by side, with 1.5 s each.
+- **The BUILD prompt no longer carries web-game style rules** into every
+  request, no longer points the model at `curl` and away from it in the same
+  breath, and no longer tells it to search `~/Documents`, `~/Desktop` and
+  `~/Downloads`. It may show a snippet when asked for one.
+- **Setup details.** `b` at the last question keeps the key that was just
+  checked. If the settings cannot be saved, the key written a moment before
+  is taken back out. An endpoint answer that is not an address is asked
+  again; a bare `host:port` is read as http. A number typed where no model
+  list was shown is not taken as a model name. `google`, `gpt`, `chatgpt`
+  and `grok` name their providers. The ping explanation prints once.
+- **Session slips.** An answer at an approval question that is not y, n, s,
+  a or d is asked again instead of counting as a refusal. A command typed
+  while a list is open (`/undo` after `/diff`) closes the list and runs.
+  `/usr`, `/dev` and `/run tests` are unknown commands, not messages.
+  Leaving a session prints how to return (`bwn continue`). `bwn mcp` on a
+  fresh install no longer says the settings could not be loaded, and
+  `evidence verify` on a missing commit says so in words. Messages name
+  `bwn setup` throughout.
 - **`--help` lists exit code 141**, returned when the reader of the output
   goes away (`bwn run … | head -1`).
 - **Stream reading holds up against four malformed replies.** A tool-call

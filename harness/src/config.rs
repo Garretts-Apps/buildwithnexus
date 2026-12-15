@@ -3889,6 +3889,17 @@ pub fn save_key(name: &str, value: &str) -> bool {
     write_keys_file(&map)
 }
 
+/// Takes a saved key out of the keys file; true when it is gone.
+pub fn remove_key(name: &str) -> bool {
+    let mut map = read_keys_file();
+    map.remove(name).is_none() || write_keys_file(&map)
+}
+
+/// `remove_key` for the custom endpoint at `base_url`.
+pub fn remove_custom_key(base_url: &str) -> bool {
+    remove_key(&custom_key_name(base_url))
+}
+
 fn write_keys_file(map: &BTreeMap<String, String>) -> bool {
     ensure_home();
     let body: String = map.iter().map(|(k, v)| format!("{k}={v}\n")).collect();

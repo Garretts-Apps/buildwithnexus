@@ -49,17 +49,21 @@ pub fn run() -> Option<Settings> {
     } else {
         tui::green(&found)
     });
-    loop {
-        let pick = pick_provider(!ollama_models.is_empty())?;
+    let done = loop {
+        let Some(pick) = pick_provider(!ollama_models.is_empty()) else {
+            break None;
+        };
         match configure(pick, &ollama_models) {
             Ok(settings) => {
                 config::scaffold_home();
-                return Some(settings);
+                break Some(settings);
             }
             Err(Exit::Back) => continue,
-            Err(Exit::Stop) => return None,
+            Err(Exit::Stop) => break None,
         }
-    }
+    };
+    set_verified(None);
+    done
 }
 
 // What the first screen says about Ollama: not answering, answering with no
@@ -162,6 +166,9 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
             "lm studio" => "lmstudio",
             "llama.cpp" => "llamacpp",
             "claude" => "anthropic",
+            "google" | "google ai" => "gemini",
+            "gpt" | "chatgpt" => "openai",
+            "grok" => "xai",
             _ => ans,
         };
         if let Some(p) = shown
@@ -205,7 +212,9 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
                     base_url = Some(u);
                     break;
                 }
-                Ok(()) => {}
+                Ok(()) => tui::line(&tui::yellow(
+                    "  this provider needs your endpoint's address; b goes back",
+                )),
                 Err(why) => tui::line(&tui::red(&format!("  {why}"))),
             }
         }
@@ -214,9 +223,19 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         tui::line(&tui::dim(
             "  The endpoint is the server address. Keep the default for a standard local install.",
         ));
-        let u = ask(&format!("  endpoint [{}]: ", pick.base_url))?;
-        if !u.is_empty() {
-            base_url = Some(u);
+        loop {
+            let u = ask(&format!("  endpoint [{}]: ", pick.base_url))?;
+            match endpoint_typed(&u) {
+                Ok(None) => break,
+                Ok(Some(url)) => {
+                    base_url = Some(url);
+                    break;
+                }
+                Err(()) => tui::line(&tui::yellow(&format!(
+                    "  that is not an address; one looks like {}. Enter keeps the default.",
+                    pick.base_url
+                ))),
+            }
         }
     }
     // A gateway that wants a key says so before the model is chosen.
@@ -241,10 +260,18 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
     };
     let mut stored = stored_for(&url_now(&base_url));
     // A key typed here is saved only once the model has answered with it.
-    let mut key = if wants_key {
-        choose_key(pick, stored.as_deref(), &url_now(&base_url))?
-    } else {
-        None
+    let kept = verified_for(&key_slot(pick, &url_now(&base_url)))
+        .filter(|_| wants_key && stored.is_none());
+    let mut key = match kept {
+        Some(k) => {
+            tui::line(&tui::green(&format!(
+                "  ✓ using the key you entered a moment ago ({})",
+                config::mask(&k)
+            )));
+            Some(k)
+        }
+        None if wants_key => choose_key(pick, stored.as_deref(), &url_now(&base_url))?,
+        None => None,
     };
     let mut key_origin = config::endpoint_origin(&url_now(&base_url));
     // A gateway that lists its models only to a caller with its key: list
@@ -262,6 +289,7 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
     }
     let mut model = choose_model(pick, &detected)?;
+    let mut explained = false;
 
     loop {
         // A custom endpoint's key belongs to its address: one typed for
@@ -284,11 +312,18 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
             tui::sanitize_terminal(&model),
             tui::sanitize_terminal(&host_of(url))
         )));
-        if pick.id != "ollama" {
+        if pick.id != "ollama" && !explained {
+            explained = true;
             tui::line("  To test the connection, Nexus sends a short ‘ping’ to this provider.");
-            tui::line("  You may see an access check now and again for your first task.");
+            tui::line("  It asks you to confirm first, and asks once more before your first task.");
         }
-        let fail = match check(&settings, key.as_deref()) {
+        crate::posture::set_setup(true);
+        let checked = check(&settings, key.as_deref());
+        crate::posture::set_setup(false);
+        if crate::posture::take_setup_back() {
+            return Err(Exit::Back);
+        }
+        let fail = match checked {
             Ok(served) => {
                 if let Some(m) = served {
                     model = m;
@@ -351,9 +386,12 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
     }
 
-    let permission = choose_permission()?;
     let url = url_now(&base_url);
     let slot = key_slot(pick, &url);
+    if let Some(k) = &key {
+        set_verified(Some((slot.clone(), k.clone())));
+    }
+    let permission = choose_permission()?;
     if let Some(k) = &key {
         if !save_checked_key(pick, &url, k) {
             return Err(Exit::Stop);
@@ -374,9 +412,61 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
         Err(e) => {
             tui::line(&tui::red(&format!("  ✗ settings not saved: {e}")));
+            // Setup did not finish, so the key it just wrote does not stay:
+            // the one that was there before comes back, or none.
+            if key.is_some() {
+                let undone = match (&stored, pick.id == "custom") {
+                    (Some(old), true) => config::save_custom_key(&url, old),
+                    (Some(old), false) => config::save_key(name, old),
+                    (None, true) => config::remove_custom_key(&url),
+                    (None, false) => config::remove_key(name),
+                };
+                if !undone {
+                    tui::line(&tui::yellow(
+                        "  the API key was saved before this failed and could not be removed; `bwn setup` replaces it",
+                    ));
+                }
+            }
             Err(Exit::Stop)
         }
     }
+}
+
+// What was typed at an endpoint question: nothing (keep the default), an
+// address, a bare host[:port] (read as http), or something that is neither.
+fn endpoint_typed(typed: &str) -> Result<Option<String>, ()> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let with_scheme = if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("http://{t}")
+    };
+    match url::Url::parse(&with_scheme) {
+        Ok(u) if u.host_str().is_some() && !t.contains(char::is_whitespace) => {
+            Ok(Some(with_scheme))
+        }
+        _ => Err(()),
+    }
+}
+
+// A key that passed its check in this setup, kept until setup ends: going
+// back at a later question does not ask for it again.
+static VERIFIED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+fn verified_for(slot: &str) -> Option<String> {
+    VERIFIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(s, _)| s == slot)
+        .map(|(_, k)| k.clone())
+}
+
+fn set_verified(v: Option<(String, String)>) {
+    *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = v;
 }
 
 // After a failed check: Enter tries again, a URL replaces the address, `b`
@@ -802,12 +892,21 @@ fn choose_model(pick: &Preset, detected: &[String]) -> Result<String, Exit> {
             }
         }
     }
-    let s = ask(&format!("  model [{}]: ", pick.default_model))?;
-    Ok(if s.is_empty() {
-        pick.default_model.to_string()
-    } else {
-        s
-    })
+    loop {
+        let s = ask(&format!("  model [{}]: ", pick.default_model))?;
+        if s.is_empty() {
+            return Ok(pick.default_model.to_string());
+        }
+        // No list was shown, so a number picks nothing.
+        if s.parse::<usize>().is_ok() {
+            tui::line(&tui::yellow(&format!(
+                "  Type the model's name, or press Enter for {}.",
+                pick.default_model
+            )));
+            continue;
+        }
+        return Ok(s);
+    }
 }
 
 // The server answered but not for `model`: name what it does serve.
@@ -1091,6 +1190,32 @@ fn save_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoint_answer_is_an_address_or_is_asked_again() {
+        assert_eq!(endpoint_typed(""), Ok(None));
+        assert_eq!(
+            endpoint_typed("http://127.0.0.1:8080/v1"),
+            Ok(Some("http://127.0.0.1:8080/v1".into()))
+        );
+        // A bare host and port is read as http.
+        assert_eq!(
+            endpoint_typed("localhost:1234"),
+            Ok(Some("http://localhost:1234".into()))
+        );
+        for typed in ["not a url", "what is this?", "http://"] {
+            assert_eq!(endpoint_typed(typed), Err(()), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_checked_key_is_kept_for_its_own_slot_until_setup_ends() {
+        set_verified(Some(("OPENAI_API_KEY".into(), "sk-kept".into())));
+        assert_eq!(verified_for("OPENAI_API_KEY").as_deref(), Some("sk-kept"));
+        assert_eq!(verified_for("ANTHROPIC_API_KEY"), None);
+        set_verified(None);
+        assert_eq!(verified_for("OPENAI_API_KEY"), None);
+    }
 
     #[test]
     fn only_what_could_be_a_key_is_sent_as_one() {

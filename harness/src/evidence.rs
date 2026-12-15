@@ -234,6 +234,29 @@ pub fn verify(cwd: &Path, commit: &str) -> Result<String, String> {
 /// `verify`, also saying what the record shows about the checks, for a
 /// caller (a merge) that needs more than "the commit is as recorded".
 pub fn verify_detail(cwd: &Path, commit: &str) -> Result<(String, Checks), String> {
+    // Say which of the two it is, in words, before git says it in its own.
+    if git(cwd, &["rev-parse", "--git-dir"]).is_err() {
+        return Err("this folder is not a git repository".into());
+    }
+    if git(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{commit}^{{commit}}"),
+        ],
+    )
+    .is_err()
+    {
+        return Err(
+            if git(cwd, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+                format!("there is no commit `{commit}`: this repository has no commits yet")
+            } else {
+                format!("there is no commit `{commit}` in this repository")
+            },
+        );
+    }
     let body = git(cwd, &["log", "-1", "--format=%B", commit])?;
     if let Some(h) = body
         .lines()
