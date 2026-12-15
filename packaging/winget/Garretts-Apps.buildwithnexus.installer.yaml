@@ -1,10 +1,10 @@
 PackageIdentifier: Garretts-Apps.buildwithnexus
-PackageVersion: 0.22.0
+PackageVersion: 0.23.0
 Installers:
   - Architecture: x64
     InstallerType: portable
-    InstallerUrl: https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.22.0/buildwithnexus-x86_64-pc-windows-msvc.exe
-    InstallerSha256: 9b03a2e414c26acb782e897de830dffb64480724b6bc21602f754b7f2a12b5f0
+    InstallerUrl: https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-x86_64-pc-windows-msvc.exe
+    InstallerSha256: c150d7e9dcff8f2ed04db1b92adda60a5d49455e461b47c7e36acbfc0f248408
     Commands:
       - bwn
       - buildwithnexus
