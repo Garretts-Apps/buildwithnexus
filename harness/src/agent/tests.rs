@@ -4325,7 +4325,12 @@ fn the_posture_check_names_an_mcp_server_run_outside_the_sandbox() {
         assert!(widened.0.contains("except a"), "{widened:?}");
         assert_ne!(inside.1, widened.1, "widening must change the key");
     } else {
-        assert!(inside.0.contains("outside any sandbox"), "{inside:?}");
+        // With no backend, servers wait for the session's unconfined answer.
+        assert!(
+            inside.0.contains("refused until you allow")
+                || inside.0.contains("outside any sandbox"),
+            "{inside:?}"
+        );
     }
 }
 
