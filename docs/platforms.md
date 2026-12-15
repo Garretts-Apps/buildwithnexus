@@ -14,7 +14,7 @@ The native installer is the one to use. It downloads the `.exe`, checks its
 SHA-256, and puts it in `%LOCALAPPDATA%\Programs\bwn`. No elevation.
 
 ```powershell
-irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex
+irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1 | iex
 bwn version
 ```
 
@@ -31,8 +31,14 @@ GitHub build-provenance attestation, which ties the file to the release
 workflow that built it. The installer checks that attestation when
 `gh auth status` succeeds. If `gh` is missing, not logged in, offline, or
 too old to attest, the installer prints one warning and still installs
-after the SHA-256 matches. `--require-attest` refuses to install in that
-case. Do not install by downloading the `.exe` from GitHub
+after the SHA-256 matches. `-RequireAttest` refuses to install in that
+case; `irm ... | iex` cannot pass a switch, so run the script as a block:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1))) -RequireAttest
+```
+
+Do not install by downloading the `.exe` from GitHub
 Releases. After `bwn version` has printed `buildwithnexus VERSION`, a copy
 from npm is `%USERPROFILE%\.buildwithnexus\bin\VERSION\buildwithnexus.exe`,
 and the native installer writes

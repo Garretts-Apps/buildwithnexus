@@ -215,6 +215,100 @@ test('install.sh --require-attest fails closed and --no-attest skips gh', { skip
   assert.equal(fs.existsSync(path.join(skip, 'bwn')), true);
 });
 
+// Fakes for what install.sh asks the system: uname, getconf, ldd, sysctl and
+// curl. curl logs each URL and "downloads" the stub and its digest.
+function writeSystem(dir, stub) {
+  const bin = path.join(dir, 'sys-bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const put = (name, body) => {
+    fs.writeFileSync(path.join(bin, name), '#!/bin/sh\n' + body);
+    fs.chmodSync(path.join(bin, name), 0o755);
+  };
+  put('uname', 'case "$1" in -s) echo "$FAKE_OS" ;; -m) echo "$FAKE_ARCH" ;; esac\n');
+  put('getconf', '[ -n "$FAKE_GLIBC" ] && [ "$1" = GNU_LIBC_VERSION ] && { echo "glibc $FAKE_GLIBC"; exit 0; }\nexit 1\n');
+  put('ldd', '[ -n "$FAKE_MUSL" ] && { echo "musl libc (x86_64)" >&2; exit 1; }\necho "ldd (GNU libc) $FAKE_GLIBC"\n');
+  put('sysctl', '[ "$2" = sysctl.proc_translated ] && [ -n "$FAKE_ROSETTA" ] && { echo "$FAKE_ROSETTA"; exit 0; }\nexit 1\n');
+  put('curl', `url=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$2; shift 2 ;; -*) shift ;; *) url=$1; shift ;; esac
+done
+echo "$url" >> "$CURL_LOG"
+case "$url" in
+  *"$FAKE_MISSING"*) [ -n "$FAKE_MISSING" ] && { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; } ;;
+esac
+case "$url" in
+  *.sha256) echo "${sha(stub)}  asset" > "$out" ;;
+  *) cp "${stub}" "$out" ;;
+esac
+`);
+  const grep = ['/usr/bin/grep', '/bin/grep'].find((g) => fs.existsSync(g));
+  if (grep) fs.symlinkSync(grep, path.join(bin, 'grep'));
+  return bin;
+}
+
+function download(dir, facts, args = []) {
+  const stub = installStub(dir);
+  const sys = writeSystem(dir, stub);
+  const log = path.join(dir, 'curl.log');
+  fs.writeFileSync(log, '');
+  const prefix = path.join(dir, 'bin');
+  const r = spawnSync('sh', [installSh, '--prefix', prefix, '--no-attest', ...args], {
+    encoding: 'utf8',
+    env: posixEnv(dir, Object.assign({ PATH: `${sys}:${toolPath(dir)}`, CURL_LOG: log }, facts)),
+  });
+  return { r, urls: fs.readFileSync(log, 'utf8'), installed: fs.existsSync(path.join(prefix, 'bwn')) };
+}
+
+test('install.sh takes the static binary on musl and on a glibc below the floor', { skip: WIN && 'POSIX installer' }, () => {
+  const supported = download(tmp('libc-ok'), { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_GLIBC: '2.35' });
+  assert.equal(supported.r.status, 0, supported.r.stderr);
+  assert.match(supported.urls, /buildwithnexus-x86_64-unknown-linux-gnu\n/);
+
+  const alpine = download(tmp('libc-musl'), { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_MUSL: '1' });
+  assert.equal(alpine.r.status, 0, alpine.r.stderr);
+  assert.match(alpine.urls, /buildwithnexus-x86_64-unknown-linux-musl\n/);
+  assert.doesNotMatch(alpine.urls, /linux-gnu/);
+
+  const old = download(tmp('libc-old'), { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_GLIBC: '2.28' });
+  assert.equal(old.r.status, 0, old.r.stderr);
+  assert.match(old.urls, /buildwithnexus-x86_64-unknown-linux-musl\n/);
+
+  const floor = download(tmp('libc-floor'), { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_GLIBC: '2.34' });
+  assert.match(floor.urls, /linux-gnu\n/);
+  const two = download(tmp('libc-210'), { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_GLIBC: '2.4' });
+  assert.match(two.urls, /linux-musl\n/, '2.4 is older than 2.34');
+});
+
+test('install.sh says why when a release has no static binary, and installs nothing', { skip: WIN && 'POSIX installer' }, () => {
+  const none = download(tmp('libc-none'),
+    { FAKE_OS: 'Linux', FAKE_ARCH: 'x86_64', FAKE_GLIBC: '2.28', FAKE_MISSING: 'linux-musl' }, ['--version', '0.22.0']);
+  assert.equal(none.r.status, 1);
+  assert.match(none.r.stderr, /glibc 2\.28, older than the 2\.34/);
+  assert.match(none.r.stderr, /cargo install buildwithnexus --locked/);
+  assert.equal(none.installed, false);
+  assert.doesNotMatch(none.r.stdout, /installed/);
+
+  const arm = download(tmp('libc-arm'), { FAKE_OS: 'Linux', FAKE_ARCH: 'aarch64', FAKE_MUSL: '1' });
+  assert.equal(arm.r.status, 1);
+  assert.match(arm.r.stderr, /musl libc.*no static binary for aarch64/);
+  assert.equal(arm.urls, '');
+});
+
+test('install.sh takes the arm64 binary in a Rosetta shell', { skip: WIN && 'POSIX installer' }, () => {
+  const rosetta = download(tmp('mac-ros'), { FAKE_OS: 'Darwin', FAKE_ARCH: 'x86_64', FAKE_ROSETTA: '1' });
+  assert.equal(rosetta.r.status, 0, rosetta.r.stderr);
+  assert.match(rosetta.urls, /buildwithnexus-aarch64-apple-darwin\n/);
+  const intel = download(tmp('mac-intel'), { FAKE_OS: 'Darwin', FAKE_ARCH: 'x86_64', FAKE_ROSETTA: '0' });
+  assert.match(intel.urls, /buildwithnexus-x86_64-apple-darwin\n/);
+  const none = download(tmp('mac-none'), { FAKE_OS: 'Darwin', FAKE_ARCH: 'x86_64' });
+  assert.match(none.urls, /buildwithnexus-x86_64-apple-darwin\n/);
+});
+
+test('install.sh and the launcher state the same glibc floor', () => {
+  const floor = fs.readFileSync(installSh, 'utf8').match(/^GLIBC_FLOOR=(\S+)$/m);
+  assert.equal(floor && floor[1], require('./diagnose.js').GLIBC_FLOOR);
+});
+
 test('a rewritten shim is the native file, not Node', () => {
   const dir = tmp('hand');
   const bin = path.join(dir, 'payload');

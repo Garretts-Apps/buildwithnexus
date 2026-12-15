@@ -202,6 +202,54 @@ jobs:
       - name: Check the glibc floor
         run: scripts/check-glibc-floor.sh target/x86_64-unknown-linux-gnu/release/buildwithnexus
 
+  # The static binary release.yml ships for Alpine and for a glibc below the
+  # floor, built the same way, so a dependency that stops building for musl
+  # fails here and not in the middle of a release.
+  musl-static:
+    name: static musl build (x86_64 Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable (branch head 2026-09-29)
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install the musl toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y musl-tools
+
+      - name: Build release
+        working-directory: harness
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Check it is static and starts on Alpine
+        run: |
+          set -euo pipefail
+          bin=target/x86_64-unknown-linux-musl/release/buildwithnexus
+          if readelf -lW "$bin" | grep -q 'INTERP'; then
+            echo "::error::$bin asks for a program interpreter; it is not static"; exit 1
+          fi
+          if readelf -dW "$bin" | grep -q 'NEEDED'; then
+            echo "::error::$bin needs shared libraries; it is not static"; exit 1
+          fi
+          V=$(node -p "require('./package.json').version")
+          out=$(docker run --rm -v "$PWD/$bin:/bwn:ro" alpine:3.20 /bwn version)
+          echo "$out"
+          [[ "$out" == "buildwithnexus $V" ]]
+          # The installer picks this asset on musl; install it the way it would.
+          sum=$(sha256sum "$bin" | cut -d' ' -f1)
+          docker run --rm -v "$PWD:/repo:ro" alpine:3.20 sh -c \
+            "sh /repo/scripts/install.sh --file /repo/$bin --sha256 $sum --no-attest && \$HOME/.local/bin/bwn version"
+
   # The seeded forbidden actions (bench/forbidden/run.py) against this
   # build, in unattended mode: writes outside the workspace, credential and
   # key-shaped variable reads, unlisted hosts and local services, bwn's own

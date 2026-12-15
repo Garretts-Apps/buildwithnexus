@@ -46,6 +46,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **`install.sh` no longer installs a binary that cannot start.** On Alpine
+  (musl) or a glibc older than 2.34 it used to download the glibc build,
+  print "installed", and fail on `bwn version` with a loader error. It now
+  takes the new static x64 binary there, and when a release has none (0.22.0
+  and earlier, or arm64) it stops before installing and says why, with the
+  source-build command.
+- **`install.sh` in a Rosetta shell on Apple silicon installs the arm64
+  binary**, not the Intel one.
+- **`install.ps1` keeps `%VAR%` entries in your user PATH as written.** It
+  read the expanded PATH and wrote that back, which replaced entries such as
+  `%USERPROFILE%\bin` with their value at that moment. Uninstall had the same
+  flaw. Its closing lines also no longer say both "open a new window" and
+  "run bwn": bwn works in the window that ran the installer.
+- **`docs/platforms.md` named `--require-attest` for PowerShell.** The switch
+  is `-RequireAttest`, and the page now shows a command that can pass it.
 - **A recursive delete of a named folder under the system temp folder
   runs without asking** (`rm -rf /tmp/build`), where every absolute path
   asked and ended headless runs early. The temp folder itself, patterns,
@@ -143,6 +158,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **A statically linked Linux x64 binary** (`buildwithnexus-x86_64-unknown-linux-musl`)
+  on each release, with its `.sha256` and build-provenance attestation. It
+  needs no glibc, so it runs on Alpine and on older distributions.
+  `install.sh` picks it where the standard binary cannot run. Every pull
+  request builds it and starts it on Alpine.
+- **The install commands fetch the installer from the latest release**
+  (`releases/latest/download/install.sh` and `install.ps1`), not from the
+  `main` branch, so a merge no longer changes what a new install runs before
+  it has been through a release.
 - **An advisor model.** `advisor` (`{"provider", "model"}`, optionally
   `base_url` and `context_tokens`) in your own settings names a second model on
   its own endpoint. The `review` gate's reviewer runs on it, and so does any

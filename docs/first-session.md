@@ -58,5 +58,5 @@ provider and `bwn doctor` to check a connection.
 
 If the terminal cannot find `bwn` after the script install, try
 `~/.local/bin/bwn` on Mac or Linux. On Windows, reopen PowerShell or run
-`& "$env:LOCALAPPDATA\\Programs\\bwn\\bwn.exe"`. If the full path fails too,
+`& "$env:LOCALAPPDATA\Programs\bwn\bwn.exe"`. If the full path fails too,
 check the installer output for an error before retrying.

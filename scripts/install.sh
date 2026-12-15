@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the native buildwithnexus binary. No sudo, no Node.
-#   curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh
+#   curl -fsSL https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.sh | sh
 #   ./install.sh --version 0.22.0
 #   ./install.sh --uninstall
 # CI points --file at a built binary and --sha256 at its digest.
@@ -54,9 +54,61 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
+# The gnu binaries need this glibc or later (GLIBC_FLOOR in scripts/diagnose.js).
+GLIBC_FLOOR=2.34
+
+# "glibc 2.35", "musl" or "unknown".
+libc_kind() {
+  v=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+  case "$v" in
+    glibc\ [0-9]*) echo "$v"; return ;;
+  esac
+  if ldd --version 2>&1 | grep -qi musl; then echo musl; return; fi
+  for f in /lib/ld-musl-*; do
+    if [ -e "$f" ]; then echo musl; return; fi
+  done
+  echo unknown
+}
+
+# 0 when version $1 is older than $2 (major.minor).
+older_than() {
+  a1=${1%%.*}; a2=${1#*.}; a2=${a2%%.*}
+  b1=${2%%.*}; b2=${2#*.}; b2=${b2%%.*}
+  [ "$a1" -lt "$b1" ] || { [ "$a1" -eq "$b1" ] && [ "$a2" -lt "$b2" ]; }
+}
+
+# Why the gnu binary cannot start here; empty when it can. --file installs
+# whatever it is given.
+LIBC_WHY=''
+if [ -z "$FILE" ] && [ "$(uname -s)" = Linux ]; then
+  kind=$(libc_kind)
+  case "$kind" in
+    musl) LIBC_WHY='this system uses musl libc (Alpine or similar)' ;;
+    glibc\ *)
+      if older_than "${kind#glibc }" "$GLIBC_FLOOR"; then
+        LIBC_WHY="this system has glibc ${kind#glibc }, older than the $GLIBC_FLOOR the standard binary needs"
+      fi ;;
+  esac
+fi
+
 asset_name() {
   os=$(uname -s)
   arch=$(uname -m)
+  # A shell running under Rosetta reports x86_64 on Apple silicon.
+  if [ "$os:$arch" = Darwin:x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+  fi
+  if [ "$os" = Linux ]; then
+    if [ -n "$LIBC_WHY" ]; then
+      case "$arch" in
+        x86_64) echo buildwithnexus-x86_64-unknown-linux-musl; return ;;
+        *)
+          echo "install.sh: $LIBC_WHY, and there is no static binary for $arch." >&2
+          from_source
+          return 1 ;;
+      esac
+    fi
+  fi
   case "$os:$arch" in
     Linux:x86_64) echo buildwithnexus-x86_64-unknown-linux-gnu ;;
     Linux:aarch64|Linux:arm64) echo buildwithnexus-aarch64-unknown-linux-gnu ;;
@@ -64,6 +116,12 @@ asset_name() {
     Darwin:arm64|Darwin:aarch64) echo buildwithnexus-aarch64-apple-darwin ;;
     *) echo "install.sh: no binary for $os $arch. Build from source and put it on PATH." >&2; return 1 ;;
   esac
+}
+
+from_source() {
+  echo "  Build it from source instead (needs Rust and a C compiler):" >&2
+  echo "    cargo install buildwithnexus --locked" >&2
+  echo "  Or use a system or container with glibc $GLIBC_FLOOR or later (Ubuntu 22.04, Debian 12)." >&2
 }
 
 hash_of() {
@@ -96,7 +154,16 @@ else
   else
     base="https://github.com/$REPO/releases/latest/download"
   fi
-  curl -fsSL "$base/$ASSET" -o "$tmp"
+  if ! curl -fsSL "$base/$ASSET" -o "$tmp"; then
+    case "$ASSET" in
+      *-linux-musl)
+        echo "install.sh: $LIBC_WHY, so it needs the static binary ($ASSET)," >&2
+        echo "  and that could not be downloaded. Releases up to 0.22.0 do not have one (a 404 above)." >&2
+        from_source ;;
+      *) echo "install.sh: could not download $base/$ASSET" >&2 ;;
+    esac
+    exit 1
+  fi
   curl -fsSL "$base/$ASSET.sha256" -o "$tmp.sha"
   SHA=$(awk '{print $1}' "$tmp.sha")
 fi

@@ -14,14 +14,14 @@ Open it in your project folder. Pick **one** installer.
 **Mac or Linux** — Terminal
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh
+curl -fsSL https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 **Windows** — PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex
+irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1 | iex
 ```
 
 1. Run `bwn`. If a new Mac or Linux terminal can't find it, run `~/.local/bin/bwn`.
@@ -78,6 +78,9 @@ settings, sessions, checkpoints, downloaded binaries and saved API keys.
   Windows on Arm) need a source build pointed to by
   `BWN_BIN`. If the prebuilt binary cannot run, the first run says why
   (glibc too old, musl, or blocked by endpoint protection).
+  From the release after 0.22.0, the script installer (`install.sh`) puts a
+  statically linked x64 binary on Alpine and on a glibc older than 2.34;
+  npm still needs glibc 2.34 there.
 - **Optional tools:** `ffmpeg` for video attachments and image previews,
   `bwrap` (bubblewrap) for the Linux [sandbox](#sandbox), `tmux` for
   background dev servers, and `git`, `rg` and `python3` for the tools that
