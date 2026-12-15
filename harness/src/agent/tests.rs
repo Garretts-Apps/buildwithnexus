@@ -5040,3 +5040,66 @@ fn what_the_model_wrote_beside_a_tool_call_stays_in_the_transcript() {
     );
     assert!(kept, "{}", render_msgs(&msgs));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_tool_probe_that_hangs_is_dropped_and_does_not_hold_up_the_rest() {
+    let start = std::time::Instant::now();
+    let out = probe_versions(
+        &[
+            ("stuck", "sleep", "30"),
+            ("sh", "sh", "-c"),
+            ("echo", "echo", "v1.2.3"),
+        ],
+        std::time::Duration::from_millis(300),
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(out.contains("• echo: v1.2.3"), "{out}");
+    assert!(!out.contains("stuck"), "{out}");
+}
+
+#[test]
+fn the_build_prompt_carries_no_house_style_and_does_not_send_the_model_into_the_home_folder() {
+    let text = format!(
+        "{}\n{}\n{}",
+        role("engineer").system,
+        tool_manifest(),
+        discovery_policy()
+    );
+    for gone in [
+        "glassmorphism",
+        "dt-decay",
+        "~/Documents",
+        "~/Downloads",
+        "~/Desktop",
+        "sed/git/curl",
+    ] {
+        assert!(!text.contains(gone), "still says {gone}");
+    }
+    assert!(text.contains("asks to see a snippet"), "{text}");
+}
+
+#[test]
+fn a_slip_at_the_approval_question_is_asked_again_not_taken_as_no() {
+    let cwd = Path::new("/proj-slip");
+    // A prompt typed too early, then the real answer.
+    let mut answers = vec!["y", "yDOEDIT please"];
+    let r = confirm_with("edit app.py", "", cwd, |_| {
+        answers.pop().map(str::to_string)
+    });
+    assert!(r.is_none(), "{r:?}");
+    assert!(answers.is_empty(), "the question was asked twice");
+    // Enter, n and d still refuse at once.
+    for no in ["", "n", "no", "d", "deny"] {
+        let mut asked = 0;
+        let r = confirm_with("edit app.py", "", cwd, |_| {
+            asked += 1;
+            Some(no.to_string())
+        });
+        assert_eq!((r.as_deref(), asked), (Some("denied by user"), 1), "{no:?}");
+    }
+}
