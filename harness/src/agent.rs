@@ -1196,15 +1196,22 @@ fn auto_asks(
         // A call that changes paths without being a command: a file tool's
         // write, move or removal.
         let edit = any_cmd.is_none() && tools::is_mutating_call(name, input);
-        let protected = (edit
+        let named = (edit
             && tools::touched_paths(name, input, cwd)
                 .iter()
                 .any(|p| tools::is_protected_path(p, cwd)))
-            || (command
-                && any_cmd.is_some_and(|c| tools::command_may_touch_protected_path(c, cwd)));
-        if protected {
+            || (command && any_cmd.is_some_and(|c| tools::command_names_protected_path(c, cwd)));
+        if named {
             return Some(format!(
                 "auto mode asks: this changes a CI, hook or policy file, and this session read text through {tool} that could carry a planted instruction"
+            ));
+        }
+        // Nothing protected is named, but the command runs code or expands
+        // names that cannot be read ahead of it. The reason says that, so
+        // the decision log does not record a change that may never happen.
+        if command && any_cmd.is_some_and(|c| tools::command_may_touch_protected_path(c, cwd)) {
+            return Some(format!(
+                "auto mode asks: this command runs code or expands names bwn cannot read ahead, so it could change a CI, hook or policy file, and this session read text through {tool} that could carry a planted instruction"
             ));
         }
     }

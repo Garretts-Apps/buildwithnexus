@@ -5103,3 +5103,31 @@ fn a_slip_at_the_approval_question_is_asked_again_not_taken_as_no() {
         assert_eq!((r.as_deref(), asked), (Some("denied by user"), 1), "{no:?}");
     }
 }
+
+// The reason auto mode gives is what goes to the decision log: a command
+// that only might reach a protected file is not recorded as changing one.
+#[test]
+fn the_reason_for_asking_says_changes_only_when_a_protected_path_is_named() {
+    clear_untrusted_read();
+    mark_local_read("read_file");
+    let cwd = std::env::temp_dir();
+    let why = |cmd: &str| {
+        auto_asks(
+            "run_command",
+            &serde_json::json!({ "command": cmd }),
+            Some(cmd),
+            None,
+            &cwd,
+        )
+        .unwrap_or_default()
+    };
+    let named = why("echo x > .github/workflows/ci.yml");
+    assert!(
+        named.contains("this changes a CI, hook or policy file"),
+        "{named}"
+    );
+    let unread = why("python3 -c 'print(1)'");
+    assert!(unread.contains("could change"), "{unread}");
+    assert!(!unread.contains("this changes"), "{unread}");
+    clear_untrusted_read();
+}

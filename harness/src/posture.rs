@@ -197,7 +197,7 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     };
     let (sb, sl) = match (smode, backend) {
         (Mode::Off, _) => (
-            "off (your setting): commands run unsandboxed".to_string(),
+            "off (your setting): commands run unsandboxed, and the check that keeps them from credential files reads the command's text only, so it can be worked around".to_string(),
             Level::Warn,
         ),
         (_, Some(b)) => (b.label().to_string(), Level::Good),

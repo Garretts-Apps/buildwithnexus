@@ -1383,6 +1383,31 @@ print("hello " + data.get("name", "world"))
     assert!(!out.is_error, "{}", out.content);
     assert!(out.content.contains("hello nexus"), "{}", out.content);
 
+    // Only the tools folders: a script elsewhere, by path or by a link out
+    // of the folder, is not a tool.
+    fs::write(d.join("loose.py"), "print('ran loose')").unwrap();
+    for path in [
+        "loose.py",
+        "./loose.py",
+        ".buildwithnexus/tools/../../loose.py",
+    ] {
+        let out = run("python_tool", &json!({ "path": path }), &d);
+        assert!(out.is_error, "{path}: {}", out.content);
+        assert!(!out.content.contains("ran loose"), "{path}");
+        assert!(out.content.contains("run_command"), "{}", out.content);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(d.join("loose.py"), d.join(".buildwithnexus/tools/out.py"))
+            .unwrap();
+        let out = run("python_tool", &json!({"path": "out"}), &d);
+        assert!(
+            out.is_error && !out.content.contains("ran loose"),
+            "{}",
+            out.content
+        );
+    }
+
     let _ = fs::remove_dir_all(&d);
 }
 

@@ -7,6 +7,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **`python_tool` runs only the scripts in the tools folders.** Its
+  description said so, but any path was accepted. A script elsewhere is now
+  refused with a pointer to `run_command`.
+- **With the sandbox off, the startup check says the path check is advisory.**
+  The check that keeps commands from credential files reads the command's
+  text, so a reshaped spelling gets past it. Inside the sandbox the files are
+  hidden whatever the spelling. With `"sandbox": "off"` nothing else stands
+  behind it, and the startup check now says so.
+- **Refusal reasons in the decision log match what happened.** A command
+  that only ran an interpreter was logged as "changes a CI, hook or policy
+  file", and a refused read under `/proc` was described as a key file. Both
+  now say what was actually checked.
 - **A remote MCP server cannot point a sign-in at this machine.** Its OAuth
   metadata could name an authorization server or endpoint on `127.0.0.1` or
   a private network, and `mcp login` would send requests there. Those

@@ -228,7 +228,7 @@ pub fn defs(include_subagent: bool) -> Vec<ToolDef> {
         },
         ToolDef { name: "list_python_tools", description: "List Python tool scripts in .buildwithnexus/tools and $NEXUS_HOME/tools. Python tools read JSON on stdin and print text or JSON.",
             schema: json!({"type":"object","properties":{}}) },
-        ToolDef { name: "python_tool", description: "Run a Python tool script with JSON input on stdin. Use for specialized local tools that are easier to maintain outside Rust.",
+        ToolDef { name: "python_tool", description: "Run a Python tool script from .buildwithnexus/tools or $NEXUS_HOME/tools (see list_python_tools) with JSON input on stdin. Other scripts run with run_command.",
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"input":{"type":"object"}},"required":["path"]}) },
         ToolDef { name: "read_file", description: "Read a UTF-8 text file and return its contents. Optional start_line/end_line return a bounded line range. A PNG, JPEG, GIF or WebP picture comes back as an image you can look at; a PDF as its text. Works anywhere on the filesystem and expands `~`.",
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["path"]}) },
@@ -4533,22 +4533,37 @@ fn python_tool_dirs(cwd: &Path) -> Vec<PathBuf> {
     ]
 }
 
-fn find_python_tool(cwd: &Path, raw: &str) -> PathBuf {
-    let direct = resolve(cwd, raw);
-    if direct.exists() || raw.contains('/') || raw.contains('\\') {
-        return direct;
-    }
-    for dir in python_tool_dirs(cwd) {
-        let plain = dir.join(raw);
-        if plain.exists() {
-            return plain;
+// A tool is a script in one of the tools folders, by name (with or without
+// `.py`) or by a path that leads into one of them. Any other script is the
+// model running code of its choosing, which is what run_command is for.
+fn find_python_tool(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    let dirs = python_tool_dirs(cwd);
+    let inside = |p: &Path| {
+        let real = canonicalize_lenient(p);
+        dirs.iter()
+            .any(|d| real.starts_with(canonicalize_lenient(d)))
+    };
+    if raw.contains('/') || raw.contains('\\') {
+        let direct = resolve(cwd, raw);
+        if inside(&direct) {
+            return Ok(direct);
         }
-        let py = dir.join(format!("{raw}.py"));
-        if py.exists() {
-            return py;
+    } else {
+        for dir in &dirs {
+            for candidate in [dir.join(raw), dir.join(format!("{raw}.py"))] {
+                if candidate.is_file() && inside(&candidate) {
+                    return Ok(candidate);
+                }
+            }
         }
     }
-    direct
+    Err(format!(
+        "python_tool runs only the scripts in {} (list_python_tools shows them); `{raw}` is not one. Run any other script with run_command.",
+        dirs.iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    ))
 }
 
 // `python3` on a stock Windows install is a Microsoft Store alias that opens
@@ -7994,7 +8009,10 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             if raw.is_empty() {
                 return err("path is required");
             }
-            let path = find_python_tool(cwd, raw);
+            let path = match find_python_tool(cwd, raw) {
+                Ok(p) => p,
+                Err(e) => return err(e),
+            };
             let payload = input.get("input").cloned().unwrap_or_else(|| json!({}));
             let command = match python_tool_command(crate::sandbox::mode(), &path, cwd) {
                 Ok(c) => c,
