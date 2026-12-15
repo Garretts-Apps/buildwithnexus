@@ -435,6 +435,9 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     // Stdio servers and hooks start inside the sandbox (roadmap 2.4); with
     // it off, or with no backend, they run as commands would.
     let confining = crate::sandbox::would_confine();
+    // No backend under auto, and no one has allowed unconfined running yet
+    // (D1): extensions wait for that answer, as commands do.
+    let waiting = crate::sandbox::needs_exception();
     let names: Vec<String> = mcp.iter().map(|(n, _)| n.clone()).collect();
     let outside: Vec<String> = mcp
         .iter()
@@ -443,6 +446,17 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
         .collect();
     v.push(if mcp.is_empty() {
         row("session", "MCP servers", "none".into(), Level::Good, "none")
+    } else if waiting {
+        row(
+            "session",
+            "MCP servers",
+            format!(
+                "{} (stdio servers are refused until you allow commands, hooks and servers to run unconfined for this session)",
+                names.join(", ")
+            ),
+            Level::Warn,
+            &format!("waiting:{}", names.join(",")),
+        )
     } else if !confining {
         row(
             "session",
@@ -480,7 +494,15 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     });
     let (hook_count, hooks_outside) = crate::hooks::sandbox_summary();
     if hook_count > 0 {
-        v.push(if !confining {
+        v.push(if waiting {
+            row(
+                "session",
+                "hooks",
+                format!("{hook_count} (refused until you allow commands, hooks and servers to run unconfined for this session)"),
+                Level::Warn,
+                "waiting",
+            )
+        } else if !confining {
             row(
                 "session",
                 "hooks",

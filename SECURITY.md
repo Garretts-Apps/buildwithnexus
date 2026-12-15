@@ -599,11 +599,16 @@ an OS sandbox by default since 0.21. Set it with the `"sandbox"` setting,
 - `off` runs them unconfined.
 
 When no backend works and the mode is `auto`, commands are refused until a
-person allows them to run unconfined for that session. bwn asks once, at the
-first command; no hook, saved approval or allow rule answers that question,
+person allows them to run unconfined for that session. Hooks and stdio MCP
+servers follow the same rule and wait for the same answer. bwn asks once: at
+the first prompt when a hook or a stdio server is set up, otherwise at the
+first command. No hook, saved approval or allow rule answers that question,
 the answer is not saved, and the posture check shows it. With no one to ask
-(headless, CI), commands are refused; `--sandbox off` is the explicit way to
-run them unconfined. `--accept-posture` does not grant it.
+(headless, CI), commands, hooks and stdio servers are refused; `--sandbox
+off` is the explicit way to run them unconfined, and `"sandbox": false` on
+one hook or server runs that entry unconfined. `--accept-posture` does not
+grant it. A `SessionStart` hook fires before the question can be asked, so
+in that state it does not run unless its entry opts out.
 
 Backends on Linux, in order: `bwrap` (bubblewrap); bwn's own namespace
 backend, a user and mount namespace with Landlock and seccomp inside, where
@@ -742,9 +747,10 @@ like a command. An entry with `"sandbox": false` runs outside it, and the
 posture check names that entry. So does a hook script in bwn's own folder
 (`~/.buildwithnexus/hooks/`) and a compiled Rust hook: the sandbox hides
 that folder from what it runs. HTTP hooks and HTTP MCP servers are bwn's own
-requests, not processes. With the sandbox off, or with no backend under
-`auto`, they run as before. Under `require` with no backend they are
-refused.
+requests, not processes. With the sandbox off they run as before. With no
+backend they follow the rule for commands: under `auto` they are refused
+until you allow unconfined running for the session, and under `require` they
+are refused.
 
 A server or hook that needs more than a command gets — writing its own cache
 under your home folder, or reaching a host the checker doesn't allow — needs

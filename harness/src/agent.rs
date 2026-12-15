@@ -524,7 +524,7 @@ fn confirm_one_change(
 fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
     let why = crate::sandbox::backend_error().unwrap_or("no backend");
     let label = format!(
-        "run commands unconfined for the rest of this session (no sandbox backend works here: {why})"
+        "run commands, hooks and MCP servers unconfined for the rest of this session (no sandbox backend works here: {why})"
     );
     ONE_CHANGE.with(|o| o.set(true));
     SESSION_EXCEPTION.with(|o| o.set(true));
@@ -554,7 +554,7 @@ fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 report::notice(
-                    "  commands are refused: no sandbox backend works here. To run them unconfined, answer yes when asked, or start with --sandbox off.",
+                    "  commands, hooks and MCP servers are refused: no sandbox backend works here. To run them unconfined, answer yes when asked, or start with --sandbox off.",
                 );
             }
             Some(format!(
@@ -562,6 +562,36 @@ fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
             ))
         }
     }
+}
+
+/// D1 for extensions: hooks and stdio MCP servers wait for the same answer
+/// commands do. Asked once, before the first of them would start, and only
+/// when some are configured to start inside the sandbox; with no one to ask
+/// they stay refused, as commands do.
+pub fn ask_exception_for_extensions(perm: Permission, cwd: &Path) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !crate::sandbox::needs_exception() || !extensions_wait_for_the_sandbox() {
+        return;
+    }
+    if ASKED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = ask_unconfined_exception(perm, cwd);
+}
+
+// Whether a hook or a stdio MCP server is set to start inside the sandbox.
+fn extensions_wait_for_the_sandbox() -> bool {
+    let (hooks, hooks_outside) = crate::hooks::sandbox_summary();
+    if hooks > hooks_outside.len() {
+        return true;
+    }
+    crate::config::load_settings().is_some_and(|s| {
+        s.mcp_servers.values().any(|v| {
+            v.get("url").is_none()
+                && v.get("enabled").and_then(|b| b.as_bool()) != Some(false)
+                && v.get("sandbox").and_then(|b| b.as_bool()) != Some(false)
+        })
+    })
 }
 
 fn confirm_call_auto_allows(

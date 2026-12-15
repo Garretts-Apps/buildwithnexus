@@ -7,6 +7,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **Hooks and MCP servers wait for the same answer commands do.** Where no
+  sandbox backend works (every Windows session), commands were refused until
+  you allowed unconfined running, but hooks and stdio MCP servers started
+  unconfined without a question. They are now refused until that same answer,
+  which bwn asks once and words to cover all three. `"sandbox": false` on an
+  entry, or `--sandbox off`, runs it unasked. With no terminal they stay
+  refused.
 - **A file write lands where it was checked.** The file tools checked a
   path, then wrote to it by name, so a command still running in the
   workspace could swap a folder for a link in between and carry the write

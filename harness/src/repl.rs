@@ -923,6 +923,7 @@ pub(super) fn repl(
 
         // Lazy MCP connect: kicked off by the first real prompt, never at
         // startup, so servers only spawn once the session is actually used.
+        agent::ask_exception_for_extensions(perm, cwd);
         mcp::start_background();
 
         // Every mode sends attached images, on its own user message after the

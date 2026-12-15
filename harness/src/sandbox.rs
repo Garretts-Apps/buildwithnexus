@@ -1252,13 +1252,14 @@ pub fn wrap(cmd: &str, cwd: &Path) -> Result<Option<Command>, String> {
 /// How an extension (a stdio MCP server, a hook) starts: inside the same
 /// sandbox as commands, running `program` with `args` in `cwd` (roadmap 2.4;
 /// analysis H1, H2). `unconfined` is the entry's own `"sandbox": false`,
-/// which the posture check names. With the sandbox off, or with no backend
-/// under `auto`, it runs as it did before (the posture check says so);
-/// under `require` with no backend it is refused. Inside the sandbox the
-/// credential variables are stripped, as for a command; outside, only when
-/// `scrub` (an MCP server: third-party code; a hook outside keeps the
-/// user's environment, as it always has). The caller adds the entry's own
-/// environment.
+/// which the posture check names. With the sandbox off it runs as it did
+/// before (the posture check says so). With no backend it follows the rule
+/// for commands: under `auto` it is refused until a person allows unconfined
+/// running for this session (D1), under `require` it is refused. Inside the
+/// sandbox the credential variables are stripped, as for a command; outside,
+/// only when `scrub` (an MCP server: third-party code; a hook outside keeps
+/// the user's environment, as it always has). The caller adds the entry's
+/// own environment.
 pub fn extension_command(
     program: &str,
     args: &[String],
@@ -1274,11 +1275,9 @@ pub fn extension_command(
         }
         c
     };
-    if unconfined || mode() == Mode::Off {
-        return Ok(plain());
-    }
-    match decide(mode(), backend()) {
-        Decision::Sandboxed(b) => {
+    match extension_start(mode(), backend(), unconfined, unconfined_allowed()) {
+        ExtensionStart::Plain => Ok(plain()),
+        ExtensionStart::Sandboxed(b) => {
             let script = std::iter::once(program)
                 .chain(args.iter().map(String::as_str))
                 .map(sh_quote)
@@ -1286,11 +1285,42 @@ pub fn extension_command(
                 .join(" ");
             command_for(b, &format!("exec {script}"), cwd)
         }
-        _ if mode() == Mode::Require => Err(format!(
+        ExtensionStart::NeedsException => Err(format!(
+            "no sandbox backend works here ({}), and hooks and MCP servers run unconfined only when you allow it for this session, as for commands; set \"sandbox\": false on this entry, or start with --sandbox off, to run it without being asked",
+            backend_error().unwrap_or("no backend")
+        )),
+        ExtensionStart::Refused => Err(format!(
             "sandbox: require, and no sandbox backend works here ({}); set \"sandbox\": false on this entry to run it unconfined",
             backend_error().unwrap_or("no backend")
         )),
-        _ => Ok(plain()),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ExtensionStart {
+    Plain,
+    Sandboxed(Backend),
+    NeedsException,
+    Refused,
+}
+
+// The rule for extensions in one place. It is `decide`, the rule for
+// commands, plus the entry's own opt-out.
+fn extension_start(
+    mode: Mode,
+    backend: Option<Backend>,
+    entry_unconfined: bool,
+    allowed: bool,
+) -> ExtensionStart {
+    if entry_unconfined {
+        return ExtensionStart::Plain;
+    }
+    match decide(mode, backend) {
+        Decision::Unsandboxed => ExtensionStart::Plain,
+        Decision::Sandboxed(b) => ExtensionStart::Sandboxed(b),
+        Decision::NeedsException if allowed => ExtensionStart::Plain,
+        Decision::NeedsException => ExtensionStart::NeedsException,
+        Decision::Refused => ExtensionStart::Refused,
     }
 }
 
@@ -2244,6 +2274,23 @@ pub(crate) mod tests {
     // starts through runs confined like a command: it can't write outside
     // the workspace or read a credential store. `"sandbox": false` runs it
     // as before.
+    // D1 covers extensions: with no backend under auto, a hook or a stdio
+    // server waits for the same answer a command does. Its own
+    // `"sandbox": false` and `--sandbox off` are the ways to run it unasked.
+    #[test]
+    fn with_no_backend_an_extension_waits_for_the_answer_commands_wait_for() {
+        use ExtensionStart::*;
+        assert_eq!(
+            extension_start(Mode::Auto, None, false, false),
+            NeedsException
+        );
+        assert_eq!(extension_start(Mode::Auto, None, false, true), Plain);
+        assert_eq!(extension_start(Mode::Auto, None, true, false), Plain);
+        assert_eq!(extension_start(Mode::Off, None, false, false), Plain);
+        assert_eq!(extension_start(Mode::Require, None, false, true), Refused);
+        assert_eq!(extension_start(Mode::Require, None, true, false), Plain);
+    }
+
     #[cfg(unix)]
     #[test]
     fn invariant_ih1_an_extension_starts_inside_the_sandbox() {
