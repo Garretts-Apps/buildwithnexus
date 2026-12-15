@@ -7,6 +7,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **A file write lands where it was checked.** The file tools checked a
+  path, then wrote to it by name, so a command still running in the
+  workspace could swap a folder for a link in between and carry the write
+  outside. The write now goes through the one folder it opened, that folder's
+  real location is checked again first, and the temporary file is created
+  new under an unguessable name, never through a link. `/undo` restores are
+  checked the same way.
+- **Key files are owner-only from the moment they exist.** The keys file was
+  written with default permissions and restricted afterwards, and a failed
+  restriction was ignored. It is now created owner-only, and a save that
+  cannot make it so fails and says so.
+- **A keys file that cannot be read is left alone.** Saving a key after a
+  failed read wrote a file holding only the new key, dropping the others.
+  The save now stops and names the file.
 - **A run whose actions were refused is not recorded as verified.** A
   headless run that ended `approval_blocked` (exit 3) wrote a verification
   record with status `passed` and confidence 1.0 beside it. The record now

@@ -3855,17 +3855,46 @@ pub fn update_settings_json(
 }
 
 fn read_keys_file() -> BTreeMap<String, String> {
+    read_keys_from(&keys_path()).unwrap_or_default()
+}
+
+// The saved keys; an empty map when there is no file yet, and an error when
+// a file is there but cannot be read, so a save never replaces keys it could
+// not see with the one being saved.
+fn read_keys_from(path: &std::path::Path) -> std::io::Result<BTreeMap<String, String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
+    };
     let mut map = BTreeMap::new();
-    if let Ok(text) = fs::read_to_string(keys_path()) {
-        for line in text.lines() {
-            if let Some(eq) = line.find('=') {
-                if eq > 0 {
-                    map.insert(line[..eq].to_string(), line[eq + 1..].to_string());
-                }
+    for line in text.lines() {
+        if let Some(eq) = line.find('=') {
+            if eq > 0 {
+                map.insert(line[..eq].to_string(), line[eq + 1..].to_string());
             }
         }
     }
-    map
+    Ok(map)
+}
+
+// The keys to change and write back, or None (with the reason printed) when
+// the file is there but unreadable.
+fn keys_for_change() -> Option<BTreeMap<String, String>> {
+    let path = keys_path();
+    match read_keys_from(&path) {
+        Ok(map) => Some(map),
+        Err(e) => {
+            eprintln!(
+                "{}",
+                crate::tui::dim(&format!(
+                    "  ⚠ {} is there but could not be read ({e}); it was left as it is so the keys in it are not lost",
+                    path.display()
+                ))
+            );
+            None
+        }
+    }
 }
 
 pub fn load_key(name: &str) -> Option<String> {
@@ -3884,14 +3913,18 @@ pub fn load_key(name: &str) -> Option<String> {
 }
 
 pub fn save_key(name: &str, value: &str) -> bool {
-    let mut map = read_keys_file();
+    let Some(mut map) = keys_for_change() else {
+        return false;
+    };
     map.insert(name.to_string(), value.to_string());
     write_keys_file(&map)
 }
 
 /// Takes a saved key out of the keys file; true when it is gone.
 pub fn remove_key(name: &str) -> bool {
-    let mut map = read_keys_file();
+    let Some(mut map) = keys_for_change() else {
+        return false;
+    };
     map.remove(name).is_none() || write_keys_file(&map)
 }
 
@@ -4060,7 +4093,9 @@ pub fn saved_custom_key(base_url: &str) -> Option<String> {
 /// version saved for no endpoint in particular is now tied to this one when
 /// it is the same key.
 pub fn save_custom_key(base_url: &str, key: &str) -> bool {
-    let mut map = read_keys_file();
+    let Some(mut map) = keys_for_change() else {
+        return false;
+    };
     map.insert(custom_key_name(base_url), key.to_string());
     if map
         .get(UNBOUND_CUSTOM_KEY)
@@ -4247,39 +4282,273 @@ pub(crate) enum Perm {
 }
 
 /// Writes `contents` to `path` through a temp file in the same folder and a
-/// rename, so a crash mid-write never leaves a truncated file. Permissions
-/// are set on the temp file, so a secrets file is never visible at its real
-/// name with default permissions, even for an instant. The temp name is
-/// unique per process and per call, and a failed write removes it.
+/// rename, so a crash mid-write never leaves a truncated file. The temp file
+/// is created new under an unguessable name and never through a link, with
+/// its final permissions from the first instant, so a secrets file is never
+/// visible with default permissions. A failed write removes the temp file.
 pub(crate) fn atomic_write(
     path: &std::path::Path,
     contents: &[u8],
     perm: Perm,
 ) -> std::io::Result<()> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut name = path
+    atomic_write_checked(path, contents, perm, |_| Ok(()))
+}
+
+/// `atomic_write`, with `verify` shown where the file will really land: the
+/// folder that was opened for the write, as the system names it, plus the
+/// file name. An `Err` from it stops the write before anything is created.
+/// On Unix the temp file and the rename both go through that one opened
+/// folder, so swapping a folder on the path for a link after `verify` ran
+/// cannot move the write.
+pub(crate) fn atomic_write_checked(
+    path: &std::path::Path,
+    contents: &[u8],
+    perm: Perm,
+    verify: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let name = path
         .file_name()
-        .ok_or_else(|| std::io::Error::other("path has no file name"))?
-        .to_os_string();
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    name.push(format!(".bwn-tmp-{}-{seq}", std::process::id()));
-    let tmp = path.with_file_name(name);
-    // Flushed to disk before the rename: otherwise a power loss soon after
-    // can leave the new name pointing at an empty or partial file on file
-    // systems that commit the rename first (ext4 without auto_da_alloc, XFS),
-    // which is the very truncation this function exists to prevent.
-    let written = fs::File::create(&tmp).and_then(|mut f| {
-        std::io::Write::write_all(&mut f, contents)?;
-        f.sync_all()
-    });
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    #[cfg(test)]
+    before_atomic_write::run(path);
+    atomic_write_in(parent, name, contents, perm, verify)
+}
+
+/// A hook tests set to change the file system between a caller's check and
+/// the write that follows it.
+#[cfg(test)]
+pub(crate) mod before_atomic_write {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnMut(&Path)>;
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
-    let set = match perm {
+
+    pub(crate) fn set(hook: Option<Hook>) {
+        HOOK.with(|h| *h.borrow_mut() = hook);
+    }
+
+    pub(super) fn run(path: &Path) {
+        let taken = HOOK.with(|h| h.borrow_mut().take());
+        if let Some(mut hook) = taken {
+            hook(path);
+            HOOK.with(|h| *h.borrow_mut() = Some(hook));
+        }
+    }
+}
+
+fn tmp_name(name: &std::ffi::OsStr) -> std::ffi::OsString {
+    use std::hash::{BuildHasher, Hasher};
+    // RandomState is seeded from the system's random source per instance.
+    let r = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let mut tmp = name.to_os_string();
+    tmp.push(format!(".bwn-tmp-{r:016x}"));
+    tmp
+}
+
+const TMP_TRIES: usize = 8;
+
+#[cfg(unix)]
+fn atomic_write_in(
+    parent: &std::path::Path,
+    name: &std::ffi::OsStr,
+    contents: &[u8],
+    perm: Perm,
+    verify: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(parent)?;
+    verify(&unix_at::real_path(&dir, parent).join(name))?;
+    let c_name = unix_at::c_string(name)?;
+    let mode = match perm {
+        Perm::Private => 0o600,
+        Perm::Mode(m) => m & 0o7777,
+        Perm::Default | Perm::KeepExisting => 0o666,
+    };
+    let mut made = None;
+    for _ in 0..TMP_TRIES {
+        let tmp = unix_at::c_string(&tmp_name(name))?;
+        match unix_at::create_new(dir.as_raw_fd(), &tmp, mode) {
+            Ok(f) => {
+                made = Some((f, tmp));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (mut file, tmp) =
+        made.ok_or_else(|| std::io::Error::other("could not create a temporary file"))?;
+    let finish = (|| {
+        std::io::Write::write_all(&mut file, contents)?;
+        // The mode given at creation is cut by the umask; these are exact.
+        match perm {
+            Perm::Default => {}
+            Perm::KeepExisting => {
+                if let Some(m) = unix_at::mode_of(dir.as_raw_fd(), &c_name) {
+                    let _ = unix_at::set_mode(&file, m);
+                }
+            }
+            Perm::Private => unix_at::set_mode(&file, 0o600)?,
+            Perm::Mode(m) => unix_at::set_mode(&file, m)?,
+        }
+        // Flushed to disk before the rename: otherwise a power loss soon
+        // after can leave the new name pointing at an empty or partial file
+        // on file systems that commit the rename first (ext4 without
+        // auto_da_alloc, XFS), which is the very truncation this function
+        // exists to prevent.
+        file.sync_all()?;
+        unix_at::rename(dir.as_raw_fd(), &tmp, &c_name)
+    })();
+    if finish.is_err() {
+        unix_at::remove(dir.as_raw_fd(), &tmp);
+    }
+    finish
+}
+
+#[cfg(unix)]
+mod unix_at {
+    use std::ffi::{CStr, CString, OsStr};
+    use std::fs::File;
+    use std::io::{Error, Result};
+    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn c_string(name: &OsStr) -> Result<CString> {
+        CString::new(name.as_bytes()).map_err(|_| Error::other("file name holds a NUL byte"))
+    }
+
+    /// A new file in the opened folder: fails if anything, a link included,
+    /// already has the name.
+    pub(super) fn create_new(dir: RawFd, name: &CStr, mode: u32) -> Result<File> {
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `name` is a valid C string and `dir` an open descriptor.
+        let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode as libc::c_uint) };
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: `fd` was just opened and is owned by nothing else.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub(super) fn set_mode(file: &File, mode: u32) -> Result<()> {
+        // SAFETY: the descriptor is open for the life of `file`.
+        if unsafe { libc::fchmod(file.as_raw_fd(), (mode & 0o7777) as libc::mode_t) } == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    /// The permission bits of the file `name` leads to in the opened folder.
+    pub(super) fn mode_of(dir: RawFd, name: &CStr) -> Option<u32> {
+        // SAFETY: `st` is written by fstatat before it is read.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `name` is a valid C string and `st` a valid out pointer.
+        let rc = unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, 0) };
+        (rc == 0).then_some(st.st_mode as u32 & 0o7777)
+    }
+
+    pub(super) fn rename(dir: RawFd, from: &CStr, to: &CStr) -> Result<()> {
+        // SAFETY: both names are valid C strings, `dir` an open descriptor.
+        if unsafe { libc::renameat(dir, from.as_ptr(), dir, to.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    pub(super) fn remove(dir: RawFd, name: &CStr) {
+        // SAFETY: `name` is a valid C string and `dir` an open descriptor.
+        unsafe { libc::unlinkat(dir, name.as_ptr(), 0) };
+    }
+
+    /// The opened folder as the system names it, links resolved; what
+    /// `asked` resolves to now when the system cannot say.
+    pub(super) fn real_path(dir: &File, asked: &Path) -> PathBuf {
+        fd_path(dir)
+            .or_else(|| std::fs::canonicalize(asked).ok())
+            .unwrap_or_else(|| asked.to_path_buf())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn fd_path(dir: &File) -> Option<PathBuf> {
+        let p = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok()?;
+        p.is_absolute().then_some(p)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn fd_path(dir: &File) -> Option<PathBuf> {
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL-terminated.
+        let rc = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|b| *b == 0)?;
+        Some(PathBuf::from(OsStr::from_bytes(&buf[..end])))
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    fn fd_path(_dir: &File) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(not(unix))]
+fn atomic_write_in(
+    parent: &std::path::Path,
+    name: &std::ffi::OsStr,
+    contents: &[u8],
+    perm: Perm,
+    verify: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let real = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    verify(&real.join(name))?;
+    let path = parent.join(name);
+    let mut made = None;
+    for _ in 0..TMP_TRIES {
+        let tmp = parent.join(tmp_name(name));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => {
+                made = Some((f, tmp));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (mut file, tmp) =
+        made.ok_or_else(|| std::io::Error::other("could not create a temporary file"))?;
+    let written = std::io::Write::write_all(&mut file, contents).and_then(|()| file.sync_all());
+    drop(file);
+    let set = written.and_then(|()| match perm {
         Perm::Default => Ok(()),
         Perm::KeepExisting => {
-            if let Ok(meta) = fs::metadata(path) {
+            if let Ok(meta) = fs::metadata(&path) {
                 let _ = fs::set_permissions(&tmp, meta.permissions());
             }
             Ok(())
@@ -4289,16 +4558,10 @@ pub(crate) fn atomic_write(
             Ok(())
         }
         Perm::Mode(mode) => set_mode(&tmp, mode),
-    };
-    set.and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
+    });
+    set.and_then(|()| fs::rename(&tmp, &path)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
-}
-
-#[cfg(unix)]
-fn set_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
@@ -4461,6 +4724,67 @@ mod tests {
         let restored = d.join("restored");
         atomic_write(&restored, b"r", Perm::Mode(0o640)).unwrap();
         assert_eq!(mode(&restored), 0o640);
+    }
+
+    // The temp file is made new and never through a link, so a link planted
+    // at its name cannot send the contents elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn the_temp_file_is_never_created_through_a_planted_link() {
+        use std::os::fd::AsRawFd;
+        let d = atomic_dir("planted");
+        let elsewhere = d.join("elsewhere");
+        fs::write(&elsewhere, "untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, d.join("x.bwn-tmp-fixed")).unwrap();
+        let dir = fs::File::open(&d).unwrap();
+        let name = std::ffi::CString::new("x.bwn-tmp-fixed").unwrap();
+        let made = unix_at::create_new(dir.as_raw_fd(), &name, 0o600);
+        assert_eq!(made.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "untouched");
+        // Two writes of one file never share a temp name.
+        assert_ne!(tmp_name("x".as_ref()), tmp_name("x".as_ref()));
+    }
+
+    // Owner-only from the first instant: the mode is given when the file is
+    // made, not set afterwards.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_never_wider_than_its_owner_while_it_is_written() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        let d = atomic_dir("born-private");
+        let dir = fs::File::open(&d).unwrap();
+        let name = std::ffi::CString::new("k.tmp").unwrap();
+        let f = unix_at::create_new(dir.as_raw_fd(), &name, 0o600).unwrap();
+        assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_the_check_refuses_creates_nothing() {
+        let d = atomic_dir("refused");
+        let seen = std::cell::RefCell::new(PathBuf::new());
+        let r = atomic_write_checked(&d.join("f"), b"x", Perm::Default, |real| {
+            *seen.borrow_mut() = real.to_path_buf();
+            Err(std::io::Error::other("no"))
+        });
+        assert!(r.is_err());
+        assert_eq!(*seen.borrow(), fs::canonicalize(&d).unwrap().join("f"));
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+    }
+
+    // A keys file that is there but unreadable is an error, not "no keys":
+    // a save that treated it as empty would drop every other key.
+    #[test]
+    fn an_unreadable_keys_file_is_an_error_and_a_missing_one_is_empty() {
+        let d = atomic_dir("keys-read");
+        assert!(read_keys_from(&d.join("none")).unwrap().is_empty());
+        let bad = d.join("bad");
+        fs::write(&bad, [b'A', b'=', 0xFF, 0xFE, b'\n']).unwrap();
+        assert!(read_keys_from(&bad).is_err());
+        let good = d.join("good");
+        fs::write(&good, "A=1\nB=2\n").unwrap();
+        assert_eq!(read_keys_from(&good).unwrap().len(), 2);
     }
 
     // A word that names a specific model (as opposed to a family prefix or
@@ -5091,6 +5415,24 @@ mod tests {
         assert!(load_key("").is_none());
 
         std::env::remove_var("TESTKEY_A");
+        std::env::remove_var("NEXUS_HOME");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_save_never_replaces_a_keys_file_it_could_not_read() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = unique_home();
+        let _ = fs::remove_dir_all(&h);
+        std::env::set_var("NEXUS_HOME", &h);
+        fs::create_dir_all(&h).unwrap();
+        let unreadable = [b'O', b'L', b'D', b'=', 0xFF, 0xFE, b'\n'];
+        fs::write(h.join(".env.keys"), unreadable).unwrap();
+
+        assert!(!save_key("NEW", "value"));
+        assert!(!save_custom_key("https://example.test/v1", "value"));
+        assert_eq!(fs::read(h.join(".env.keys")).unwrap(), unreadable);
+
         std::env::remove_var("NEXUS_HOME");
         let _ = fs::remove_dir_all(&h);
     }

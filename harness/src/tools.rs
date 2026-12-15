@@ -2074,7 +2074,47 @@ fn write_text(path: &Path, contents: &str) -> std::io::Result<()> {
 // replace-by-rename would silently strip an executable bit from a script
 // the agent edits.
 fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    crate::config::atomic_write(path, contents.as_ref(), crate::config::Perm::KeepExisting)
+    let confined = CONFINED_TO.with(|c| c.borrow().clone());
+    crate::config::atomic_write_checked(
+        path,
+        contents.as_ref(),
+        crate::config::Perm::KeepExisting,
+        |real| match &confined {
+            Some(cwd) if escapes_roots(real, cwd) => Err(std::io::Error::other(format!(
+                "{} now resolves outside the working folders ({}); nothing was written",
+                path.display(),
+                real.display()
+            ))),
+            _ => Ok(()),
+        },
+    )
+}
+
+thread_local! {
+    // The working folder a confined file tool is running in. Its writes are
+    // checked again against where they really land, at the moment the folder
+    // is opened: the check in run_tool reads the path earlier, and a command
+    // still running in the workspace could swap a folder for a link between
+    // the two.
+    static CONFINED_TO: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct Confined(Option<PathBuf>);
+
+impl Confined {
+    fn enter(name: &str, input: &Value, cwd: &Path) -> Self {
+        let on = is_mutating_call(name, input) && table::lookup(name).is_some_and(|s| s.confined);
+        let next = on.then(|| cwd.to_path_buf());
+        Confined(CONFINED_TO.with(|c| c.replace(next)))
+    }
+}
+
+impl Drop for Confined {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        CONFINED_TO.with(|c| *c.borrow_mut() = before);
+    }
 }
 
 pub(crate) fn resolve(cwd: &Path, p: &str) -> PathBuf {
@@ -7349,6 +7389,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             cwd.display()
         ));
     }
+    let _confined = Confined::enter(name, input, cwd);
     let _fetch_policy = network_host(name, input).map(|_| FetchPolicy::set(cwd));
     // The table's row, else an MCP tool, else unknown. The match is
     // exhaustive over table::Tool, so every row has a handler.

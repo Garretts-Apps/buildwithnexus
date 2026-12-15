@@ -975,8 +975,20 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         // never on the real file. The permission bits themselves are kept,
         // since a legitimately captured mode may be e.g. 0600.
         let mode = cp.mode.map(|m| m & 0o1777).or_else(|| file_mode(&target));
-        write_atomic_mode(&target, &cp.original(), mode)
-            .map_err(|e| format!("cannot restore {}: {e}", cp.path.display()))?;
+        // Checked again where the write really lands: a folder on the path
+        // can be swapped for a link after the check above.
+        let perm = mode.map_or(crate::config::Perm::Default, crate::config::Perm::Mode);
+        crate::config::atomic_write_checked(&target, &cp.original(), perm, |real| {
+            if in_a_root(cp, real) {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!(
+                    "it now resolves outside the working tree ({})",
+                    real.display()
+                )))
+            }
+        })
+        .map_err(|e| format!("cannot restore {}: {e}", cp.path.display()))?;
     } else if cp.path.symlink_metadata().is_ok() {
         // Removing a file the agent made: through its folder, so that folder
         // must still be inside the tree (it may have been swapped for a link).

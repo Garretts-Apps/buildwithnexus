@@ -4541,3 +4541,36 @@ fn undo_of_a_new_file_removes_the_folders_made_for_it_and_no_others() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ── a write lands where it was checked ──────────────────────────────────
+
+// A folder that passed the working-folder check is swapped for a link to a
+// folder outside before the write: the file must not appear out there.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_does_not_move_the_write() {
+    let d = tempdir();
+    let outside = tempdir();
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let (sub, away) = (d.join("sub"), outside.clone());
+    crate::config::before_atomic_write::set(Some(Box::new(move |_| {
+        if sub.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            std::fs::remove_dir_all(&sub).unwrap();
+            std::os::unix::fs::symlink(&away, &sub).unwrap();
+        }
+    })));
+    let out = run(
+        "write_file",
+        &json!({"path": "sub/marker.txt", "content": "harmless marker"}),
+        &d,
+    );
+    crate::config::before_atomic_write::set(None);
+    assert!(
+        !outside.join("marker.txt").exists(),
+        "the write followed the link out of the working folder"
+    );
+    assert!(out.is_error, "{}", out.content);
+    assert!(out.content.contains("outside"), "{}", out.content);
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&outside);
+}
