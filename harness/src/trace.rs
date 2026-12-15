@@ -1,4 +1,3 @@
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -189,11 +188,11 @@ pub fn preview(s: &str, max: usize) -> String {
 fn persist(session_id: &str, event: &TraceEvent) {
     config::ensure_home();
     let dir = config::home().join("traces");
-    if std::fs::create_dir_all(&dir).is_err() {
+    if config::private_dir(&dir).is_err() {
         return;
     }
     let path = dir.join(format!("{session_id}.jsonl"));
-    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) else {
+    let Ok(mut f) = config::open_private_append(&path) else {
         return;
     };
     if let Ok(line) = serde_json::to_string(event) {

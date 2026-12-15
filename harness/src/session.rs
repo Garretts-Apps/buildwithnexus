@@ -48,6 +48,10 @@ pub struct Session {
     /// A name set with /rename; shown instead of the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The mode the session was last in (plan, build, brainstorm), so
+    /// `bwn continue` opens where it was left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 impl Session {
@@ -78,6 +82,8 @@ pub struct SessionInfo {
     pub msg_count: usize,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 impl SessionInfo {
@@ -314,6 +320,8 @@ struct Header {
     created_ms: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
     updated_ms: u128,
     messages: usize,
 }
@@ -349,6 +357,8 @@ fn header_line(h: &Header) -> Result<String, String> {
         created_ms: u128,
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<&'a str>,
     }
     let mut line = serde_json::to_string(&Head {
         schema_version: h.schema_version,
@@ -358,6 +368,7 @@ fn header_line(h: &Header) -> Result<String, String> {
         model: &h.model,
         created_ms: h.created_ms,
         name: h.name.as_deref(),
+        mode: h.mode.as_deref(),
     })
     .map_err(|e| e.to_string())?;
     line.pop(); // the closing brace: the tail has its own
@@ -417,6 +428,7 @@ struct Tracked {
     model: String,
     created_ms: u128,
     name: Option<String>,
+    mode: Option<String>,
     header_len: u64,
     stamp: Stamp,
     /// Per message on disk: its edges print and its full print.
@@ -436,6 +448,7 @@ fn take_tracked(path: &Path) -> Option<Tracked> {
 }
 
 fn keep_tracked(t: Tracked) {
+    note_known(&t.path, t.prints.len());
     let mut all = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|o| o.path != t.path);
     if all.len() >= TRACKED_MAX {
@@ -615,6 +628,7 @@ impl Tracked {
             .append(true)
             .open(&self.path)
             .map_err(io)?;
+        crate::config::keep_private(&log);
         let mut head = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -659,14 +673,17 @@ fn save_now(id: &str, cwd: &Path, model: &str, msgs: &[Msg], check: Check) -> Re
     if msgs.is_empty() {
         return Ok(());
     }
+    let id = &saved_as(id);
     let path = path(id);
     let title = title_of(msgs);
-    let cwd = cwd.to_string_lossy();
+    let cwd_text = cwd.to_string_lossy();
+    let mode = noted_mode(id);
     let mut kept = None;
     if let Some(mut t) = take_tracked(&path) {
         if t.title == title
-            && t.cwd == cwd
+            && t.cwd == cwd_text
             && t.model == model
+            && (mode.is_none() || t.mode == mode)
             && t.still_leads(msgs, check)
             && t.append(msgs).is_ok()
         {
@@ -675,28 +692,101 @@ fn save_now(id: &str, cwd: &Path, model: &str, msgs: &[Msg], check: Check) -> Re
         }
         // History changed, the file did, or the append failed part-way:
         // writing the whole file again puts every one of those right.
-        kept = Some((t.created_ms, t.name));
+        kept = Some((t.created_ms, t.name, t.mode));
     }
-    let _ = std::fs::create_dir_all(dir());
+    let _ = crate::config::private_dir(&dir());
+    let on_disk = read_info(&path).and_then(Result::ok);
+    // Unless another bwn has added messages this one never saw: writing
+    // this transcript over them would drop its turns. This one moves to a
+    // session of its own, and both keep what they have.
+    if let (Some(info), Some(known)) = (&on_disk, known(&path)) {
+        if info.msg_count > known {
+            let new = new_id();
+            moved(id, &new);
+            crate::report::notice(&format!(
+                "  another bwn is saving to this session — this one now saves to session {new}, so neither loses turns"
+            ));
+            return save_now(&new, cwd, model, msgs, check);
+        }
+    }
     // The file's own header wins: another process may have renamed the
     // session since this one last wrote it.
-    let before = match read_info(&path) {
-        Some(Ok(info)) => Some((info.created_ms, info.name)),
-        _ => kept,
+    let before = match on_disk {
+        Some(info) => Some((info.created_ms, info.name, info.mode)),
+        None => kept,
     };
-    let (created_ms, name) = before.unwrap_or_else(|| (now_ms(), None));
+    let (created_ms, name, old_mode) = before.unwrap_or_else(|| (now_ms(), None, None));
     let header = Header {
         schema_version: SCHEMA_VERSION,
         id: id.to_string(),
         title,
-        cwd: cwd.into_owned(),
+        cwd: cwd_text.into_owned(),
         model: model.to_string(),
         created_ms,
         name,
+        mode: mode.or(old_mode),
         updated_ms: now_ms(),
         messages: msgs.len(),
     };
     write_whole(&path, header, msgs).map(keep_tracked)
+}
+
+// How many messages this process knows each session file holds: what it
+// loaded or last wrote. A file holding more was added to by another bwn.
+static KNOWN: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+fn note_known(path: &Path, messages: usize) {
+    let mut all = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(p, _)| p != path);
+    if all.len() >= TRACKED_MAX * 4 {
+        all.remove(0);
+    }
+    all.push((path.to_path_buf(), messages));
+}
+
+fn known(path: &Path) -> Option<usize> {
+    let all = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().find(|(p, _)| p == path).map(|(_, n)| *n)
+}
+
+// Sessions this process moved off a file another bwn is writing.
+static MOVED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn moved(from: &str, to: &str) {
+    MOVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((from.to_string(), to.to_string()));
+    let mut c = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cur) = c.as_mut().filter(|cur| cur.id == from) {
+        cur.id = to.to_string();
+    }
+}
+
+/// The id `id` is saved under now: itself, unless another bwn was found
+/// writing the same session and this one moved to its own.
+pub fn saved_as(id: &str) -> String {
+    let all = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut id = id.to_string();
+    while let Some((_, to)) = all.iter().find(|(from, _)| *from == id) {
+        id = to.clone();
+    }
+    id
+}
+
+// The mode the interactive session is in, written into its header.
+static MODE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Records the mode session `id` is in; the next save writes it.
+pub fn note_mode(id: &str, mode: &str) {
+    *MODE.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), mode.to_string()));
+}
+
+fn noted_mode(id: &str) -> Option<String> {
+    let m = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    m.as_ref()
+        .filter(|(of, _)| saved_as(of) == id)
+        .map(|(_, mode)| mode.clone())
 }
 
 // Writes the whole file: to a temp file, flushed, then renamed over the old
@@ -712,7 +802,7 @@ fn write_whole(path: &Path, header: Header, msgs: &[Msg]) -> Result<Tracked, Str
     }
     // list() only picks up `.json` files, so the temp file is invisible
     // even if a crash leaves it behind.
-    crate::config::atomic_write(path, &text, crate::config::Perm::Default)
+    crate::config::atomic_write(path, &text, crate::config::Perm::Private)
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     let stamp = std::fs::metadata(path)
         .map(|m| Stamp::of(&m))
@@ -724,6 +814,7 @@ fn write_whole(path: &Path, header: Header, msgs: &[Msg]) -> Result<Tracked, Str
         model: header.model,
         created_ms: header.created_ms,
         name: header.name,
+        mode: header.mode,
         header_len: line.len() as u64,
         stamp,
         prints,
@@ -788,10 +879,11 @@ pub fn rename(id: &str, name: &str) -> Result<(), String> {
         model: s.model,
         created_ms: s.created_ms,
         name: (!name.is_empty()).then(|| name.chars().take(80).collect()),
+        mode: s.mode,
         updated_ms: s.updated_ms,
         messages: s.msgs.len(),
     };
-    write_whole(&path, header, &s.msgs).map(|_| ())
+    write_whole(&path, header, &s.msgs).map(|t| note_known(&t.path, t.prints.len()))
 }
 
 /// Deletes a saved session; returns it so the caller can say which.
@@ -845,6 +937,12 @@ fn parse_session(text: &str) -> Result<Session, String> {
             Err(e) => return Err(format!("line {}: {e}", i + 2)),
         }
     }
+    // A round is one write, the model's calls and then their results. Cut
+    // between the two, the calls are left with no results, and a provider
+    // refuses every later request that carries them.
+    if matches!(msgs.last(), Some(Msg::Assistant { calls, .. }) if !calls.is_empty()) {
+        msgs.pop();
+    }
     Ok(Session {
         schema_version: h.schema_version,
         id: h.id,
@@ -855,6 +953,7 @@ fn parse_session(text: &str) -> Result<Session, String> {
         updated_ms: h.updated_ms,
         msgs,
         name: h.name,
+        mode: h.mode,
     })
 }
 
@@ -865,7 +964,14 @@ pub fn load(id: &str) -> Option<Session> {
     let text = std::fs::read_to_string(&path).ok()?;
     count_read(text.len());
     match parse_session(&text) {
-        Ok(s) => Some(s),
+        Ok(s) => {
+            // As the header counts them, which is what a later save reads.
+            let counted = read_info(&path)
+                .and_then(Result::ok)
+                .map_or(s.msgs.len(), |i| i.msg_count);
+            note_known(&path, counted);
+            Some(s)
+        }
         Err(e) => {
             warn_corrupt(&path, &e);
             None
@@ -925,6 +1031,7 @@ fn read_info(path: &Path) -> Option<Result<SessionInfo, String>> {
             updated_ms: h.updated_ms,
             msg_count: h.messages,
             name: h.name,
+            mode: h.mode,
         }),
         None => serde_json::from_slice::<SessionInfo>(&buf).map_err(|e| e.to_string()),
     })
@@ -1148,6 +1255,27 @@ mod tests {
         std::env::remove_var("NEXUS_HOME");
         let _ = std::fs::remove_dir_all(&home);
         r
+    }
+
+    // A transcript holds what the model read; it is the owner's alone,
+    // whatever the folder above it allows, and stays so across appends.
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_and_its_folder_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_home(|| {
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let cwd = std::env::temp_dir();
+            let mut msgs = vec![Msg::User("one".into())];
+            assert!(save("private-t", &cwd, "m", &msgs));
+            assert_eq!(mode(&path("private-t")), 0o600);
+            assert_eq!(mode(&dir()), 0o700);
+            std::fs::set_permissions(path("private-t"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            msgs.push(Msg::User("two".into()));
+            assert!(save_round("private-t", &cwd, "m", &msgs));
+            assert_eq!(mode(&path("private-t")), 0o600);
+        });
     }
 
     #[test]
@@ -1404,6 +1532,7 @@ mod tests {
                 },
             ],
             name: Some("parser work".into()),
+            mode: None,
         };
         let md = to_markdown(&s);
         assert!(md.starts_with("# parser work\n"), "{md}");
@@ -1539,6 +1668,7 @@ mod tests {
             name: Some("n".into()),
             updated_ms: 9,
             messages: 3,
+            mode: None,
         };
         let line = header_line(&h).unwrap();
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1665,8 +1795,10 @@ mod tests {
             ] {
                 std::fs::write(path(id), &torn).unwrap();
                 let s = load(id).expect("the rest of the log loads");
+                // The cut record is the last round's results: its calls
+                // go with it.
                 let kept = if torn.len() < whole.len() {
-                    msgs.len() - 1
+                    msgs.len() - 2
                 } else {
                     msgs.len()
                 };
@@ -1691,7 +1823,7 @@ mod tests {
             std::fs::write(path(id), &torn[..torn.len() - 20]).unwrap();
             new_process(id);
             let mut resumed = load(id).unwrap().msgs;
-            assert_eq!(resumed.len(), msgs.len() - 1);
+            assert_eq!(resumed.len(), msgs.len() - 2);
             resumed.push(Msg::User("carry on".into()));
             assert!(save(id, cwd, "m", &resumed));
             assert_eq!(json(&load(id).unwrap().msgs), json(&resumed));
@@ -1760,9 +1892,9 @@ mod tests {
             assert_eq!(json(&load(id).unwrap().msgs), json(&msgs));
 
             // A rewind drops messages; a new model is a new header.
-            msgs.truncate(3);
+            msgs.truncate(4);
             assert!(save_round(id, cwd, "m", &msgs));
-            assert_eq!(load(id).unwrap().msgs.len(), 3);
+            assert_eq!(load(id).unwrap().msgs.len(), 4);
             assert!(save_round(id, cwd, "other-model", &msgs));
             assert_eq!(load(id).unwrap().model, "other-model");
             assert_eq!(list()[0].model, "other-model");
@@ -1808,12 +1940,13 @@ mod tests {
     }
 
     #[test]
-    fn two_runs_on_one_session_never_leave_half_a_record() {
+    fn two_runs_on_one_session_keep_their_own_turns() {
         with_home(|| {
             let id = "0000000000000025";
             let cwd = Path::new("/p");
             let base = vec![Msg::User("shared".into())];
             save(id, cwd, "m", &base);
+            set_current(id);
             // The first run's memory of the file, set aside while a second
             // run (which knows nothing) saves its own continuation.
             let first = take_tracked(&path(id)).unwrap();
@@ -1822,15 +1955,73 @@ mod tests {
             assert!(save(id, cwd, "m", &theirs));
             new_process(id);
             keep_tracked(first);
-            // The first run's next round: the file is not the one it left,
-            // so it writes its own view whole instead of appending.
+            // The first run's next round: the file holds turns it never
+            // saw, so it leaves them and saves under an id of its own.
             let mut ours = base.clone();
             ours.extend(round(0));
             assert!(save_round(id, cwd, "m", &ours));
-            assert_eq!(json(&load(id).unwrap().msgs), json(&ours));
-            for line in file(id).lines() {
+            assert_eq!(json(&load(id).unwrap().msgs), json(&theirs));
+            let mine = saved_as(id);
+            assert_ne!(mine, id);
+            assert_eq!(current().as_deref(), Some(mine.as_str()));
+            assert_eq!(json(&load(&mine).unwrap().msgs), json(&ours));
+            // Later saves under the old id follow it there, appended.
+            ours.extend(round(1));
+            assert!(save_round(id, cwd, "m", &ours));
+            assert_eq!(json(&load(&mine).unwrap().msgs), json(&ours));
+            assert_eq!(json(&load(id).unwrap().msgs), json(&theirs));
+            for line in file(id).lines().chain(file(&mine).lines()) {
                 serde_json::from_str::<serde_json::Value>(line).expect("every line is whole");
             }
+        });
+    }
+
+    #[test]
+    fn a_round_cut_between_calls_and_results_loads_without_the_calls() {
+        with_home(|| {
+            let id = "0000000000000031";
+            let cwd = Path::new("/p");
+            let mut msgs = vec![Msg::User("first".into())];
+            msgs.extend(round(0));
+            msgs.extend(round(1));
+            save(id, cwd, "m", &msgs);
+            // The last line, the second round's results, never landed.
+            let whole = file(id);
+            let cut = whole[..whole.len() - 1].rfind('\n').unwrap() + 1;
+            std::fs::write(path(id), &whole[..cut]).unwrap();
+            new_process(id);
+            let s = load(id).unwrap();
+            assert_eq!(json(&s.msgs), json(&msgs[..3]));
+        });
+    }
+
+    #[test]
+    fn the_mode_is_saved_and_survives_appends_and_a_rename() {
+        with_home(|| {
+            let id = "0000000000000032";
+            let cwd = Path::new("/p");
+            let mut msgs = vec![Msg::User("first".into())];
+            save(id, cwd, "m", &msgs);
+            assert_eq!(load(id).unwrap().mode, None);
+            note_mode(id, "build");
+            msgs.extend(round(0));
+            assert!(save_round(id, cwd, "m", &msgs));
+            assert_eq!(load(id).unwrap().mode.as_deref(), Some("build"));
+            let appended_to = inode(id);
+            msgs.extend(round(1));
+            assert!(save_round(id, cwd, "m", &msgs));
+            assert_eq!(inode(id), appended_to, "the same mode appends");
+            rename(id, "named").unwrap();
+            // Another session's save in this process does not take it.
+            save("0000000000000033", cwd, "m", &msgs);
+            assert_eq!(load("0000000000000033").unwrap().mode, None);
+            new_process(id);
+            *MODE.lock().unwrap() = None;
+            msgs.push(Msg::User("later".into()));
+            assert!(save(id, cwd, "m", &msgs));
+            let s = load(id).unwrap();
+            assert_eq!(s.mode.as_deref(), Some("build"));
+            assert_eq!(s.name.as_deref(), Some("named"));
         });
     }
 
@@ -1907,6 +2098,7 @@ mod tests {
                 name: None,
                 updated_ms: 2,
                 messages: 0,
+                mode: None,
             })
             .unwrap();
             std::fs::write(path("0000000000000040"), &line).unwrap();

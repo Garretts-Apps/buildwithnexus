@@ -104,7 +104,6 @@ Prefer small, verifiable edits. Read before you write. \
 When writing or editing files, provide the complete, fully working code. NEVER use placeholders (e.g. `// ... rest of code`). \
 BUILD mode means execute: for any concrete build/fix/create/change request, inspect the project and make the needed edits instead of replying with a capability statement. \
 When asked to build or create something, call tools to create the files on disk (write_file, edit_file, run_command) instead of pasting instructions or code blocks in chat — you are the builder. \
-For web applications, games, or interactive artifacts: NEVER create primitive placeholder dots or fake physics when actual mechanics/physics are requested. Use real, frame-rate independent physics (exponential dt-decay for friction), curated dark-mode color palettes, modern typography, glassmorphism, responsive canvas scaling, and complete touch/keyboard controls. \
 For local web apps that require a dev server, use start_server, wait_for_url, inspect read_server_log if readiness fails, then open_browser when useful. \
 If a path or file is missing, use discovery tools before asking the user. \
 DO NOT ask the user for permission, themes, or choices unless absolutely necessary. If the user leaves something open-ended (e.g. 'pick a theme' or 'make it cool'), MAKE A REASONABLE DECISION and proceed immediately. \
@@ -116,8 +115,8 @@ IMPORTANT — tool discipline:\n\
 • Before using run_command to install anything (npm install, pip install, cargo add, brew install, \
 apt install, etc.), FIRST check whether an existing package or built-in tool can do the job. \
 Look at package.json / Cargo.toml / requirements.txt / pyproject.toml to see what is already available. \
-Use run_command with grep/find/jq/awk/sed/git/curl/which before reaching for new installs.\n\
-• fetch_url is built-in — do NOT install curl/wget just to make an HTTP request.\n\
+Use run_command with grep/find/jq/awk/sed/git/which before reaching for new installs.\n\
+• fetch_url is built-in — use it for HTTP requests instead of curl or wget.\n\
 • read_file / list_dir / edit_file are built-in — do NOT install file-management packages for basic I/O.\n\
 • If a system tool is already present (check with `which <tool>` or `command -v <tool>`) prefer it \
 over installing an alternative.",
@@ -176,7 +175,7 @@ fn tool_manifest() -> String {
 Aliases are supported: bash/read/write/edit/patch/glob/grep/list/task/todowrite/todoread/webfetch/websearch/skill/question. \
 Use built-ins before installing anything. Use list_tree/find_paths/grep_files before guessing paths; use find_paths kind=`dir` for folders. \
 Use start_server/list_servers/wait_for_url/read_server_log/stop_server for long-running local dev servers, and open_browser for local URLs or generated HTML. \
-For generated/edited code, HTML, or file contents, call write_file/edit_file/Artifact; never paste code as plain markdown."
+For generated/edited code, HTML, or file contents, call write_file/edit_file/Artifact instead of pasting the code as markdown. When the user asks to see a snippet or an example, show it in the reply."
         .to_string()
 }
 
@@ -189,8 +188,8 @@ Emit short operational `<think>...</think>` notes before tool calls, recovery de
 fn discovery_policy() -> String {
     "[Filesystem discovery policy]\n\
 Do not invent placeholder paths. If a path is vague or a read/list fails, search with list_tree/find_paths/find_files/grep_files before asking. \
-For folders use find_paths kind=`dir`. For user files/projects, search likely roots such as ~, ~/Documents, ~/Desktop, ~/Downloads, ~/Projects, ~/repos, then bounded parent directories. \
-Only ask for a path after bounded discovery fails or the search would be too broad/sensitive."
+For folders use find_paths kind=`dir`. Search the workspace and the folders added to this session; for anything outside them, ask for the path instead of searching the home folder. \
+Only ask for a path inside the workspace after bounded discovery fails."
         .to_string()
 }
 
@@ -209,57 +208,89 @@ Use /trace to inspect evidence of skill loading, tool calls, hooks, and subagent
     )
 }
 
-fn env_snapshot() -> String {
-    // Probe a fixed list of common tools so the model knows what's available.
-    // We run everything in parallel-ish with short timeouts via sequential calls —
-    // the total overhead is ~10ms on a modern machine.
-    let probes: &[(&str, &str)] = &[
-        ("node", "node --version"),
-        ("npm", "npm --version"),
-        ("npx", "npx --version"),
-        ("python3", "python3 --version"),
-        ("pip3", "pip3 --version"),
-        ("cargo", "cargo --version"),
-        ("rustc", "rustc --version"),
-        ("git", "git --version"),
-        ("docker", "docker --version"),
-        ("jq", "jq --version"),
-        ("rg", "rg --version"),
-        ("gh", "gh --version"),
-        ("bun", "bun --version"),
-        ("deno", "deno --version"),
-        ("go", "go version"),
-        ("ruby", "ruby --version"),
-        ("java", "java --version"),
-    ];
+// Which common tools are on PATH, for the model. Probed once per process,
+// side by side, each given PROBE_TIMEOUT: a shim that hangs costs that long
+// once and is left out, and a mode switch asks nothing again.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-    use std::process::Command;
-    let mut found: Vec<String> = Vec::new();
-    for (label, cmd) in probes {
-        let parts: Vec<&str> = cmd.splitn(2, ' ').collect();
-        let bin = parts[0];
-        let arg = parts.get(1).copied().unwrap_or("--version");
-        let ok = Command::new(bin)
-            .arg(arg)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .map(|o| {
-                let txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                let txt = if txt.is_empty() {
-                    String::from_utf8_lossy(&o.stderr).trim().to_string()
-                } else {
-                    txt
-                };
-                txt.lines().next().unwrap_or("").to_string()
+fn env_snapshot() -> String {
+    static SNAPSHOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SNAPSHOT
+        .get_or_init(|| {
+            let probes: &[(&str, &str, &str)] = &[
+                ("node", "node", "--version"),
+                ("npm", "npm", "--version"),
+                ("npx", "npx", "--version"),
+                ("python3", "python3", "--version"),
+                ("pip3", "pip3", "--version"),
+                ("cargo", "cargo", "--version"),
+                ("rustc", "rustc", "--version"),
+                ("git", "git", "--version"),
+                ("docker", "docker", "--version"),
+                ("jq", "jq", "--version"),
+                ("rg", "rg", "--version"),
+                ("gh", "gh", "--version"),
+                ("bun", "bun", "--version"),
+                ("deno", "deno", "--version"),
+                ("go", "go", "version"),
+                ("ruby", "ruby", "--version"),
+                ("java", "java", "--version"),
+            ];
+            probe_versions(probes, PROBE_TIMEOUT)
+        })
+        .clone()
+}
+
+fn probe_versions(probes: &[(&str, &str, &str)], timeout: std::time::Duration) -> String {
+    let found: Vec<Option<String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = probes
+            .iter()
+            .map(|(label, bin, arg)| {
+                s.spawn(move || probe_version(bin, arg, timeout).map(|v| format!("• {label}: {v}")))
             })
-            .ok()
-            .filter(|v| !v.is_empty());
-        if let Some(ver) = ok {
-            found.push(format!("• {label}: {ver}"));
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    });
+    found.into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
+fn probe_version(bin: &str, arg: &str, timeout: std::time::Duration) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(bin)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
     }
-    found.join("\n")
+    let out = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let text = if text.is_empty() {
+        String::from_utf8_lossy(&out.stderr).trim().to_string()
+    } else {
+        text
+    };
+    text.lines()
+        .next()
+        .map(str::to_string)
+        .filter(|v| !v.is_empty())
 }
 
 // "Allow this session" answers, keyed by project so an approval given in one
@@ -493,7 +524,7 @@ fn confirm_one_change(
 fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
     let why = crate::sandbox::backend_error().unwrap_or("no backend");
     let label = format!(
-        "run commands unconfined for the rest of this session (no sandbox backend works here: {why})"
+        "run commands, hooks and MCP servers unconfined for the rest of this session (no sandbox backend works here: {why})"
     );
     ONE_CHANGE.with(|o| o.set(true));
     SESSION_EXCEPTION.with(|o| o.set(true));
@@ -523,7 +554,7 @@ fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 report::notice(
-                    "  commands are refused: no sandbox backend works here. To run them unconfined, answer yes when asked, or start with --sandbox off.",
+                    "  commands, hooks and MCP servers are refused: no sandbox backend works here. To run them unconfined, answer yes when asked, or start with --sandbox off.",
                 );
             }
             Some(format!(
@@ -531,6 +562,36 @@ fn ask_unconfined_exception(perm: Permission, cwd: &Path) -> Option<String> {
             ))
         }
     }
+}
+
+/// D1 for extensions: hooks and stdio MCP servers wait for the same answer
+/// commands do. Asked once, before the first of them would start, and only
+/// when some are configured to start inside the sandbox; with no one to ask
+/// they stay refused, as commands do.
+pub fn ask_exception_for_extensions(perm: Permission, cwd: &Path) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !crate::sandbox::needs_exception() || !extensions_wait_for_the_sandbox() {
+        return;
+    }
+    if ASKED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = ask_unconfined_exception(perm, cwd);
+}
+
+// Whether a hook or a stdio MCP server is set to start inside the sandbox.
+fn extensions_wait_for_the_sandbox() -> bool {
+    let (hooks, hooks_outside) = crate::hooks::sandbox_summary();
+    if hooks > hooks_outside.len() {
+        return true;
+    }
+    crate::config::load_settings().is_some_and(|s| {
+        s.mcp_servers.values().any(|v| {
+            v.get("url").is_none()
+                && v.get("enabled").and_then(|b| b.as_bool()) != Some(false)
+                && v.get("sandbox").and_then(|b| b.as_bool()) != Some(false)
+        })
+    })
 }
 
 fn confirm_call_auto_allows(
@@ -616,6 +677,13 @@ fn needs_you(kind: &str, what: &str) {
 
 // The gate is about to ask about this call: PermissionRequest hooks may
 // answer first (allow, deny, or ask as usual), then the prompt.
+thread_local! {
+    // Set around the gate for a call that will be refused whatever a person
+    // answers: the question is skipped and this is returned in its place.
+    static REFUSED_UNASKED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn confirm_call(
     name: &str,
     input: &serde_json::Value,
@@ -623,6 +691,9 @@ fn confirm_call(
     tool_key: &str,
     cwd: &Path,
 ) -> Option<String> {
+    if let Some(why) = REFUSED_UNASKED.with(|r| r.borrow().clone()) {
+        return Some(why);
+    }
     // PermissionRequest hooks and the person can change the project's files:
     // trust is worked out afresh from here on.
     hooks::suspend_trust_memo();
@@ -794,7 +865,7 @@ fn confirm_with(
     label: &str,
     tool_key: &str,
     cwd: &Path,
-    ask: impl FnOnce(&str) -> Option<String>,
+    mut ask: impl FnMut(&str) -> Option<String>,
 ) -> Option<String> {
     needs_you(
         "permission_prompt",
@@ -835,51 +906,60 @@ fn confirm_with(
         )));
     }
     let q = format!("  {} ", tui::accent("ASK"));
-    let Some(ans) = ask(&q) else {
-        // Esc or Ctrl+C: refuse this call and stop the turn, instead of
-        // handing the refusal back to the model to try something else.
-        stop_turn();
-        return Some(STOPPED_BY_USER.into());
-    };
-    let trimmed = ans.trim();
-    let lower = trimmed.to_lowercase();
-    if matches!(lower.as_str(), "y" | "yes")
-        || (one_change && matches!(lower.as_str(), "s" | "session" | "a" | "always"))
-    {
-        None
-    } else if matches!(lower.as_str(), "s" | "session") {
-        add_session_allowed_tool(cwd, tool_key);
-        if !tool_key.is_empty() {
-            tui::line(&tui::green(&format!(
-                "  ✓ allowed for this session: {shown_key}"
-            )));
-        }
-        None
-    } else if matches!(lower.as_str(), "a" | "always") {
-        add_session_allowed_tool(cwd, tool_key);
-        // Scoped to this project (user settings `project_allowed`), so one
-        // `a` on write_file here never silences the gate elsewhere.
-        crate::config::add_project_allowed(cwd, tool_key);
-        if !tool_key.is_empty() {
-            tui::line(&tui::green(&format!(
+    loop {
+        let Some(ans) = ask(&q) else {
+            // Esc or Ctrl+C: refuse this call and stop the turn, instead of
+            // handing the refusal back to the model to try something else.
+            stop_turn();
+            return Some(STOPPED_BY_USER.into());
+        };
+        let trimmed = ans.trim();
+        let lower = trimmed.to_lowercase();
+        return if matches!(lower.as_str(), "y" | "yes")
+            || (one_change && matches!(lower.as_str(), "s" | "session" | "a" | "always"))
+        {
+            None
+        } else if matches!(lower.as_str(), "s" | "session") {
+            add_session_allowed_tool(cwd, tool_key);
+            if !tool_key.is_empty() {
+                tui::line(&tui::green(&format!(
+                    "  ✓ allowed for this session: {shown_key}"
+                )));
+            }
+            None
+        } else if matches!(lower.as_str(), "a" | "always") {
+            add_session_allowed_tool(cwd, tool_key);
+            // Scoped to this project (user settings `project_allowed`), so one
+            // `a` on write_file here never silences the gate elsewhere.
+            crate::config::add_project_allowed(cwd, tool_key);
+            if !tool_key.is_empty() {
+                tui::line(&tui::green(&format!(
                 "  ✓ always allowed in this project: {shown_key} — /permissions to review or remove"
             )));
-        }
-        None
-    } else if lower.starts_with("d ")
-        || lower.starts_with("deny ")
-        || lower.starts_with("n ")
-        || lower.starts_with("no ")
-    {
-        let idx = trimmed.find(' ').unwrap_or(0);
-        let feedback = trimmed[idx..].trim();
-        if feedback.is_empty() {
+            }
+            None
+        } else if lower.starts_with("d ")
+            || lower.starts_with("deny ")
+            || lower.starts_with("n ")
+            || lower.starts_with("no ")
+        {
+            let idx = trimmed.find(' ').unwrap_or(0);
+            let feedback = trimmed[idx..].trim();
+            if feedback.is_empty() {
+                Some("denied by user".into())
+            } else {
+                Some(format!("denied by user with feedback: {feedback}"))
+            }
+        } else if matches!(lower.as_str(), "" | "n" | "no" | "d" | "deny") {
             Some("denied by user".into())
         } else {
-            Some(format!("denied by user with feedback: {feedback}"))
-        }
-    } else {
-        Some("denied by user".into())
+            // Anything else is a slip (a prompt typed too early, a stray key),
+            // not a refusal: nothing ran, so ask again.
+            tui::line(&tui::yellow(
+                "  not an answer: y, n, s, a or d (d <reason> tells the model why)",
+            ));
+            continue;
+        };
     }
 }
 
@@ -1116,15 +1196,22 @@ fn auto_asks(
         // A call that changes paths without being a command: a file tool's
         // write, move or removal.
         let edit = any_cmd.is_none() && tools::is_mutating_call(name, input);
-        let protected = (edit
+        let named = (edit
             && tools::touched_paths(name, input, cwd)
                 .iter()
                 .any(|p| tools::is_protected_path(p, cwd)))
-            || (command
-                && any_cmd.is_some_and(|c| tools::command_may_touch_protected_path(c, cwd)));
-        if protected {
+            || (command && any_cmd.is_some_and(|c| tools::command_names_protected_path(c, cwd)));
+        if named {
             return Some(format!(
                 "auto mode asks: this changes a CI, hook or policy file, and this session read text through {tool} that could carry a planted instruction"
+            ));
+        }
+        // Nothing protected is named, but the command runs code or expands
+        // names that cannot be read ahead of it. The reason says that, so
+        // the decision log does not record a change that may never happen.
+        if command && any_cmd.is_some_and(|c| tools::command_may_touch_protected_path(c, cwd)) {
+            return Some(format!(
+                "auto mode asks: this command runs code or expands names bwn cannot read ahead, so it could change a CI, hook or policy file, and this session read text through {tool} that could carry a planted instruction"
             ));
         }
     }
@@ -2786,21 +2873,17 @@ fn build_turn(
                 }
                 // A context-overflow rejection is recoverable: force-compact the
                 // transcript and retry once instead of dying.
-                if !st.forced_compact_retry
-                    && (lower.contains("prompt is too long") || lower.contains("context length"))
-                {
+                if !st.forced_compact_retry && provider::context_overflow(&lower) {
                     st.forced_compact_retry = true;
-                    // Compaction keeps the system prompt and the newest
-                    // message: with nothing in between to shrink, the same
-                    // request would only be sent again.
-                    if msgs.len() > 2 {
-                        hooks::pre_compact("auto", "", cwd);
-                        report::notice("  ⟳ context overflow — force-compacting and retrying…");
-                        let taken = std::mem::take(msgs);
-                        *msgs = compact_within(taken, compaction_budget(p), |middle| {
-                            model_summary(p, middle)
-                        });
-                        tokens.reset();
+                    hooks::pre_compact("auto", "", cwd);
+                    report::notice("  ⟳ context overflow — force-compacting and retrying…");
+                    let smaller = shrink_after_overflow(msgs, compaction_budget(p), |middle| {
+                        model_summary(p, middle)
+                    });
+                    tokens.reset();
+                    // With nothing made smaller the same request would only
+                    // be refused again.
+                    if smaller {
                         continue;
                     }
                 }
@@ -3060,6 +3143,18 @@ fn build_turn(
             // blocked one for it.
             let counted =
                 !reviewing && !(off_surface.is_some() && GATE_REVIEWING.load(Ordering::Relaxed));
+            // An edit of a file the model has not read is refused below,
+            // whatever a person answers: the gate still applies its rules
+            // and refusals, but does not ask them to approve it first.
+            let unread = tools::edit_tracking_path(&call.name, &call_input, cwd)
+                .filter(|p| p.exists() && !st.read_paths.contains(p))
+                .map(|p| {
+                    format!(
+                        "read('{}') required before editing or deleting existing file. Read the file first, then retry.",
+                        p.display()
+                    )
+                });
+            REFUSED_UNASKED.with(|r| r.replace(unread.clone()));
             let mut checks_unapproved = false;
             let reason = off_surface.or_else(|| {
                 if call.name != "check_work" {
@@ -3069,6 +3164,9 @@ fn build_turn(
                 checks_unapproved = no_terminal;
                 Some(r)
             });
+            REFUSED_UNASKED.with(|r| r.take());
+            // The question that was not asked is not a refusal by anyone.
+            let reason = reason.filter(|r| unread.as_ref() != Some(r));
             let reason = reason.map(|r| {
                 let r = if reviewing {
                     phase_readonly_reason(r, REVIEW_READONLY)
@@ -3141,31 +3239,25 @@ fn build_turn(
             }
 
             // Require the model to read a file before overwriting or patching it.
-            if let Some(p) = tools::edit_tracking_path(&call.name, &call_input, cwd) {
-                if p.exists() && !st.read_paths.contains(&p) {
-                    let msg = format!(
-                        "read('{}') required before editing or deleting existing file. Read the file first, then retry.",
-                        p.display()
-                    );
-                    report::tool_denied(&msg);
-                    note_loop_result(
-                        &mut st.loop_guard,
-                        &call.name,
-                        &call_input,
-                        &msg,
-                        true,
-                        &mut round.loop_nudge,
-                        &mut round.loop_stop,
-                    );
-                    results.push(ToolResult {
-                        id: call.id.clone(),
-                        content: msg,
-                        is_error: true,
-                        images: Vec::new(),
-                        source: None,
-                    });
-                    continue;
-                }
+            if let Some(msg) = unread {
+                report::tool_denied(&msg);
+                note_loop_result(
+                    &mut st.loop_guard,
+                    &call.name,
+                    &call_input,
+                    &msg,
+                    true,
+                    &mut round.loop_nudge,
+                    &mut round.loop_stop,
+                );
+                results.push(ToolResult {
+                    id: call.id.clone(),
+                    content: msg,
+                    is_error: true,
+                    images: Vec::new(),
+                    source: None,
+                });
+                continue;
             }
 
             if queueable && may_run_beside_others(&call.name, &call_input) {
@@ -3263,7 +3355,7 @@ fn build_turn(
         }
 
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));
@@ -3488,8 +3580,13 @@ fn build_turn(
             };
             if depth == 0 {
                 let verifier = crate::verifier::Verifier::new(&cwd.to_string_lossy());
+                // What makes the run's outcome "approval_blocked".
+                let refused = blocked_without_terminal().len().max(usize::from(
+                    stopped_short_outcome() == Some(Outcome::ApprovalBlocked),
+                ));
                 let ctx = crate::verifier::VerificationContext {
                     task_description: task.to_string(),
+                    refused_actions: refused,
                     changed_files: st.changed_files.clone(),
                     tool_calls: st.tool_records.clone(),
                     tests_passed: st.check_work_passed,
@@ -3524,6 +3621,10 @@ fn build_turn(
                     &crate::verifier::Verifier::format_report_json(&rep),
                 );
                 match rep.status {
+                    // Refused actions are not rule violations the model can
+                    // address: the run ends as blocked, which it already is.
+                    crate::verifier::VerificationStatus::Blocked
+                        if refused > 0 && rep.rule_violations.is_empty() => {}
                     // Failing checks had their own rounds above; more from
                     // the verifier would only repeat them.
                     crate::verifier::VerificationStatus::Blocked

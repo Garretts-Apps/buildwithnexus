@@ -228,7 +228,7 @@ pub fn defs(include_subagent: bool) -> Vec<ToolDef> {
         },
         ToolDef { name: "list_python_tools", description: "List Python tool scripts in .buildwithnexus/tools and $NEXUS_HOME/tools. Python tools read JSON on stdin and print text or JSON.",
             schema: json!({"type":"object","properties":{}}) },
-        ToolDef { name: "python_tool", description: "Run a Python tool script with JSON input on stdin. Use for specialized local tools that are easier to maintain outside Rust.",
+        ToolDef { name: "python_tool", description: "Run a Python tool script from .buildwithnexus/tools or $NEXUS_HOME/tools (see list_python_tools) with JSON input on stdin. Other scripts run with run_command.",
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"input":{"type":"object"}},"required":["path"]}) },
         ToolDef { name: "read_file", description: "Read a UTF-8 text file and return its contents. Optional start_line/end_line return a bounded line range. A PNG, JPEG, GIF or WebP picture comes back as an image you can look at; a PDF as its text. Works anywhere on the filesystem and expands `~`.",
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["path"]}) },
@@ -2074,7 +2074,47 @@ fn write_text(path: &Path, contents: &str) -> std::io::Result<()> {
 // replace-by-rename would silently strip an executable bit from a script
 // the agent edits.
 fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    crate::config::atomic_write(path, contents.as_ref(), crate::config::Perm::KeepExisting)
+    let confined = CONFINED_TO.with(|c| c.borrow().clone());
+    crate::config::atomic_write_checked(
+        path,
+        contents.as_ref(),
+        crate::config::Perm::KeepExisting,
+        |real| match &confined {
+            Some(cwd) if escapes_roots(real, cwd) => Err(std::io::Error::other(format!(
+                "{} now resolves outside the working folders ({}); nothing was written",
+                path.display(),
+                real.display()
+            ))),
+            _ => Ok(()),
+        },
+    )
+}
+
+thread_local! {
+    // The working folder a confined file tool is running in. Its writes are
+    // checked again against where they really land, at the moment the folder
+    // is opened: the check in run_tool reads the path earlier, and a command
+    // still running in the workspace could swap a folder for a link between
+    // the two.
+    static CONFINED_TO: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct Confined(Option<PathBuf>);
+
+impl Confined {
+    fn enter(name: &str, input: &Value, cwd: &Path) -> Self {
+        let on = is_mutating_call(name, input) && table::lookup(name).is_some_and(|s| s.confined);
+        let next = on.then(|| cwd.to_path_buf());
+        Confined(CONFINED_TO.with(|c| c.replace(next)))
+    }
+}
+
+impl Drop for Confined {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        CONFINED_TO.with(|c| *c.borrow_mut() = before);
+    }
 }
 
 pub(crate) fn resolve(cwd: &Path, p: &str) -> PathBuf {
@@ -2161,6 +2201,34 @@ fn git_top(cwd: &Path) -> PathBuf {
         .find(|d| crate::config::is_git_marker(&d.join(".git")))
         .unwrap_or(cwd)
         .to_path_buf()
+}
+
+// `git apply` with the patch on stdin; `check` only tests that it applies.
+fn git_apply(cwd: &Path, patch: &str, check: bool) -> Result<(), String> {
+    let mut args = vec!["apply", "--whitespace=nowarn"];
+    if check {
+        args.push("--check");
+    }
+    args.push("-");
+    let mut child = Command::new("git")
+        .args(&args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn git apply: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, patch.as_bytes());
+    }
+    match child.wait_with_output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "patch failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        )),
+        Err(e) => Err(format!("failed to wait for git apply: {e}")),
+    }
 }
 
 /// The files a unified diff names, as `git apply` reads them: both sides of
@@ -4465,22 +4533,37 @@ fn python_tool_dirs(cwd: &Path) -> Vec<PathBuf> {
     ]
 }
 
-fn find_python_tool(cwd: &Path, raw: &str) -> PathBuf {
-    let direct = resolve(cwd, raw);
-    if direct.exists() || raw.contains('/') || raw.contains('\\') {
-        return direct;
-    }
-    for dir in python_tool_dirs(cwd) {
-        let plain = dir.join(raw);
-        if plain.exists() {
-            return plain;
+// A tool is a script in one of the tools folders, by name (with or without
+// `.py`) or by a path that leads into one of them. Any other script is the
+// model running code of its choosing, which is what run_command is for.
+fn find_python_tool(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    let dirs = python_tool_dirs(cwd);
+    let inside = |p: &Path| {
+        let real = canonicalize_lenient(p);
+        dirs.iter()
+            .any(|d| real.starts_with(canonicalize_lenient(d)))
+    };
+    if raw.contains('/') || raw.contains('\\') {
+        let direct = resolve(cwd, raw);
+        if inside(&direct) {
+            return Ok(direct);
         }
-        let py = dir.join(format!("{raw}.py"));
-        if py.exists() {
-            return py;
+    } else {
+        for dir in &dirs {
+            for candidate in [dir.join(raw), dir.join(format!("{raw}.py"))] {
+                if candidate.is_file() && inside(&candidate) {
+                    return Ok(candidate);
+                }
+            }
         }
     }
-    direct
+    Err(format!(
+        "python_tool runs only the scripts in {} (list_python_tools shows them); `{raw}` is not one. Run any other script with run_command.",
+        dirs.iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    ))
 }
 
 // `python3` on a stock Windows install is a Microsoft Store alias that opens
@@ -7321,6 +7404,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             cwd.display()
         ));
     }
+    let _confined = Confined::enter(name, input, cwd);
     let _fetch_policy = network_host(name, input).map(|_| FetchPolicy::set(cwd));
     // The table's row, else an MCP tool, else unknown. The match is
     // exhaustive over table::Tool, so every row has a handler.
@@ -7567,10 +7651,11 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
                     p.display()
                 ));
             }
+            let made_dir = checkpoint::missing_root(&p);
             if let Some(dir) = p.parent() {
                 let _ = fs::create_dir_all(dir);
             }
-            checkpoint::record(cwd, &p, "write_file");
+            checkpoint::record_new(cwd, &p, "write_file", made_dir);
             let prior = read_text(&p).unwrap_or_default();
             match write_text(&p, content) {
                 Ok(_) => {
@@ -7700,27 +7785,20 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             if patch.trim().is_empty() {
                 return err("patch is required");
             }
-            let mut child = match Command::new("git")
-                .args(["apply", "--whitespace=nowarn", "-"])
-                .current_dir(cwd)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => return err(format!("failed to spawn git apply: {e}")),
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = std::io::Write::write_all(&mut stdin, patch.as_bytes());
+            // Each file the patch names, as it is now, so /undo covers a
+            // patch like any other edit. Recorded only once the patch is
+            // known to apply: a refused patch changes nothing.
+            if let Err(e) = git_apply(cwd, patch, true) {
+                return err(e);
             }
-            match child.wait_with_output() {
-                Ok(o) if o.status.success() => ok("patch applied"),
-                Ok(o) => {
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    err(format!("patch failed: {stderr}"))
-                }
-                Err(e) => err(format!("failed to wait for git apply: {e}")),
+            for rel in patch_files(patch) {
+                let p = resolve(cwd, &rel);
+                let made_dir = checkpoint::missing_root(&p);
+                checkpoint::record_new(cwd, &p, "apply_patch", made_dir);
+            }
+            match git_apply(cwd, patch, false) {
+                Ok(()) => ok("patch applied"),
+                Err(e) => err(e),
             }
         }
         T::CreateDir => {
@@ -7742,10 +7820,11 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             }
             let from = resolve(cwd, from_str);
             let to = resolve(cwd, to_str);
+            let made_dir = checkpoint::missing_root(&to);
             if let Some(parent) = to.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            checkpoint::record(cwd, &from, "move_path");
+            checkpoint::record_move(cwd, &from, &to, made_dir);
             match fs::rename(&from, &to) {
                 Ok(_) => ok(format!("moved {} -> {}", from.display(), to.display())),
                 Err(e) => err(format!(
@@ -7930,7 +8009,10 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             if raw.is_empty() {
                 return err("path is required");
             }
-            let path = find_python_tool(cwd, raw);
+            let path = match find_python_tool(cwd, raw) {
+                Ok(p) => p,
+                Err(e) => return err(e),
+            };
             let payload = input.get("input").cloned().unwrap_or_else(|| json!({}));
             let command = match python_tool_command(crate::sandbox::mode(), &path, cwd) {
                 Ok(c) => c,
@@ -8097,6 +8179,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
                 dependencies_changed: vec![],
                 tests_passed: None,
                 security_checks_passed: false,
+                refused_actions: 0,
             };
             let report = verifier.verify(&ctx);
             ok(crate::verifier::Verifier::format_report(&report))

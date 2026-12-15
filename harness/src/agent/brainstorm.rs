@@ -302,7 +302,7 @@ pub(super) fn brainstorm_reply(
             });
         }
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));
@@ -373,6 +373,28 @@ pub fn run_chat_turn(
         msgs.push(Msg::System(format!("{CHAT_CONTRACT}\n\n{prefix}")));
     }
     msgs.push(user_msg(question.to_string(), images));
+    let r = chat_turn(p, perm, readonly, cwd, question, msgs);
+    turn_done(cwd);
+    crate::session::save(sid, cwd, &p.model, msgs);
+    match r {
+        Err(e) if interrupted_turn(&e) => Ok(()),
+        r => r,
+    }
+}
+
+// The reply to a conversational message and whatever a Stop hook asks for
+// after it. In a mode that can write this is a turn bare /undo reverts,
+// like a task; a read-only one leaves the folder's last turn alone.
+pub(super) fn chat_turn(
+    p: &Provider,
+    perm: Permission,
+    readonly: Option<&'static str>,
+    cwd: &Path,
+    question: &str,
+    msgs: &mut Vec<Msg>,
+) -> Result<(), String> {
+    let undoable =
+        (perm != Permission::ReadOnly).then(|| checkpoint::begin_chat_turn(cwd, question));
     let r = chat_reply(p, perm, readonly, cwd, question, msgs);
     if r.is_err() {
         drop_refused_message(p, msgs);
@@ -392,12 +414,10 @@ pub fn run_chat_turn(
         },
     )
     .map(|_| ());
-    turn_done(cwd);
-    crate::session::save(sid, cwd, &p.model, msgs);
-    match r {
-        Err(e) if interrupted_turn(&e) => Ok(()),
-        r => r,
+    if let Some(turn) = undoable {
+        checkpoint::end_chat_turn(cwd, turn);
     }
+    r
 }
 
 /// `/ask`: answers a side question with the conversation as context,
@@ -620,7 +640,7 @@ pub(super) fn chat_rounds(
         }
 
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));

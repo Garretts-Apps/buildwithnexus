@@ -2139,9 +2139,10 @@ fn status_lines() -> Vec<String> {
         ];
         // An unloadable settings file hides every server; say so rather
         // than claiming none exist.
-        if config::load_settings().is_none() {
+        let load = config::load_settings_diag();
+        if load.settings.is_none() && load.any_present {
             lines.push(
-                "settings could not be loaded, so mcp_servers was ignored — run `buildwithnexus doctor`"
+                "settings could not be loaded, so mcp_servers was ignored — run `bwn doctor`"
                     .into(),
             );
         }

@@ -324,6 +324,7 @@ fn resume_rows_name_age_messages_and_folder() {
         updated_ms: 0,
         msg_count: 0,
         name: None,
+        mode: None,
     };
     let all = [
         mk("fix the parser", "/work/api"),
@@ -2154,4 +2155,78 @@ fn invariant_ih1_cloud_credential_variables_never_reach_commands() {
         assert!(stripped.iter().any(|s| s == n), "{n} reaches commands");
     }
     assert!(sandbox::credential_env(["PATH".to_string()], &[]).is_empty());
+}
+
+#[test]
+fn help_names_the_broken_pipe_exit_code() {
+    let help = usage_text();
+    let codes = help.split("EXIT CODES").nth(1).unwrap();
+    assert!(codes.contains(&format!("{EXIT_BROKEN_PIPE} ")), "{codes}");
+}
+
+fn cli(args: &[&str]) -> Result<(CliOptions, Vec<String>), String> {
+    parse_cli_options(args.iter().map(|a| a.to_string()).collect())
+}
+
+#[test]
+fn options_stop_where_a_bare_task_starts_but_not_after_a_command() {
+    // A task typed without quotes keeps its words, flags included.
+    let (opts, rest) = cli(&["explain", "what", "--model", "big", "does"]).unwrap();
+    assert_eq!(rest, ["explain", "what", "--model", "big", "does"]);
+    assert!(opts.model.is_none() && opts.unknown_flags.is_empty());
+    // Options before the task, and after a command, still count.
+    let (opts, rest) = cli(&["--model", "big", "explain", "this"]).unwrap();
+    assert_eq!((opts.model.as_deref(), rest.len()), (Some("big"), 2));
+    let (opts, rest) = cli(&["run", "fix it", "--model", "big", "--json"]).unwrap();
+    assert_eq!(rest, ["run", "fix it"]);
+    assert!(opts.json && opts.model.as_deref() == Some("big"));
+}
+
+#[test]
+fn a_prompt_may_start_with_a_dash_and_a_negative_budget_is_named_as_such() {
+    let (opts, _) = cli(&["--prompt", "- fix the list"]).unwrap();
+    assert_eq!(opts.prompt.as_deref(), Some("- fix the list"));
+    let e = cli(&["--max-budget-usd", "-5", "run", "x"]).unwrap_err();
+    assert!(e.contains("positive dollar amount"), "{e}");
+    // Another option is still not a value.
+    assert!(cli(&["--model", "--json"])
+        .unwrap_err()
+        .contains("requires a value"));
+}
+
+#[test]
+fn a_lone_near_miss_of_a_command_is_a_typo_and_other_words_are_tasks() {
+    assert_eq!(near_subcommand("docter"), Some("doctor"));
+    assert_eq!(near_subcommand("sesions"), Some("sessions"));
+    assert_eq!(near_subcommand("udpate"), Some("update"));
+    for task in [
+        "bogus", "explain", "fix", "doctor", "refactor", "hello", "test",
+    ] {
+        assert_eq!(near_subcommand(task), None, "{task}");
+    }
+}
+
+#[test]
+fn each_command_has_its_own_help() {
+    let doctor = subcommand_usage("doctor").unwrap();
+    assert!(
+        doctor.contains("diagnose setup") && !doctor.contains("sessions"),
+        "{doctor}"
+    );
+    let run = subcommand_usage("run").unwrap();
+    assert!(
+        run.contains("run <task>") && run.contains("piped text"),
+        "{run}"
+    );
+    assert!(subcommand_usage("sessions").unwrap().lines().count() >= 6);
+    assert!(subcommand_usage("setup").unwrap().contains("init"));
+    assert!(subcommand_usage("explain").is_none());
+}
+
+#[test]
+fn a_run_time_reads_as_a_person_would_say_it() {
+    use std::time::Duration;
+    assert_eq!(took(Duration::from_micros(288_150)), "288ms");
+    assert_eq!(took(Duration::from_millis(4_230)), "4.2s");
+    assert_eq!(took(Duration::from_secs(187)), "3m 07s");
 }

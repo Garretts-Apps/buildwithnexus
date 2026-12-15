@@ -49,17 +49,21 @@ pub fn run() -> Option<Settings> {
     } else {
         tui::green(&found)
     });
-    loop {
-        let pick = pick_provider(!ollama_models.is_empty())?;
+    let done = loop {
+        let Some(pick) = pick_provider(!ollama_models.is_empty()) else {
+            break None;
+        };
         match configure(pick, &ollama_models) {
             Ok(settings) => {
                 config::scaffold_home();
-                return Some(settings);
+                break Some(settings);
             }
             Err(Exit::Back) => continue,
-            Err(Exit::Stop) => return None,
+            Err(Exit::Stop) => break None,
         }
-    }
+    };
+    set_verified(None);
+    done
 }
 
 // What the first screen says about Ollama: not answering, answering with no
@@ -114,28 +118,48 @@ fn display_order() -> Vec<&'static Preset> {
         .collect()
 }
 
+// The list under "Pick a model provider": local servers one to a row with
+// what each is, then the remote services two to a row where the window has
+// room, so the whole list and the question fit a 24-row terminal. Numbers
+// are right-aligned: 9 and 10 start their labels in the same column.
+fn provider_rows(shown: &[&'static Preset], ollama_found: bool, cols: usize) -> Vec<String> {
+    let cell = |i: usize, p: &Preset, pad: usize| {
+        format!("{}  {:<pad$}", tui::bold(&format!("{:>2}", i + 1)), p.label,)
+    };
+    let mut rows = vec![tui::dim("  Local or self-hosted")];
+    let local = shown.iter().take_while(|p| p.local).count();
+    for (i, p) in shown.iter().enumerate().take(local) {
+        let tag = match p.id {
+            "ollama" if ollama_found => tui::green("found here, recommended"),
+            "custom" => tui::blue("your own server"),
+            _ => String::new(),
+        };
+        let row = format!("  {}  {tag}", cell(i, p, 28));
+        // A window too narrow for the note shows the name alone.
+        rows.push(if tui::str_width(&tui::strip_ansi(&row)) <= cols {
+            row.trim_end().to_string()
+        } else {
+            format!("  {}", cell(i, p, 0))
+        });
+    }
+    rows.push(tui::dim("  Remote"));
+    let remote: Vec<(usize, &&Preset)> = shown.iter().enumerate().skip(local).collect();
+    let wide = remote.iter().map(|(_, p)| p.label.len()).max().unwrap_or(0);
+    let per_row = if cols >= 2 * (wide + 8) + 2 { 2 } else { 1 };
+    for pair in remote.chunks(per_row) {
+        let cells: Vec<String> = pair.iter().map(|(i, p)| cell(*i, p, wide + 4)).collect();
+        rows.push(format!("  {}", cells.join("")).trim_end().to_string());
+    }
+    rows
+}
+
 fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
     let shown = display_order();
     tui::line("");
     tui::line("  Pick a model provider:");
-    tui::line("");
-    tui::line(&tui::dim("  Local or self-hosted"));
-    for (i, p) in shown.iter().enumerate() {
-        if i > 0 && p.local != shown[i - 1].local {
-            tui::line(&tui::dim("  Remote"));
-        }
-        let tag = match (p.local, p.id) {
-            (true, "ollama") if ollama_found => tui::green("local · found, recommended"),
-            (true, "custom") => tui::blue("your server"),
-            (true, _) => tui::green("local"),
-            (false, _) => tui::blue("remote"),
-        };
-        tui::line(&format!(
-            "  {}  {:<26} {}",
-            tui::bold(&(i + 1).to_string()),
-            p.label,
-            tag
-        ));
+    let cols = crossterm::terminal::size().map_or(80, |s| s.0 as usize);
+    for row in provider_rows(&shown, ollama_found, cols) {
+        tui::line(&row);
     }
     tui::line("");
     tui::line("  For local use, start Ollama or LM Studio on this computer.");
@@ -162,6 +186,9 @@ fn pick_provider(ollama_found: bool) -> Option<&'static Preset> {
             "lm studio" => "lmstudio",
             "llama.cpp" => "llamacpp",
             "claude" => "anthropic",
+            "google" | "google ai" => "gemini",
+            "gpt" | "chatgpt" => "openai",
+            "grok" => "xai",
             _ => ans,
         };
         if let Some(p) = shown
@@ -205,7 +232,9 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
                     base_url = Some(u);
                     break;
                 }
-                Ok(()) => {}
+                Ok(()) => tui::line(&tui::yellow(
+                    "  this provider needs your endpoint's address; b goes back",
+                )),
                 Err(why) => tui::line(&tui::red(&format!("  {why}"))),
             }
         }
@@ -214,9 +243,19 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         tui::line(&tui::dim(
             "  The endpoint is the server address. Keep the default for a standard local install.",
         ));
-        let u = ask(&format!("  endpoint [{}]: ", pick.base_url))?;
-        if !u.is_empty() {
-            base_url = Some(u);
+        loop {
+            let u = ask(&format!("  endpoint [{}]: ", pick.base_url))?;
+            match endpoint_typed(&u) {
+                Ok(None) => break,
+                Ok(Some(url)) => {
+                    base_url = Some(url);
+                    break;
+                }
+                Err(()) => tui::line(&tui::yellow(&format!(
+                    "  that is not an address; one looks like {}. Enter keeps the default.",
+                    pick.base_url
+                ))),
+            }
         }
     }
     // A gateway that wants a key says so before the model is chosen.
@@ -241,10 +280,18 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
     };
     let mut stored = stored_for(&url_now(&base_url));
     // A key typed here is saved only once the model has answered with it.
-    let mut key = if wants_key {
-        choose_key(pick, stored.as_deref(), &url_now(&base_url))?
-    } else {
-        None
+    let kept = verified_for(&key_slot(pick, &url_now(&base_url)))
+        .filter(|_| wants_key && stored.is_none());
+    let mut key = match kept {
+        Some(k) => {
+            tui::line(&tui::green(&format!(
+                "  ✓ using the key you entered a moment ago ({})",
+                config::mask(&k)
+            )));
+            Some(k)
+        }
+        None if wants_key => choose_key(pick, stored.as_deref(), &url_now(&base_url))?,
+        None => None,
     };
     let mut key_origin = config::endpoint_origin(&url_now(&base_url));
     // A gateway that lists its models only to a caller with its key: list
@@ -262,6 +309,7 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
     }
     let mut model = choose_model(pick, &detected)?;
+    let mut explained = false;
 
     loop {
         // A custom endpoint's key belongs to its address: one typed for
@@ -284,11 +332,18 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
             tui::sanitize_terminal(&model),
             tui::sanitize_terminal(&host_of(url))
         )));
-        if pick.id != "ollama" {
+        if pick.id != "ollama" && !explained {
+            explained = true;
             tui::line("  To test the connection, Nexus sends a short ‘ping’ to this provider.");
-            tui::line("  You may see an access check now and again for your first task.");
+            tui::line("  It asks you to confirm first, and asks once more before your first task.");
         }
-        let fail = match check(&settings, key.as_deref()) {
+        crate::posture::set_setup(true);
+        let checked = check(&settings, key.as_deref());
+        crate::posture::set_setup(false);
+        if crate::posture::take_setup_back() {
+            return Err(Exit::Back);
+        }
+        let fail = match checked {
             Ok(served) => {
                 if let Some(m) = served {
                     model = m;
@@ -351,9 +406,12 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
     }
 
-    let permission = choose_permission()?;
     let url = url_now(&base_url);
     let slot = key_slot(pick, &url);
+    if let Some(k) = &key {
+        set_verified(Some((slot.clone(), k.clone())));
+    }
+    let permission = choose_permission()?;
     if let Some(k) = &key {
         if !save_checked_key(pick, &url, k) {
             return Err(Exit::Stop);
@@ -374,9 +432,61 @@ fn configure(pick: &'static Preset, ollama_found: &[String]) -> Result<Settings,
         }
         Err(e) => {
             tui::line(&tui::red(&format!("  ✗ settings not saved: {e}")));
+            // Setup did not finish, so the key it just wrote does not stay:
+            // the one that was there before comes back, or none.
+            if key.is_some() {
+                let undone = match (&stored, pick.id == "custom") {
+                    (Some(old), true) => config::save_custom_key(&url, old),
+                    (Some(old), false) => config::save_key(name, old),
+                    (None, true) => config::remove_custom_key(&url),
+                    (None, false) => config::remove_key(name),
+                };
+                if !undone {
+                    tui::line(&tui::yellow(
+                        "  the API key was saved before this failed and could not be removed; `bwn setup` replaces it",
+                    ));
+                }
+            }
             Err(Exit::Stop)
         }
     }
+}
+
+// What was typed at an endpoint question: nothing (keep the default), an
+// address, a bare host[:port] (read as http), or something that is neither.
+fn endpoint_typed(typed: &str) -> Result<Option<String>, ()> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let with_scheme = if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("http://{t}")
+    };
+    match url::Url::parse(&with_scheme) {
+        Ok(u) if u.host_str().is_some() && !t.contains(char::is_whitespace) => {
+            Ok(Some(with_scheme))
+        }
+        _ => Err(()),
+    }
+}
+
+// A key that passed its check in this setup, kept until setup ends: going
+// back at a later question does not ask for it again.
+static VERIFIED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+fn verified_for(slot: &str) -> Option<String> {
+    VERIFIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(s, _)| s == slot)
+        .map(|(_, k)| k.clone())
+}
+
+fn set_verified(v: Option<(String, String)>) {
+    *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = v;
 }
 
 // After a failed check: Enter tries again, a URL replaces the address, `b`
@@ -802,12 +912,21 @@ fn choose_model(pick: &Preset, detected: &[String]) -> Result<String, Exit> {
             }
         }
     }
-    let s = ask(&format!("  model [{}]: ", pick.default_model))?;
-    Ok(if s.is_empty() {
-        pick.default_model.to_string()
-    } else {
-        s
-    })
+    loop {
+        let s = ask(&format!("  model [{}]: ", pick.default_model))?;
+        if s.is_empty() {
+            return Ok(pick.default_model.to_string());
+        }
+        // No list was shown, so a number picks nothing.
+        if s.parse::<usize>().is_ok() {
+            tui::line(&tui::yellow(&format!(
+                "  Type the model's name, or press Enter for {}.",
+                pick.default_model
+            )));
+            continue;
+        }
+        return Ok(s);
+    }
 }
 
 // The server answered but not for `model`: name what it does serve.
@@ -1090,7 +1209,73 @@ fn save_setup(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_provider_list_is_aligned_and_fits_a_small_terminal() {
+        let shown = super::display_order();
+        let plain = |cols| -> Vec<String> {
+            super::provider_rows(&shown, true, cols)
+                .iter()
+                .map(|r| crate::tui::strip_ansi(r))
+                .collect()
+        };
+        let rows = plain(80);
+        // Title, tagline, hints and the question leave about 12 rows of 24.
+        assert!(rows.len() <= 12, "{} rows: {rows:#?}", rows.len());
+        for row in &rows {
+            assert!(crate::tui::str_width(row) <= 80, "{row:?}");
+        }
+        // Every number is there once, and one- and two-digit rows start
+        // their labels in the same column.
+        let all = rows.join("\n");
+        for n in 1..=shown.len() {
+            assert_eq!(all.matches(&format!(" {n}  ")).count(), 1, "{n} in {all}");
+        }
+        let col = |n: usize| {
+            let needle = format!("{n:>2}  ");
+            let row = rows
+                .iter()
+                .find(|r| r.starts_with(&format!("  {needle}")))
+                .unwrap();
+            row.find(&needle).unwrap() + needle.len()
+        };
+        assert_eq!(col(1), col(shown.len() - 1).min(col(1)));
+        assert!(
+            all.contains("OpenAI-compatible endpoint    your own server"),
+            "{all}"
+        );
+        // A narrow window gets one provider to a row, none cut.
+        for row in plain(40) {
+            assert!(crate::tui::str_width(&row) <= 40, "{row:?}");
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn an_endpoint_answer_is_an_address_or_is_asked_again() {
+        assert_eq!(endpoint_typed(""), Ok(None));
+        assert_eq!(
+            endpoint_typed("http://127.0.0.1:8080/v1"),
+            Ok(Some("http://127.0.0.1:8080/v1".into()))
+        );
+        // A bare host and port is read as http.
+        assert_eq!(
+            endpoint_typed("localhost:1234"),
+            Ok(Some("http://localhost:1234".into()))
+        );
+        for typed in ["not a url", "what is this?", "http://"] {
+            assert_eq!(endpoint_typed(typed), Err(()), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_checked_key_is_kept_for_its_own_slot_until_setup_ends() {
+        set_verified(Some(("OPENAI_API_KEY".into(), "sk-kept".into())));
+        assert_eq!(verified_for("OPENAI_API_KEY").as_deref(), Some("sk-kept"));
+        assert_eq!(verified_for("ANTHROPIC_API_KEY"), None);
+        set_verified(None);
+        assert_eq!(verified_for("OPENAI_API_KEY"), None);
+    }
 
     #[test]
     fn only_what_could_be_a_key_is_sent_as_one() {

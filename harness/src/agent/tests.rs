@@ -100,6 +100,69 @@ fn an_edit_in_a_conversational_turn_is_asked_about_before_undo_overwrites_it() {
 }
 
 #[test]
+fn bare_undo_reverts_a_write_made_in_a_conversational_turn() {
+    let _g = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = std::env::temp_dir().join(format!(
+        "bwn-agent-chat-undo-{}-{}",
+        std::process::id(),
+        checkpoint::now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let proj = home.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::env::set_var("NEXUS_HOME", &home);
+    let args = json!({"path": "new.txt", "content": "from the agent\n"}).to_string();
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "write_file", "arguments": args}}]}}]});
+    let base = sse_server(vec![
+            format!("data: {call}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Wrote new.txt.\"}}]}\n\ndata: [DONE]\n\n".to_string(),
+        ]);
+    let p = Provider {
+        protocol: config::Protocol::OpenAi,
+        base_url: base,
+        api_key: None,
+        model: "m".into(),
+        context_tokens: 128_000,
+        temperature: None,
+        max_tokens: None,
+        effort: config::Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    let mut msgs = vec![Msg::User("DOEDIT please".into())];
+    chat_turn(
+        &p,
+        Permission::Auto,
+        None,
+        &proj,
+        "DOEDIT please",
+        &mut msgs,
+    )
+    .unwrap();
+    assert!(proj.join("new.txt").exists());
+    let last = checkpoint::last_turn(&proj).expect("the turn is recorded");
+    assert_eq!(last.turn.task, "DOEDIT please");
+    assert_eq!(last.checkpoints[0].task.as_deref(), Some("DOEDIT please"));
+    checkpoint::undo_last_turn(&proj, &mut |_| true).unwrap();
+    assert!(!proj.join("new.txt").exists());
+    std::env::remove_var("NEXUS_HOME");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_call_refused_whatever_the_answer_is_not_asked_about() {
+    let d = std::env::temp_dir();
+    let input = json!({"path": "x.txt", "content": "y"});
+    REFUSED_UNASKED.with(|r| r.replace(Some("read it first".into())));
+    let answer = confirm_call("write_file", &input, "write x.txt", "write_file", &d);
+    REFUSED_UNASKED.with(|r| r.take());
+    assert_eq!(answer.as_deref(), Some("read it first"));
+}
+
+#[test]
 fn a_conversation_keeps_its_messages_and_takes_each_modes_prompt() {
     let mut msgs = vec![
         Msg::System(format!("{BRAINSTORM_HEAD} with read access…")),
@@ -4262,7 +4325,12 @@ fn the_posture_check_names_an_mcp_server_run_outside_the_sandbox() {
         assert!(widened.0.contains("except a"), "{widened:?}");
         assert_ne!(inside.1, widened.1, "widening must change the key");
     } else {
-        assert!(inside.0.contains("outside any sandbox"), "{inside:?}");
+        // With no backend, servers wait for the session's unconfined answer.
+        assert!(
+            inside.0.contains("refused until you allow")
+                || inside.0.contains("outside any sandbox"),
+            "{inside:?}"
+        );
     }
 }
 
@@ -4816,4 +4884,255 @@ fn invariant_sd6_a_recurring_failure_becomes_a_proposed_check_only_accepted_by_a
 
     std::env::remove_var("NEXUS_HOME");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+fn read_round(n: usize, chars: usize) -> [Msg; 2] {
+    [
+        Msg::Assistant {
+            text: String::new(),
+            calls: vec![provider::ToolCall {
+                id: format!("c{n}"),
+                name: "read_file".into(),
+                input: json!({"path": format!("f{n}.txt")}),
+            }],
+        },
+        Msg::Tool(vec![provider::ToolResult {
+            id: format!("c{n}"),
+            content: "x".repeat(chars),
+            is_error: false,
+            images: Vec::new(),
+            source: None,
+        }]),
+    ]
+}
+
+#[test]
+fn compaction_keeps_the_request_being_worked_on() {
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("TASK-ONE".into())];
+    msgs.extend(read_round(0, 10));
+    msgs.push(Msg::Assistant {
+        text: "done".into(),
+        calls: Vec::new(),
+    });
+    msgs.push(Msg::User("TASK-TWO".into()));
+    for n in 1..12 {
+        msgs.extend(read_round(n, 10));
+    }
+    let out = compact_with(msgs, structural_summary);
+    let all = render_msgs(&out);
+    assert!(all.contains("TASK-TWO"), "{all}");
+    assert_eq!(original_task_text(&out).as_deref(), Some("TASK-ONE"));
+    // And through a second compaction, where the request is inside the
+    // first one's summary.
+    let mut again = out;
+    for n in 12..24 {
+        again.extend(read_round(n, 10));
+    }
+    let out = compact_with(again, structural_summary);
+    let all = render_msgs(&out);
+    assert!(all.contains("TASK-TWO"), "{all}");
+    assert_eq!(all.matches("TASK-TWO").count(), 1, "{all}");
+    assert_eq!(original_task_text(&out).as_deref(), Some("TASK-ONE"));
+}
+
+#[test]
+fn a_tail_over_the_budget_is_clipped_not_summarised_again() {
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    for n in 0..8 {
+        msgs.extend(read_round(n, 12_000));
+    }
+    let budget = 6_400;
+    let calls = std::cell::Cell::new(0);
+    let summarize = |_: &[Msg]| {
+        calls.set(calls.get() + 1);
+        "S".to_string()
+    };
+    let mut out = compact_within(msgs, budget, summarize);
+    assert_eq!(calls.get(), 1);
+    assert!(
+        estimate_tokens(&out) <= budget,
+        "{} > {budget}",
+        estimate_tokens(&out)
+    );
+    // The next steps add reads; nothing but the summary is left to fold in.
+    for n in 8..11 {
+        out.extend(read_round(n, 12_000));
+        out = compact_within(out, budget, summarize);
+        assert!(estimate_tokens(&out) <= budget);
+    }
+    assert!(calls.get() <= 2, "summarised {} times", calls.get());
+    // The newest result keeps more than the older ones.
+    let Some(Msg::Tool(last)) = out.last() else {
+        panic!()
+    };
+    assert!(last[0].content.len() > 800);
+}
+
+#[test]
+fn an_overflow_retry_sends_a_smaller_request_or_none() {
+    // Four messages: nothing for a compaction to fold, and the estimate is
+    // under the budget, yet the provider refused it.
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    msgs.extend(read_round(0, 40_000));
+    let before = estimate_tokens(&msgs);
+    assert!(shrink_after_overflow(
+        &mut msgs,
+        100_000,
+        structural_summary
+    ));
+    assert!(estimate_tokens(&msgs) <= before / 2 + 64);
+    assert!(render_msgs(&msgs).contains("the task"));
+
+    // Nothing to clip: say so, so the same request is not sent again.
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    assert!(!shrink_after_overflow(
+        &mut msgs,
+        100_000,
+        structural_summary
+    ));
+}
+
+#[test]
+fn what_the_model_wrote_beside_a_tool_call_stays_in_the_transcript() {
+    let _g = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = std::env::temp_dir().join(format!(
+        "bwn-agent-plan-text-{}-{}",
+        std::process::id(),
+        checkpoint::now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let proj = home.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("a.txt"), "hello\n").unwrap();
+    std::env::set_var("NEXUS_HOME", &home);
+    let plan = format!("My plan: {}", "first read, then decide. ".repeat(40));
+    let said = json!({"choices": [{"delta": {"content": plan}}]});
+    let args = json!({"path": "a.txt"}).to_string();
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "read_file", "arguments": args}}]}}]});
+    let base = sse_server(vec![
+            format!("data: {said}\n\ndata: {call}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"It says hello.\"}}]}\n\ndata: [DONE]\n\n".to_string(),
+        ]);
+    let p = Provider {
+        protocol: config::Protocol::OpenAi,
+        base_url: base,
+        api_key: None,
+        model: "m".into(),
+        context_tokens: 128_000,
+        temperature: None,
+        max_tokens: None,
+        effort: config::Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    let mut msgs = vec![Msg::User("what does a.txt say?".into())];
+    chat_reply(
+        &p,
+        Permission::Auto,
+        None,
+        &proj,
+        "what does a.txt say?",
+        &mut msgs,
+    )
+    .unwrap();
+    std::env::remove_var("NEXUS_HOME");
+    let _ = std::fs::remove_dir_all(&home);
+    let kept = msgs.iter().any(
+        |m| matches!(m, Msg::Assistant { text, calls } if !calls.is_empty() && text.trim() == plan.trim()),
+    );
+    assert!(kept, "{}", render_msgs(&msgs));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_probe_that_hangs_is_dropped_and_does_not_hold_up_the_rest() {
+    let start = std::time::Instant::now();
+    let out = probe_versions(
+        &[
+            ("stuck", "sleep", "30"),
+            ("sh", "sh", "-c"),
+            ("echo", "echo", "v1.2.3"),
+        ],
+        std::time::Duration::from_millis(300),
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(out.contains("• echo: v1.2.3"), "{out}");
+    assert!(!out.contains("stuck"), "{out}");
+}
+
+#[test]
+fn the_build_prompt_carries_no_house_style_and_does_not_send_the_model_into_the_home_folder() {
+    let text = format!(
+        "{}\n{}\n{}",
+        role("engineer").system,
+        tool_manifest(),
+        discovery_policy()
+    );
+    for gone in [
+        "glassmorphism",
+        "dt-decay",
+        "~/Documents",
+        "~/Downloads",
+        "~/Desktop",
+        "sed/git/curl",
+    ] {
+        assert!(!text.contains(gone), "still says {gone}");
+    }
+    assert!(text.contains("asks to see a snippet"), "{text}");
+}
+
+#[test]
+fn a_slip_at_the_approval_question_is_asked_again_not_taken_as_no() {
+    let cwd = Path::new("/proj-slip");
+    // A prompt typed too early, then the real answer.
+    let mut answers = vec!["y", "yDOEDIT please"];
+    let r = confirm_with("edit app.py", "", cwd, |_| {
+        answers.pop().map(str::to_string)
+    });
+    assert!(r.is_none(), "{r:?}");
+    assert!(answers.is_empty(), "the question was asked twice");
+    // Enter, n and d still refuse at once.
+    for no in ["", "n", "no", "d", "deny"] {
+        let mut asked = 0;
+        let r = confirm_with("edit app.py", "", cwd, |_| {
+            asked += 1;
+            Some(no.to_string())
+        });
+        assert_eq!((r.as_deref(), asked), (Some("denied by user"), 1), "{no:?}");
+    }
+}
+
+// The reason auto mode gives is what goes to the decision log: a command
+// that only might reach a protected file is not recorded as changing one.
+#[test]
+fn the_reason_for_asking_says_changes_only_when_a_protected_path_is_named() {
+    clear_untrusted_read();
+    mark_local_read("read_file");
+    let cwd = std::env::temp_dir();
+    let why = |cmd: &str| {
+        auto_asks(
+            "run_command",
+            &serde_json::json!({ "command": cmd }),
+            Some(cmd),
+            None,
+            &cwd,
+        )
+        .unwrap_or_default()
+    };
+    let named = why("echo x > .github/workflows/ci.yml");
+    assert!(
+        named.contains("this changes a CI, hook or policy file"),
+        "{named}"
+    );
+    let unread = why("python3 -c 'print(1)'");
+    assert!(unread.contains("could change"), "{unread}");
+    assert!(!unread.contains("this changes"), "{unread}");
+    clear_untrusted_read();
 }

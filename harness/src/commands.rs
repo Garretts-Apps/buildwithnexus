@@ -2162,13 +2162,14 @@ pub(super) fn bare_mode_command(t: &str) -> Option<Mode> {
 }
 
 /// Whether input that starts with `/` is really a path: its first word has
-/// another `/` in it (`/home/me/shot.png what is this`) or names something
-/// on disk. Command names never contain a second slash.
+/// another `/` in it (`/home/me/shot.png what is this`) or names a file in
+/// the root folder. Command names never contain a second slash; a folder
+/// there (`/run`, `/dev`, `/usr`) is a mistyped command, not a path.
 pub(super) fn starts_with_path(t: &str) -> bool {
     let first = t.split_whitespace().next().unwrap_or("");
     first.len() > 1
         && first.starts_with('/')
-        && (first[1..].contains('/') || std::path::Path::new(first).exists())
+        && (first[1..].contains('/') || std::path::Path::new(first).is_file())
 }
 
 /// `/cmd` alone or `/cmd <args>`: the trimmed arguments ("" when bare).
@@ -2760,9 +2761,11 @@ mod terminal_ui_tests {
             "/home/me/shot.png what is in this screenshot"
         ));
         assert!(starts_with_path("/home/me/my\\ shot.png what is this"));
-        // `/tmp` counts because that directory exists. Windows has no such path.
-        #[cfg(unix)]
-        assert!(starts_with_path("/tmp"));
+        // A folder in the root is a mistyped command (`/run tests`, `/dev`),
+        // not a path; with more path after it, it is one.
+        assert!(!starts_with_path("/tmp"));
+        assert!(!starts_with_path("/usr and more words"));
+        assert!(starts_with_path("/tmp/"));
         assert!(!starts_with_path("/help"));
         assert!(!starts_with_path("/frobnicate now"));
         assert!(!starts_with_path("/"));

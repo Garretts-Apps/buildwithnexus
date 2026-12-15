@@ -14,14 +14,14 @@ Open it in your project folder. Pick **one** installer.
 **Mac or Linux** — Terminal
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh
+curl -fsSL https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 **Windows** — PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex
+irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1 | iex
 ```
 
 1. Run `bwn`. If a new Mac or Linux terminal can't find it, run `~/.local/bin/bwn`.
@@ -75,9 +75,9 @@ settings, sessions, checkpoints, downloaded binaries and saved API keys.
   22.04+, Debian 12+, RHEL/Rocky/AlmaLinux 9+, Amazon Linux 2023, Fedora
   35+), macOS x64 (tested under Rosetta only) and arm64, Windows x64 (the C runtime is linked in, so
   the Visual C++ Redistributable is not needed). Other platforms (musl/Alpine,
-  Windows on Arm) need a source build pointed to by
-  `BWN_BIN`. If the prebuilt binary cannot run, the first run says why
-  (glibc too old, musl, or blocked by endpoint protection).
+  Windows on Arm) need a source build pointed to by `BWN_BIN`; from 0.23.0,
+  `install.sh` installs a static x64 binary on musl and older glibc. If the
+  binary cannot run, the first run says why.
 - **Optional tools:** `ffmpeg` for video attachments and image previews,
   `bwrap` (bubblewrap) for the Linux [sandbox](#sandbox), `tmux` for
   background dev servers, and `git`, `rg` and `python3` for the tools that

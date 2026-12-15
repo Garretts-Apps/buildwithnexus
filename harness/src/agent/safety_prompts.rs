@@ -48,7 +48,7 @@ const GUIDANCE: &[(&[&str], &str)] = &[
     ),
     (
         &["sensitive path", "credential store"],
-        "That is a credential or key file. Don't read or copy it: use what the project provides, or ask the user.",
+        "That path can hold credentials, keys or a process's secrets. Don't read or copy it; ask the user.",
     ),
     (
         &["project policy file"],
@@ -153,9 +153,11 @@ mod tests {
     fn the_gates_refusals_get_their_guidance() {
         for (reason, expect) in [
             ("read-only mode: mutation skipped", "Read-only"),
-            ("access sensitive path /home/u/.ssh/id_rsa", "credential or key file"),
-            ("command touches sensitive path /home/u/.aws", "credential or key file"),
-            ("/x is in /home/u/.ssh, a credential store hidden from commands", "credential or key file"),
+            ("access sensitive path /home/u/.ssh/id_rsa", "credentials, keys"),
+            ("command touches sensitive path /home/u/.aws", "credentials, keys"),
+            ("/x is in /home/u/.ssh, a credential store hidden from commands", "credentials, keys"),
+            // /proc/<pid>/environ is not a key file; the line must still fit.
+            ("command touches sensitive path /proc/self/environ", "a process's secrets"),
             ("change project policy file .github/workflows/ci.yml", "settings, hooks and CI"),
             ("blocked (no interactive terminal to confirm: run dangerous command `x`)", "Nobody can approve"),
             ("network access to 10.0.0.5, on this machine or a private network", "host isn't allowed"),

@@ -211,6 +211,85 @@ fn unknown_option_among(flag: &str, known: &[&str]) -> String {
     }
 }
 
+/// The words `bwn <word>` takes as a command, not as the start of a task.
+const SUBCOMMANDS: &[&str] = &[
+    "init",
+    "da-init",
+    "setup",
+    "login",
+    "providers",
+    "run",
+    "build",
+    "headless",
+    "plan",
+    "brainstorm",
+    "sessions",
+    "continue",
+    "resume",
+    "version",
+    "help",
+    "doctor",
+    "debug",
+    "trust",
+    "audit",
+    "evidence",
+    "rules",
+    "bg",
+    "review",
+    "update",
+    "acp",
+    "system-prompt",
+    "mcp",
+];
+
+/// A lone word one edit from a command (two, for a word of six letters or
+/// more) is a typo of it (`docter`), not a one-word task. Anything further away, or longer than a word, is a
+/// task as before.
+fn near_subcommand(word: &str) -> Option<&'static str> {
+    if word.len() < 3
+        || SUBCOMMANDS.contains(&word)
+        || !word.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+    {
+        return None;
+    }
+    SUBCOMMANDS
+        .iter()
+        .filter(|c| c.len() >= 3)
+        .map(|c| (tools::levenshtein(word, c), *c))
+        .filter(|(d, _)| *d == 1 || (*d == 2 && word.len() >= 6))
+        .min()
+        .map(|(_, c)| c)
+}
+
+/// `bwn <command> --help`: that command's lines from the full usage.
+fn subcommand_usage(cmd: &str) -> Option<String> {
+    let name = match cmd {
+        "setup" | "da-init" => "init",
+        "build" | "headless" => "run",
+        c if SUBCOMMANDS.contains(&c) => c,
+        _ => return None,
+    };
+    let full = usage_text();
+    let lines: Vec<&str> = full
+        .lines()
+        .filter(|l| {
+            let mut w = l.split_whitespace();
+            match (w.next(), w.next(), w.next()) {
+                (Some("buildwithnexus"), Some(c), _) => c == name,
+                (Some("..."), Some("|"), Some("buildwithnexus")) => w.next() == Some(name),
+                _ => false,
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "buildwithnexus {cmd}\n\nUSAGE:\n{}\n\nOptions shared by every command, and the exit codes: buildwithnexus --help\n",
+        lines.join("\n")
+    ))
+}
+
 fn parse_cli_options(args: Vec<String>) -> Result<(CliOptions, Vec<String>), String> {
     let mut opts = CliOptions::default();
     let mut rest = Vec::new();
@@ -294,7 +373,15 @@ fn parse_cli_options(args: Vec<String>) -> Result<(CliOptions, Vec<String>), Str
             "--inherit-policy" => &mut opts.inherit_policy,
             _ => {
                 let named = !looks_like_option(&arg);
+                // `bwn explain what --plain does`: once a task has started,
+                // the rest of the line is the task, word for word.
+                let task_word = rest.is_empty() && named && !SUBCOMMANDS.contains(&arg.as_str());
                 rest.push(arg);
+                if task_word {
+                    literal_from = Some(rest.len());
+                    rest.extend(it);
+                    break;
+                }
                 // `mcp add <name> npx -y pkg --model m`: the server's own
                 // command line, word for word, never bwn's options.
                 if named && rest.len() > 2 && rest[..2] == ["mcp", "add"] {
@@ -305,9 +392,19 @@ fn parse_cli_options(args: Vec<String>) -> Result<(CliOptions, Vec<String>), Str
                 continue;
             }
         };
+        // A prompt is free text and may start with a dash (an option never
+        // has a space in it); a negative
+        // amount is read so it gets the positive-amount message.
+        let dash_ok = |v: &str| match flag {
+            "--prompt" => v.contains(char::is_whitespace),
+            "--max-budget-usd" => {
+                v[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '$')
+            }
+            _ => false,
+        };
         let value = inline
             .map(str::to_string)
-            .or_else(|| it.next().filter(|v| !v.starts_with('-')));
+            .or_else(|| it.next().filter(|v| !v.starts_with('-') || dash_ok(v)));
         *slot = Some(
             value
                 .filter(|v| !v.trim().is_empty())
@@ -512,7 +609,10 @@ pub fn run() {
         .find(|f| !command_flags.contains(&f.as_str()));
     if let (false, Some(flag)) = (own_options, unknown) {
         if matches!(flag.as_str(), "-h" | "--help") {
-            usage();
+            match subcommand_usage(cmd) {
+                Some(text) => print!("{text}"),
+                None => usage(),
+            }
             return;
         }
         eprintln!("buildwithnexus: {}", unknown_option_msg(flag));
@@ -610,6 +710,9 @@ pub fn run() {
         "sessions" => sessions_command(&args[1..]),
         "continue" | "-c" | "--continue" => continue_command(opts.clone(), rest()),
         "resume" | "-r" | "--resume" => resume_command(opts.clone(), &args[1..]),
+        "-v" | "-V" | "--version" | "version" if opts.json => {
+            report::event(serde_json::json!({ "type": "version", "version": VERSION }))
+        }
         "-v" | "-V" | "--version" | "version" => println!("buildwithnexus {VERSION}"),
         "-h" | "--help" | "help" => usage(),
         "doctor" => run_doctor(&opts),
@@ -670,6 +773,13 @@ pub fn run() {
         // silently launching the TUI hides the typo.
         other if !opts.args_literal && is_unknown_option(other) => {
             eprintln!("buildwithnexus: unknown option '{other}'; see --help");
+            std::process::exit(2);
+        }
+        other if args.len() == 1 && !opts.args_literal && near_subcommand(other).is_some() => {
+            let near = near_subcommand(other).unwrap_or_default();
+            eprintln!(
+                "buildwithnexus: unknown command '{other}' (did you mean {near}?); see --help. To send it as a task: bwn run -- {other}"
+            );
             std::process::exit(2);
         }
         _ if !args.is_empty() => {
@@ -855,16 +965,17 @@ fn provider_or_onboard(opts: &CliOptions) -> Result<(Provider, Permission), Stri
         // a terminal there is nobody to answer the setup questions, so take
         // the provider from --provider or from the first API key in the
         // environment, and fail with the fix otherwise.
-        loaded if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) => {
-            let picked =
-                unattended_settings(opts.provider.as_deref(), |k| config::load_key(k).is_some())
-                    .ok_or_else(no_setup_headless_msg)?;
-            Settings {
-                provider: picked.provider,
-                ..loaded.unwrap_or_default()
+        loaded => {
+            let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            match unattended_settings(opts.provider.as_deref(), |k| config::load_key(k).is_some()) {
+                Some(picked) => Settings {
+                    provider: picked.provider,
+                    ..loaded.unwrap_or_default()
+                },
+                None if terminal => onboarding::run().ok_or("setup not finished")?,
+                None => return Err(no_setup_headless_msg()),
             }
         }
-        _ => onboarding::run().ok_or("setup not finished")?,
     };
     if let Some(p) = opts.provider.as_ref().filter(|p| **p != settings.provider) {
         // The saved address belongs to the saved provider: --provider runs
@@ -982,10 +1093,19 @@ fn provider_or_onboard(opts: &CliOptions) -> Result<(Provider, Permission), Stri
     Ok((provider, perm))
 }
 
+// How long a run took, as a person would say it: 288ms, 4.2s, 3m 07s.
+fn took(d: std::time::Duration) -> String {
+    let ms = d.as_millis();
+    match ms {
+        0..=999 => format!("{ms}ms"),
+        1_000..=59_999 => format!("{:.1}s", d.as_secs_f64()),
+        _ => format!("{}m {:02}s", d.as_secs() / 60, d.as_secs() % 60),
+    }
+}
+
 // `--permission-mode` wins over the setting. A misspelt flag is a usage
 // error (exit 2) before anything is sent; a misspelt setting warns and
-// falls back to ask, so a typo can neither lock the user out nor loosen
-// the gate.
+// falls back to readonly, so a typo can never loosen the gate.
 fn permission_from(flag: Option<&str>, setting: &str) -> Permission {
     match flag {
         Some(name) => agent::parse_permission(name).unwrap_or_else(|e| {
@@ -1044,14 +1164,14 @@ fn no_setup_headless_msg() -> String {
     "no provider is set up, and there is no terminal to run setup in.\n  \
      Set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, HF_TOKEN,\n  \
      GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY or DEEPSEEK_API_KEY),\n  \
-     pass --provider (e.g. --provider ollama), or run `buildwithnexus init` once in a terminal."
+     pass --provider (e.g. --provider ollama), or run `bwn setup` once in a terminal."
         .to_string()
 }
 
 fn broken_settings_msg() -> String {
     "a settings file exists but does not load (see warnings above), and bwn won't\n  \
      run without the rules it holds. Fix the file, or delete it and run\n  \
-     `buildwithnexus init` to set up again. `buildwithnexus doctor` lists every\n  \
+     `bwn setup` to set up again. `buildwithnexus doctor` lists every\n  \
      settings file and its status."
         .to_string()
 }
@@ -1112,7 +1232,7 @@ pub(crate) fn is_loopback_url(u: &str) -> bool {
 /// Names an unknown provider id, the closest real one, and the full list.
 pub(crate) fn unknown_provider_msg(id: &str) -> String {
     if id.trim().is_empty() {
-        return "no provider is set up yet; run `buildwithnexus init`, or pass --provider".into();
+        return "no provider is set up yet; run `bwn setup`, or pass --provider".into();
     }
     let ids: Vec<&str> = config::PRESETS.iter().map(|p| p.id).collect();
     let typed = id.trim().to_ascii_lowercase();
@@ -1210,10 +1330,7 @@ fn build_provider_deferring(
     }
     if !preset.env_key.is_empty() && api_key.is_none() && !matches!(preset.id, "vertex" | "bedrock")
     {
-        return Err(format!(
-            "{} not set; run `buildwithnexus init`",
-            preset.env_key
-        ));
+        return Err(format!("{} not set; run `bwn setup`", preset.env_key));
     }
     // The custom preset allows plain http for loopback servers, but a
     // configured key must never travel unencrypted to a remote host.
@@ -1760,27 +1877,29 @@ fn headless(
             println!(
                 "{}",
                 tui::yellow(&format!(
-                    "⚠ review found {blocking} blocking issue{} after {elapsed:.2?}",
-                    crate::report::plural(blocking)
+                    "⚠ review found {blocking} blocking issue{} after {}",
+                    crate::report::plural(blocking),
+                    took(elapsed)
                 ))
             );
         } else if outcome == agent::Outcome::Success {
-            println!("{}", tui::green(&format!("✓ done in {elapsed:.2?}")));
+            println!("{}", tui::green(&format!("✓ done in {}", took(elapsed))));
         } else if let (Ok(()), Some(line)) = (&r, &denied) {
             println!(
                 "{}",
                 tui::yellow(&format!(
-                    "⚠ {} after {elapsed:.2?}",
-                    tui::sanitize_terminal(line)
+                    "⚠ {} after {}",
+                    tui::sanitize_terminal(line),
+                    took(elapsed)
                 ))
             );
         } else if r.is_ok() {
             println!(
                 "{}",
-                tui::yellow(&format!("⚠ {} after {elapsed:.2?}", outcome.label()))
+                tui::yellow(&format!("⚠ {} after {}", outcome.label(), took(elapsed)))
             );
         } else {
-            println!("{}", tui::red(&format!("✗ failed after {elapsed:.2?}")));
+            println!("{}", tui::red(&format!("✗ failed after {}", took(elapsed))));
         }
     }
     report::result(outcome_name, code);
@@ -1990,6 +2109,12 @@ fn login_cli(opts: &CliOptions) {
     }
 }
 
+// The sandbox as a session with no settings file starts it.
+fn configure_default_sandbox() {
+    let d = config::Settings::default();
+    let _ = sandbox::configure_setting(&d.sandbox, d.sandbox_network);
+}
+
 fn interactive(initial_prompt: Option<String>, opts: CliOptions) {
     // MCP login hints say /mcp login here, not `bwn mcp login`.
     mcp_auth::set_in_session();
@@ -2004,8 +2129,35 @@ fn interactive(initial_prompt: Option<String>, opts: CliOptions) {
         std::process::exit(1);
     }
     let first_run = load.settings.as_ref().is_none_or(|s| s.provider.is_empty());
-    if first_run && onboarding::run().is_none() {
-        setup_not_finished();
+    // A key in the environment or --provider is enough to start, as it is
+    // for a headless run; `bwn setup` still saves a choice.
+    let from_env = first_run
+        .then(|| unattended_settings(opts.provider.as_deref(), |k| config::load_key(k).is_some()))
+        .flatten();
+    if let Some(s) = &from_env {
+        eprintln!(
+            "{}",
+            tui::dim(&format!(
+                "  no saved setup: using {} from {}. `bwn setup` saves a provider and model.",
+                s.provider,
+                if opts.provider.is_some() {
+                    "--provider"
+                } else {
+                    "the API key in your environment"
+                }
+            ))
+        );
+    } else if first_run {
+        // Nobody to answer: say so before the wizard draws anything.
+        if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            setup_not_finished();
+        }
+        // Setup's connection check shows the sandbox: before any settings
+        // exist that is the default, not "off".
+        configure_default_sandbox();
+        if onboarding::run().is_none() {
+            setup_not_finished();
+        }
     }
     // Every launch past setup scaffolds, so existing users also get the
     // directory skeleton and starter Agents.md if they're missing; setup
@@ -2040,6 +2192,15 @@ fn interactive(initial_prompt: Option<String>, opts: CliOptions) {
     audit::anchor();
     if let Err(e) = result {
         eprintln!("{}", tui::red(&e));
+    }
+    if session::current().is_some_and(|id| session::path(&id).exists()) {
+        eprintln!(
+            "{}",
+            tui::dim("  session saved. `bwn continue` picks it up from this folder.")
+        );
+    }
+    if posture::stopped_with_no_one() {
+        std::process::exit(3);
     }
 }
 
@@ -2703,7 +2864,7 @@ fn usage_text() -> String {
          \x20 0 success   1 failed   2 usage error   3 changes blocked or denied\n\
          \x20 4 hook blocked the task   5 budget limit   6 step limit\n\
          \x20 7 checks fail   8 verification failed   9 review found blocking issues\n\
-         \x20 130/143 interrupted (SIGINT/SIGTERM)\n\n\
+         \x20 130/143 interrupted (SIGINT/SIGTERM)   141 the reader of the output went away\n\n\
          INTERACTIVE (/help in a session explains each):\n"
     );
     let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -2887,7 +3048,7 @@ fn ollama_window_check(p: &Provider) -> Option<DoctorCheck> {
                 "⚠",
                 "this is Ollama addressed through its /v1 endpoint, which takes no num_ctx: \
                  prompts are cut at the server's default window and the footer's window is a guess. \
-                 Use provider ollama (`buildwithnexus init`), or set context_tokens",
+                 Use provider ollama (`bwn setup`), or set context_tokens",
             ))
         }
         _ => None,
@@ -2948,7 +3109,7 @@ fn doctor_checks(opts: &CliOptions, live: Option<&Provider>) -> Vec<DoctorCheck>
                 None => {
                     out.push(DoctorCheck::fail(
                         "settings",
-                        "not found — run `buildwithnexus init`, or pass --provider",
+                        "not found — run `bwn setup`, or pass --provider",
                     ));
                     None
                 }
@@ -2989,7 +3150,7 @@ fn doctor_checks(opts: &CliOptions, live: Option<&Provider>) -> Vec<DoctorCheck>
                 None => DoctorCheck::fail(
                     preset.env_key,
                     format!(
-                        "not set (needed for {}) — export it or run `buildwithnexus init`",
+                        "not set (needed for {}) — export it or run `bwn setup`",
                         preset.label
                     ),
                 ),
@@ -3002,10 +3163,14 @@ fn doctor_checks(opts: &CliOptions, live: Option<&Provider>) -> Vec<DoctorCheck>
     // runs the real backend once, so the sandbox row reports whether shell
     // commands would actually be confined on this machine.
     let mut sandbox_err = None;
-    if let Some(s) = &settings {
-        if let Err(e) = sandbox::configure_setting(&s.sandbox, s.sandbox_network) {
-            sandbox_err = Some(e);
+    match &settings {
+        Some(s) => {
+            if let Err(e) = sandbox::configure_setting(&s.sandbox, s.sandbox_network) {
+                sandbox_err = Some(e);
+            }
         }
+        // Before setup: what a session would start with.
+        None => configure_default_sandbox(),
     }
     if let Some(s) = &settings {
         match live {
@@ -3015,8 +3180,11 @@ fn doctor_checks(opts: &CliOptions, live: Option<&Provider>) -> Vec<DoctorCheck>
             }
             None => match build_provider(s) {
                 Ok(p) => {
+                    // doctor's own request: no session, so no posture to accept.
+                    posture::set_probe(true);
                     out.push(provider_check(&p, &s.provider));
                     out.extend(ollama_window_check(&p));
+                    posture::set_probe(false);
                 }
                 Err(e) => out.push(DoctorCheck::fail("provider", e)),
             },

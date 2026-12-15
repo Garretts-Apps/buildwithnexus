@@ -140,12 +140,9 @@ fn record_in(sid: &str, e: Entry) {
     })
     .to_string();
     if let Some(dir) = chain.path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::config::private_dir(dir);
     }
-    let wrote = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&chain.path)
+    let wrote = crate::config::open_private_append(&chain.path)
         .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
     match wrote {
         Ok(()) => {

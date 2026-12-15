@@ -429,6 +429,7 @@ pub(super) fn handle_verify_audit(perm: Permission, cwd: &std::path::Path) -> bo
         dependencies_changed: vec![],
         tests_passed,
         security_checks_passed: false,
+        refused_actions: 0,
     };
 
     let report = verifier.verify(&ctx);

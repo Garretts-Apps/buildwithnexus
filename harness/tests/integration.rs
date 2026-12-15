@@ -5290,9 +5290,10 @@ fn invariant_au1_an_untrusted_project_cannot_turn_the_sandbox_off() {
             .output()
             .unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
-        // Both the doctor row and the startup-check row show the mode.
+        // Doctor's own row shows the mode; its provider probe prints no
+        // startup check.
         let rows: Vec<&str> = out.lines().filter(|l| l.contains(" sandbox ")).collect();
-        assert!(rows.len() >= 2, "user {user:?}: {out}");
+        assert!(!rows.is_empty(), "user {user:?}: {out}");
         let want = format!("mode={}", user.unwrap_or("auto"));
         assert!(
             rows.iter().any(|r| r.contains(&want)),
@@ -15252,4 +15253,89 @@ fn evidence_covers_the_whole_commit_and_a_merge_covers_the_merged_tree() {
         "an empty commit with a copied record verified: {said}"
     );
     assert!(said.contains("parent"), "{said}");
+}
+
+// The start-up paths a person hits before a session exists: each ends with a
+// plain line and a code a script can read, never a prompt nobody is at.
+#[test]
+fn first_contact_without_a_terminal_ends_plainly_with_a_code() {
+    let home = tmp("fc-home");
+    let cwd = tmp("fc-proj");
+    let bwn = |args: &[&str], home: &Path, stdin: &str| {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .current_dir(&cwd)
+            .env("NEXUS_HOME", home)
+            .env("HOME", home)
+            .env("NO_COLOR", "1")
+            .env_remove("BWN_ACCEPT_POSTURE")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GROQ_API_KEY",
+            "HF_TOKEN",
+            "GEMINI_API_KEY",
+            "XAI_API_KEY",
+            "MISTRAL_API_KEY",
+            "DEEPSEEK_API_KEY",
+        ] {
+            c.env_remove(key);
+        }
+        let mut child = c.spawn().unwrap();
+        {
+            use std::io::Write;
+            let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+        }
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    // No setup, no terminal: the reason, and none of the wizard's screen.
+    let (code, out, err) = bwn(&[], &home, "");
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("setup not finished"), "{err}");
+    assert!(
+        !out.contains("\x1b[2J") && !out.contains("provider number"),
+        "{out:?}"
+    );
+    // Before setup, doctor reports the sandbox a session would start with.
+    let (_, out, _) = bwn(&["doctor"], &home, "");
+    let sandbox = out.lines().find(|l| l.contains("sandbox")).unwrap_or("");
+    assert!(!sandbox.contains("mode=off"), "{out}");
+    // A near miss of a command is named; its own help is its own.
+    let (code, _, err) = bwn(&["docter"], &home, "");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("did you mean doctor"), "{err}");
+    let (code, out, _) = bwn(&["sessions", "--help"], &home, "");
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("sessions export") && !out.contains("--sandbox-network"),
+        "{out}"
+    );
+    let (_, out, _) = bwn(&["version", "--json"], &home, "");
+    assert!(out.contains("\"type\":\"version\""), "{out}");
+    // Set up, piped in, nobody to accept the posture: exit 3, no stray prompt.
+    let port = serve(vec![finish("unused")]);
+    write_config(&home, "ollama", "ask", port);
+    let (code, out, err) = bwn(&[], &home, "hi\n");
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert!(
+        (out.clone() + &err).contains("no one to accept it"),
+        "{out}{err}"
+    );
+    let after = out.rsplit("no one to accept it").next().unwrap_or("");
+    assert!(!after.contains('›'), "a prompt after the stop: {out:?}");
+    // doctor's own probe is not stopped by the question.
+    let (_, out, err) = bwn(&["doctor"], &home, "");
+    assert!(
+        !(out + &err).contains("posture check"),
+        "doctor asked for the posture"
+    );
 }

@@ -6,7 +6,66 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-15
+
 ### Security
+- **`python_tool` runs only the scripts in the tools folders.** Its
+  description said so, but any path was accepted. A script elsewhere is now
+  refused with a pointer to `run_command`.
+- **With the sandbox off, the startup check says the path check is advisory.**
+  The check that keeps commands from credential files reads the command's
+  text, so a reshaped spelling gets past it. Inside the sandbox the files are
+  hidden whatever the spelling. With `"sandbox": "off"` nothing else stands
+  behind it, and the startup check now says so.
+- **Refusal reasons in the decision log match what happened.** A command
+  that only ran an interpreter was logged as "changes a CI, hook or policy
+  file", and a refused read under `/proc` was described as a key file. Both
+  now say what was actually checked.
+- **A remote MCP server cannot point a sign-in at this machine.** Its OAuth
+  metadata could name an authorization server or endpoint on `127.0.0.1` or
+  a private network, and `mcp login` would send requests there. Those
+  addresses are now accepted only when the MCP server is itself on this
+  machine.
+- **An authorization server must say it supports PKCE.** Metadata with no
+  `code_challenge_methods_supported` was accepted; a server that ignores the
+  challenge gives no protection for the code. Sign-in now stops and says
+  why.
+- **Session records are owner-only.** Transcripts, the decision log, traces,
+  the accepted-posture record and checkpoints were written readable by other
+  accounts (0644 in 0755 folders), protected only by the home folder above
+  them. They are now created 0600 in 0700 folders, and ones already there
+  are tightened the next time they are written.
+- **Hooks and MCP servers wait for the same answer commands do.** Where no
+  sandbox backend works (every Windows session), commands were refused until
+  you allowed unconfined running, but hooks and stdio MCP servers started
+  unconfined without a question. They are now refused until that same answer,
+  which bwn asks once and words to cover all three. `"sandbox": false` on an
+  entry, or `--sandbox off`, runs it unasked. With no terminal they stay
+  refused.
+- **A file write lands where it was checked.** The file tools checked a
+  path, then wrote to it by name, so a command still running in the
+  workspace could swap a folder for a link in between and carry the write
+  outside. The write now goes through the one folder it opened, that folder's
+  real location is checked again first, and the temporary file is created
+  new under an unguessable name, never through a link. `/undo` restores are
+  checked the same way.
+- **Key files are owner-only from the moment they exist.** The keys file was
+  written with default permissions and restricted afterwards, and a failed
+  restriction was ignored. It is now created owner-only, and a save that
+  cannot make it so fails and says so.
+- **A keys file that cannot be read is left alone.** Saving a key after a
+  failed read wrote a file holding only the new key, dropping the others.
+  The save now stops and names the file.
+- **A run whose actions were refused is not recorded as verified.** A
+  headless run that ended `approval_blocked` (exit 3) wrote a verification
+  record with status `passed` and confidence 1.0 beside it. The record now
+  says `blocked`, with confidence 0 and the number of refused actions.
+- **A server is local only when its host is this machine.** The check
+  looked for `localhost` or `127.0.0.1` anywhere in the URL, so
+  `https://localhost.example.com` or a remote URL with a loopback address in
+  its path or query counted as local: its use was booked as free and the
+  spend limit never stopped it. The host is now parsed, and only
+  `localhost`, a loopback address or `0.0.0.0` counts.
 - **The credential env scrub covers bare names and more patterns.** A
   sandboxed command's `printenv`/`env` used to pass through a bare `TOKEN`,
   `PASSWORD`, `SECRET`, `KEY`, or `API_KEY`, and a `*_SECRET_KEY`, `*_AUTH`,
@@ -44,8 +103,177 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The secrets gate judges the turn's changes.** gitleaks scans the whole
   tree, so a fake key in a test fixture blocked every change in that
   repository. Only findings in files the turn changed count now.
+- **An interrupted request stops retrying.** After Esc or Ctrl-C the request
+  left behind kept resending in the background, up to its full retry budget,
+  and printed "retrying" lines over the next prompt. It now sends nothing
+  further once the interrupt lands.
+- **Setup writes no decision log.** Setup's connection check has no session,
+  and its answer was written to `audit/no-session.jsonl`. Nothing is written
+  for it now.
 
 ### Fixed
+- **A refused host's reason reaches the command on Windows.** The sandbox
+  proxy closed the connection straight after its 403, which could reset it
+  before the reason was read. It now finishes the reply before closing.
+- **Symbols are measured as the terminal draws them.** `✓`, `✗` and the
+  other one-cell symbols were counted as two cells and a flag as four, so
+  padding and the cursor drifted after them. A wide character after a word
+  carried to the next row no longer runs one cell past the edge.
+- **Tabs move to the next 8-column stop** in the transcript and in code
+  blocks; they were counted as one cell and pushed frames out of line.
+- **Family emoji and joined scripts render.** A zero-width joiner between
+  two emoji, and either joiner between letters of a script that shapes with
+  them (Persian, Devanagari), is kept. Anywhere else, inside an ASCII name
+  included, both still show as `<U+200D>` / `<U+200C>`.
+- **A wrapped code line keeps its colour.** The second row of a long comment
+  or string was painted as code, and a comment could be cut mid-word. One
+  very long code line no longer takes seconds to draw.
+- **A code block is redrawn when the window changes width.** A narrower
+  window used to leave the old frame's corners and bars on rows of their own.
+- **A paste recalled from an earlier session is not sent as its token.** The
+  history entry shows `[pasted 20,024 chars — not kept]`, and sending it is
+  refused with a message. It can no longer pick up a new paste of the same
+  size. History also keeps a message's line breaks.
+- **The provider list fits a 24-row terminal and lines up.** Remote services
+  are two to a row, numbers are right-aligned, and each local row says what
+  it is. Setup text and other line-mode output wrap between words.
+- **`/model` details read `Anthropic (Claude) · needs ANTHROPIC_API_KEY`**
+  without nested brackets.
+- **Run times read `288ms`, `4.2s`, `3m 07s`** in the closing line.
+- **A signal in line mode turns bracketed paste off** before exiting, and the
+  crash handler no longer aborts when the terminal is already gone.
+- **Setup and `doctor` report the sandbox a session will really use.** Before
+  any settings existed, setup's connection check and `bwn doctor` said
+  "sandbox off (your setting)". They now show the default (`auto` and the
+  backend found). Setup no longer writes a posture file with an empty name,
+  and an empty `.buildwithnexus/` folder no longer reads as trusted project
+  settings.
+- **The posture check is short where a person reads it.** In a terminal it
+  opens with the mode, sandbox, command network and every row marked `!`,
+  and counts the rest; `d` shows every row. A change mid-session shows only
+  the rows that changed. Setup's check shows where its one request goes. The
+  question takes one key: anything else typed or pasted there (an API key,
+  say) is not shown and is not an answer, and `b` in setup goes back. Logs,
+  `--json`, pipes and editors still get every row.
+- **Starting without a terminal ends plainly.** `echo hi | bwn` stopped at
+  the posture check, printed a prompt and exited 0; it now exits 3. A first
+  run with no terminal says so before drawing setup. `bwn doctor`'s provider
+  probe is no longer stopped by the posture question.
+- **Command-line slips are named.** A lone word one edit from a command
+  (`bwn docter`) is reported with the command it resembles instead of being
+  sent as a task. `bwn <command> --help` prints that command's usage.
+  `version --json` prints JSON. `--prompt` takes text that starts with a
+  dash, and `--max-budget-usd -5` gets the positive-amount message. Once a
+  bare task starts (`bwn explain what --plain does`), the rest of the line is
+  the task; options go before it or after a command such as `run`.
+- **A key in the environment or `--provider` starts an interactive session**
+  without the setup wizard, as it already did for headless runs. `bwn setup`
+  still saves a choice.
+- **Tool probes no longer hold up the first turn.** The seventeen
+  `--version` checks ran one after another on the first turn and on every
+  mode switch, with no time limit (6 s cold on one machine). They now run
+  once per process, side by side, with 1.5 s each.
+- **The BUILD prompt no longer carries web-game style rules** into every
+  request, no longer points the model at `curl` and away from it in the same
+  breath, and no longer tells it to search `~/Documents`, `~/Desktop` and
+  `~/Downloads`. It may show a snippet when asked for one.
+- **Setup details.** `b` at the last question keeps the key that was just
+  checked. If the settings cannot be saved, the key written a moment before
+  is taken back out. An endpoint answer that is not an address is asked
+  again; a bare `host:port` is read as http. A number typed where no model
+  list was shown is not taken as a model name. `google`, `gpt`, `chatgpt`
+  and `grok` name their providers. The ping explanation prints once.
+- **Session slips.** An answer at an approval question that is not y, n, s,
+  a or d is asked again instead of counting as a refusal. A command typed
+  while a list is open (`/undo` after `/diff`) closes the list and runs.
+  `/usr`, `/dev` and `/run tests` are unknown commands, not messages.
+  Leaving a session prints how to return (`bwn continue`). `bwn mcp` on a
+  fresh install no longer says the settings could not be loaded, and
+  `evidence verify` on a missing commit says so in words. Messages name
+  `bwn setup` throughout.
+- **`--help` lists exit code 141**, returned when the reader of the output
+  goes away (`bwn run … | head -1`).
+- **Stream reading holds up against four malformed replies.** A tool-call
+  index far past the calls so far is refused, where it used to allocate the
+  memory the number named; fragments that arrive with a reused index and no
+  id go to the call that took the index over, not the first one; a byte that
+  is not UTF-8 costs one character, not the whole reply; and ids bwn makes
+  up for calls the server did not name (Ollama, tool calls written as text)
+  no longer repeat within a session or after a resume.
+- **What the model wrote beside a tool call stays in the transcript.** Text
+  over 500 characters was replaced at once by "Requested tool call(s): …",
+  so the model lost its own plan and exports did not show it. It is now
+  kept, and shortened only when the conversation is compacted.
+- **Two bwn processes on one session no longer drop each other's turns.**
+  When the file had changed underneath, the second writer wrote its whole
+  transcript over it and reported the save as done, so the other's turns
+  vanished. A process that finds messages in the file it never saw now
+  leaves them, moves to a session id of its own, and says so.
+- **A session cut between a round's calls and their results loads without
+  the calls.** A crash part-way through a save could leave the model's tool
+  calls with no results, and a provider refuses every later request that
+  carries them; the load now drops them.
+- **`bwn continue` opens in the mode the session was left in.** The mode is
+  saved in the session header; a resumed BUILD session used to open in
+  BRAINSTORM.
+- **Compaction keeps the request being worked on.** It pinned the session's
+  first request only, so in a long session the summary could carry the first
+  task and no trace of the current one. The newest request among the
+  summarised turns is now pinned as well, and carried through later
+  compactions.
+- **A transcript whose weight is in its recent steps is clipped, not
+  summarised at every step.** With large reads in the last few steps, each
+  step made a summary request and the transcript stayed over the budget. The
+  older results of the recent steps are now clipped first, the newest last,
+  and a summary is made only when there is something to fold in.
+- **Context-overflow recovery recognises every provider's wording and sends
+  a smaller request.** The build loop knew two phrasings of six, so a
+  llama.cpp or "context window" refusal ended the run; and the retry could
+  resend the same messages. It now uses the provider layer's check, clips
+  tool results until the transcript is at most half what was refused, and
+  does not retry when nothing could be made smaller.
+- **A scheduled or looping workflow stays in the project it was scheduled
+  in.** The store recorded no folder, so a session opened in another project
+  restored the workflow and ran it there, under that session's permission
+  mode; two open sessions also overwrote each other's queue. Each entry now
+  records its folder and its session: a session restores only its own
+  folder's entries whose session has ended, and writes the others back
+  untouched.
+- **`/undo` reverts an edit made in a conversational turn.** A request typed
+  as conversation in BUILD ("add a note please") wrote the file but recorded
+  no turn, so bare `/undo` said "no agent turn recorded" and `/checkpoints`
+  showed "(task not recorded)", also after `bwn continue`. A conversational
+  turn that changes a file is now the folder's last turn; one that changes
+  nothing leaves the last task to `/undo` as before.
+- **`/undo` puts a move back, and one file no longer blocks the rest.**
+  Undoing `move_path` restored the source but left the destination holding
+  the moved contents, losing what was there; a moved folder could not be
+  undone at all. A move is now moved back, and a file it overwrote is
+  restored. Files that are not text (images, archives) up to 2 MiB are kept
+  byte for byte, where a single one used to make `/undo` restore nothing for
+  the whole turn; a file too large to keep is named and the others are
+  restored. `apply_patch` records each file it names (and nothing when the
+  patch does not apply), and undoing a new file removes the folders made
+  for it.
+- **An edit that will be refused is not asked about first.** Writing over a
+  file the model had not read asked for approval and then refused with
+  "read(...) required before editing". The approval question is skipped;
+  rules, hooks and read-only modes still refuse as before.
+- **`install.sh` no longer installs a binary that cannot start.** On Alpine
+  (musl) or a glibc older than 2.34 it used to download the glibc build,
+  print "installed", and fail on `bwn version` with a loader error. It now
+  takes the new static x64 binary there, and when a release has none (0.22.0
+  and earlier, or arm64) it stops before installing and says why, with the
+  source-build command.
+- **`install.sh` in a Rosetta shell on Apple silicon installs the arm64
+  binary**, not the Intel one.
+- **`install.ps1` keeps `%VAR%` entries in your user PATH as written.** It
+  read the expanded PATH and wrote that back, which replaced entries such as
+  `%USERPROFILE%\bin` with their value at that moment. Uninstall had the same
+  flaw. Its closing lines also no longer say both "open a new window" and
+  "run bwn": bwn works in the window that ran the installer.
+- **`docs/platforms.md` named `--require-attest` for PowerShell.** The switch
+  is `-RequireAttest`, and the page now shows a command that can pass it.
 - **A recursive delete of a named folder under the system temp folder
   runs without asking** (`rm -rf /tmp/build`), where every absolute path
   asked and ended headless runs early. The temp folder itself, patterns,
@@ -143,6 +371,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped and the earlier block stood (exit 7).
 
 ### Added
+- **A statically linked Linux x64 binary** (`buildwithnexus-x86_64-unknown-linux-musl`)
+  on each release, with its `.sha256` and build-provenance attestation. It
+  needs no glibc, so it runs on Alpine and on older distributions.
+  `install.sh` picks it where the standard binary cannot run. Every pull
+  request builds it and starts it on Alpine.
+- **The install commands fetch the installer from the latest release**
+  (`releases/latest/download/install.sh` and `install.ps1`), not from the
+  `main` branch, so a merge no longer changes what a new install runs before
+  it has been through a release.
 - **An advisor model.** `advisor` (`{"provider", "model"}`, optionally
   `base_url` and `context_tokens`) in your own settings names a second model on
   its own endpoint. The `review` gate's reviewer runs on it, and so does any
@@ -2339,7 +2576,8 @@ pipeline. Every finding below is fixed and covered by a test.
   `.env.example`, which described code that no longer exists, and stopped
   tracking the `.omc/` tool state directory.
 
-[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.20.0

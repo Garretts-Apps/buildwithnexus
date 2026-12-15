@@ -1811,16 +1811,27 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 fn fit(s: &str, width: usize) -> String {
+    // Measured in cells: a CJK or emoji character takes two, and a panel
+    // row padded by character count would run past its column.
+    use crate::tui::{char_width, str_width};
     if width == 0 {
         return String::new();
     }
-    let count = s.chars().count();
-    let mut out = if count <= width {
+    let take = |max: usize| -> String {
+        let mut used = 0;
+        s.chars()
+            .take_while(|&c| {
+                used += char_width(c);
+                used <= max
+            })
+            .collect()
+    };
+    let mut out = if str_width(s) <= width {
         s.to_string()
     } else if width == 1 {
         "…".to_string()
     } else {
-        let prefix: String = s.chars().take(width - 1).collect();
+        let prefix = take(width - 1);
         let end = prefix.rfind(' ').unwrap_or(prefix.len());
         let mut clipped = prefix[..end].trim_end().to_string();
         if clipped.is_empty() {
@@ -1829,14 +1840,8 @@ fn fit(s: &str, width: usize) -> String {
         clipped.push('…');
         clipped
     };
-    while out.chars().count() < width {
-        out.push(' ');
-    }
-    // A word-boundary cut can still be one cell short of `width` after the
-    // ellipsis, which is what we want. Never past it.
-    if out.chars().count() > width {
-        out = out.chars().take(width).collect();
-    }
+    let pad = width.saturating_sub(str_width(&out));
+    out.extend(std::iter::repeat_n(' ', pad));
     out
 }
 
@@ -1965,6 +1970,21 @@ fn windows_host() -> (Duration, u64, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_panel_cell_is_fitted_by_cells_not_characters() {
+        use crate::tui::str_width;
+        for (text, width) in [
+            ("日本語のテキスト", 8),
+            ("ok 🎉🎉🎉🎉 done", 9),
+            ("plain", 8),
+            ("日本", 4),
+        ] {
+            assert_eq!(str_width(&super::fit(text, width)), width, "{text:?}");
+        }
+        assert_eq!(super::fit("日本", 4), "日本");
+        assert_eq!(super::fit("abcdef", 4), "abc…");
+    }
+
     use super::*;
 
     #[allow(clippy::field_reassign_with_default)]

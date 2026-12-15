@@ -1267,7 +1267,7 @@ fn interruptible_reader_passes_a_stream_through_unchanged() {
     r.read_to_end(&mut out).unwrap();
     assert_eq!(out, data);
     // A worker's result comes back through `interruptible` as-is.
-    assert_eq!(interruptible(|| 7).unwrap(), 7);
+    assert_eq!(interruptible(|_| 7).unwrap(), 7);
 }
 
 #[test]
@@ -1841,6 +1841,59 @@ fn read_timeout_after_post_is_not_retried() {
     assert_eq!(handle.join().unwrap(), 1, "the POST must be sent once");
 }
 
+// An interrupt returns at once; the worker it leaves behind is told, and
+// sends no retry and prints no "retrying" line after the person moved on.
+#[test]
+fn an_abandoned_request_is_told_and_sends_no_retry() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = interruptible_until(
+        move |gone: &AtomicBool| {
+            let t = std::time::Instant::now();
+            while !gone.load(Ordering::Relaxed) && t.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = tx.send(gone.load(Ordering::Relaxed));
+        },
+        || true,
+    );
+    assert_eq!(r.unwrap_err(), "interrupted");
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let gone = Arc::new(AtomicBool::new(false));
+    let (h, g) = (hits.clone(), gone.clone());
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { break };
+            h.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            // The interrupt lands while the first attempt is in flight.
+            g.store(true, Ordering::SeqCst);
+            let _ = sock.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy",
+            );
+        }
+    });
+    let err = send_raw_blocking(agent().post(&url), b"{}", &gone).unwrap_err();
+    assert_eq!(err, "interrupted");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "no attempt after the interrupt"
+    );
+}
+
 #[test]
 fn connect_failure_is_retried() {
     let port = {
@@ -2350,9 +2403,75 @@ fn ollama_stream_collects_whole_tool_calls_with_object_args() {
     assert_eq!(r.calls.len(), 2);
     assert_eq!(r.calls[0].name, "read_file");
     assert_eq!(r.calls[0].input, json!({"path": "a"}));
-    // Synthesized, position-stable ids (Ollama sends none).
-    assert_eq!(r.calls[0].id, "ollama-call-0");
-    assert_eq!(r.calls[1].id, "ollama-call-1");
+    // Synthesized ids (Ollama sends none), never repeated in a transcript:
+    // a second reply's calls must not reuse the first's.
+    assert!(
+        r.calls[0].id.starts_with("ollama-call-"),
+        "{}",
+        r.calls[0].id
+    );
+    let again = drain_ollama(ndjson);
+    let mut ids: Vec<&str> = r
+        .calls
+        .iter()
+        .chain(&again.calls)
+        .map(|c| c.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "{ids:?}");
+}
+
+#[test]
+fn openai_stream_refuses_an_absurd_tool_call_index() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":10000000,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}}]}\n\
+                   data: [DONE]\n";
+    let mut out = String::new();
+    let r = openai_stream(
+        Cursor::new(sse.as_bytes().to_vec()),
+        &mut |t| out.push_str(t),
+        &mut |_| {},
+    );
+    let Err(e) = r else {
+        panic!("refused, not allocated")
+    };
+    assert!(e.contains("tool call"), "{e}");
+}
+
+#[test]
+fn openai_stream_keeps_fragments_with_the_call_that_took_over_an_index() {
+    // A gateway that sends index 0 for every call, and the id only on a
+    // call's first fragment.
+    let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"fa\",\"arguments\":\"{\\\"x\\\":1}\"}}]}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\",\"function\":{\"name\":\"fb\",\"arguments\":\"\"}}]}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"y\\\":2}\"}}]}}]}\n\
+                   data: [DONE]\n";
+    let r = drain_openai(sse);
+    assert_eq!(r.calls.len(), 2);
+    assert_eq!(r.calls[0].input, json!({"x": 1}));
+    assert_eq!(r.calls[1].name, "fb");
+    assert_eq!(r.calls[1].input, json!({"y": 2}));
+}
+
+#[test]
+fn a_stray_byte_does_not_fail_a_streamed_reply() {
+    let mut sse = b"data: {\"choices\":[{\"delta\":{\"content\":\"caf".to_vec();
+    sse.push(0xff);
+    sse.extend_from_slice(b" ok\"}}]}\ndata: [DONE]\n");
+    let mut out = String::new();
+    let r = openai_stream(Cursor::new(sse), &mut |t| out.push_str(t), &mut |_| {}).unwrap();
+    assert!(
+        r.text.starts_with("caf") && r.text.ends_with(" ok"),
+        "{}",
+        r.text
+    );
+
+    let mut nd = b"{\"message\":{\"role\":\"assistant\",\"content\":\"caf".to_vec();
+    nd.push(0xff);
+    nd.extend_from_slice(b"\"},\"done\":false}\n{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n");
+    let mut out = String::new();
+    let r = ollama_stream(Cursor::new(nd), &mut |t| out.push_str(t), &mut |_| {}).unwrap();
+    assert!(r.text.starts_with("caf"), "{}", r.text);
 }
 
 #[test]
@@ -3405,4 +3524,49 @@ fn a_tool_calls_extra_content_goes_back_with_it() {
     assert!(plain["messages"][0]["tool_calls"][0]
         .get("extra_content")
         .is_none());
+}
+
+// The agent's overflow recovery reads the explained message, not the body:
+// every phrasing status_advice recognises must still read as an overflow.
+#[test]
+fn every_explained_overflow_reads_as_an_overflow() {
+    let c = ctx("m", false, false);
+    for body in [
+        r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":2150,"n_ctx":2048}}"#,
+        r#"{"error":"Trying to keep the first 56390 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough."}"#,
+        r#"{"error":{"message":"This model's maximum context length is 8192 tokens."}}"#,
+        r#"{"error":{"message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#,
+        r#"{"error":{"message":"input exceeds the context window of this model"}}"#,
+        r#"{"error":{"message":"too many tokens in the request"}}"#,
+    ] {
+        let m = explained(400, body, &c);
+        assert!(context_overflow(&m.to_ascii_lowercase()), "{m}");
+    }
+}
+
+#[test]
+fn a_local_url_is_one_whose_host_is_this_machine() {
+    for url in [
+        "http://localhost:11434",
+        "http://LOCALHOST/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://127.8.9.1/v1",
+        "http://[::1]:1234/v1",
+        "http://0.0.0.0:8000",
+        "http://user:pw@localhost:1/v1",
+        "localhost:11434",
+    ] {
+        assert!(is_local_url(url), "{url}");
+    }
+    for url in [
+        "https://localhost.attacker.example/v1",
+        "https://api.example.com/v1?via=127.0.0.1",
+        "https://api.example.com/localhost",
+        "http://[2001:db8::1]/v1",
+        "https://127.0.0.1.example.com/v1",
+        "https://example.com/0.0.0.0",
+        "http://localhost@example.com/v1",
+    ] {
+        assert!(!is_local_url(url), "{url}");
+    }
 }

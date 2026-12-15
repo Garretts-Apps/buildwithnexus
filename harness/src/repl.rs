@@ -95,16 +95,22 @@ pub(super) fn repl(
 
     // The REPL owns the id SessionStart already announced: a fresh one, or
     // the session `bwn continue` / `bwn resume <id>` asked to open.
+    let mut mode = Mode::Brainstorm;
     let (mut transcript, mut sid) = match session::take_resume_on_start() {
         Some(s) => {
             show_resumed(&s, cwd);
+            // Where the session was left, not where a new one starts.
+            mode = match s.mode.as_deref() {
+                Some("build") => Mode::Build,
+                Some("plan") => Mode::Plan,
+                _ => Mode::Brainstorm,
+            };
             (s.msgs, s.id)
         }
         None => (Vec::new(), session::current_or_new()),
     };
     session::set_current(&sid);
     trace::set_session(&sid);
-    let mut mode = Mode::Brainstorm;
     let mut last_suggested_mode: Option<&'static str> = None;
     // /btw: extra context injected into the next task without interrupting.
     let mut btw_ctx: Option<String> = None;
@@ -917,6 +923,7 @@ pub(super) fn repl(
 
         // Lazy MCP connect: kicked off by the first real prompt, never at
         // startup, so servers only spawn once the session is actually used.
+        agent::ask_exception_for_extensions(perm, cwd);
         mcp::start_background();
 
         // Every mode sends attached images, on its own user message after the
@@ -935,6 +942,14 @@ pub(super) fn repl(
             prompt: t.to_string(),
             typed,
         });
+        session::note_mode(
+            &sid,
+            match mode {
+                Mode::Build => "build",
+                Mode::Plan => "plan",
+                Mode::Brainstorm => "brainstorm",
+            },
+        );
         // Every mode reads and extends the one conversation, saved as the
         // session after each turn.
         let r = if conversational {
@@ -961,6 +976,10 @@ pub(super) fn repl(
         switch_after_turn(r, &mut mode);
         follow_reported_window(&mut provider, &transcript);
         tui::bell();
+        // Piped in with nobody to accept the posture: nothing more can run.
+        if crate::posture::stopped_with_no_one() && !raw {
+            return Ok(());
+        }
     }
 }
 
@@ -2165,13 +2184,13 @@ pub(super) fn handle_model(provider: &mut Provider) {
         options.push((
             p.id.to_string(),
             p.default_model.to_string(),
-            format!("{} ({})", p.label, status),
+            format!("{} · {}", p.label, status),
         ));
         for m in p.more_models {
             options.push((
                 p.id.to_string(),
                 m.to_string(),
-                format!("{} ({})", p.label, status),
+                format!("{} · {}", p.label, status),
             ));
         }
     }

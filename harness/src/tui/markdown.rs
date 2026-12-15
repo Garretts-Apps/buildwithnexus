@@ -554,8 +554,19 @@ fn wrap_tokens(s: &str, width: usize) -> Vec<String> {
         }
         if tw > width && line_w == 0 {
             let (fit, more) = split_width(token, width);
-            out.push(fit);
-            rest = more;
+            // A comment or a string is one token: cut it between words
+            // where it has any, not at the last column.
+            let at = fit.trim_end().rfind(' ').filter(|_| !more.starts_with(' '));
+            match at.filter(|&at| !fit[..at].trim().is_empty()) {
+                Some(at) => {
+                    out.push(fit[..at].to_string());
+                    rest = &rest[at + 1..];
+                }
+                None => {
+                    out.push(fit);
+                    rest = more;
+                }
+            }
             continue;
         }
         line.push_str(token);
@@ -583,11 +594,13 @@ fn next_token(s: &str) -> &str {
     if c == '"' || c == '\'' || c == '`' {
         return string_token(s, c);
     }
-    if s.starts_with("//") || (s.starts_with("/*") && !s.contains("*/")) {
+    if s.starts_with("//") {
         return s;
     }
-    if let Some(end) = s.find("*/").filter(|_| s.starts_with("/*")) {
-        return &s[..end + 2];
+    // Looked for only behind a `/*`: searching every token's remainder for
+    // `*/` made a long line cost its length squared.
+    if s.starts_with("/*") {
+        return s.find("*/").map_or(s, |end| &s[..end + 2]);
     }
     if is_token_ident(c) {
         let n: usize = s
@@ -677,14 +690,91 @@ pub(super) fn paint_code_rows(
     st: &mut crate::highlight::State,
 ) -> Vec<String> {
     let inner = code_frame_inner(width);
+    let expanded;
+    let line = if line.contains('\t') {
+        expanded = expand_tabs(line);
+        expanded.as_str()
+    } else {
+        line
+    };
     let parts = wrap_tokens(line, inner);
     if parts.is_empty() {
         return vec![code_box_line("", width)];
     }
-    parts
-        .into_iter()
-        .map(|part| code_box_line(&style_code_piece(lang, &part, st), width))
-        .collect()
+    // The line is coloured whole and then cut into its rows: lexing each
+    // row by itself painted the second row of a comment or a string as code.
+    let styled = style_code_piece(lang, line, st);
+    if parts.len() == 1 {
+        return vec![code_box_line(&styled, width)];
+    }
+    match split_styled(&styled, &parts) {
+        Some(rows) => rows.iter().map(|r| code_box_line(r, width)).collect(),
+        None => parts.iter().map(|p| code_box_line(p, width)).collect(),
+    }
+}
+
+// A tab in code is the spaces up to the next 8-column stop: the frame is
+// measured in cells and a raw tab would push its right edge out.
+fn expand_tabs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut col = 0usize;
+    for c in line.chars() {
+        if c == '\t' {
+            let n = 8 - col % 8;
+            out.extend(std::iter::repeat_n(' ', n));
+            col += n;
+        } else {
+            out.push(c);
+            col += char_width(c);
+        }
+    }
+    out
+}
+
+// Cut `styled` (a coloured line) into the rows `parts` (its plain text,
+// wrapped, with the blanks at each cut dropped). Each row is closed with a
+// reset and the next one starts with the colours still in force. None when
+// the two do not line up, which the caller answers with plain rows.
+fn split_styled(styled: &str, parts: &[String]) -> Option<Vec<String>> {
+    let mut rows = Vec::with_capacity(parts.len());
+    let mut active = String::new();
+    let mut it = styled.chars().peekable();
+    for part in parts {
+        let mut row = active.clone();
+        let mut want = part.chars().peekable();
+        while let Some(&w) = want.peek() {
+            let c = it.next()?;
+            if c == '\x1b' {
+                let start = row.len();
+                row.push(c);
+                eat_escape(&mut it, Some(&mut row));
+                let seq = &row[start..];
+                if seq.ends_with('m') && seq.starts_with("\x1b[") {
+                    if seq == "\x1b[0m" || seq == "\x1b[m" {
+                        active.clear();
+                    } else if seq == "\x1b[39m" {
+                        // Default foreground: the colours before it are over.
+                        active = active
+                            .split_inclusive('m')
+                            .filter(|s| !s.starts_with("\x1b[3") && !s.starts_with("\x1b[9"))
+                            .collect();
+                    } else {
+                        active.push_str(seq);
+                    }
+                }
+            } else if c == w {
+                row.push(c);
+                want.next();
+            } else if !c.is_whitespace() {
+                return None;
+            }
+        }
+        if !active.is_empty() {
+            row.push_str("\x1b[0m");
+        }
+        rows.push(row);
+    }
+    Some(rows)
 }
 
 pub(super) fn paint_fenced(lang: &str, lines: &[String], width: usize) -> Vec<String> {
@@ -936,6 +1026,64 @@ pub(super) fn code_box_line(text: &str, w: usize) -> String {
     };
     let pad = inner.saturating_sub(str_width(&strip_ansi(&shown)));
     format!("  {} {shown}{} {}", dim("│"), " ".repeat(pad), dim("│"))
+}
+
+// A row of a code box drawn for another width, drawn again for `w`: the
+// rules are made the new length and a code row is wrapped inside the new
+// frame. Without this a narrower window wrapped the old frame as if it were
+// text and left its corners and bars on rows of their own. None for a line
+// that is not part of a code box (or already fits `w` exactly).
+pub(super) fn reframe_code_row(line: &str, w: usize) -> Option<Vec<String>> {
+    let plain = strip_ansi(line);
+    if !plain.starts_with("  ") || str_width(&plain) == w.max(4) {
+        return None;
+    }
+    let body = &plain[2..];
+    if body.starts_with('╭') && body.ends_with('╮') {
+        let label = body
+            .strip_prefix("╭─ ")
+            .and_then(|r| r.split(' ').next())
+            .unwrap_or("");
+        return Some(vec![code_box_header(label, w)]);
+    }
+    if body.starts_with('╰')
+        && body.ends_with('╯')
+        && body.chars().skip(1).all(|c| c == '─' || c == '╯')
+    {
+        return Some(vec![code_box_footer(w)]);
+    }
+    if !(body.starts_with("│ ") && body.ends_with(" │") && body.matches('│').count() == 2) {
+        return None;
+    }
+    let first = line.find('│')? + '│'.len_utf8();
+    let last = line.rfind('│')?;
+    // Between the bars: the colour's end, a space, the code and its padding,
+    // a space, the next bar's colour.
+    let mut inner = &line[first..last];
+    while let Some(rest) = leading_sgr(inner) {
+        inner = rest;
+    }
+    inner = inner.strip_prefix(' ')?;
+    if let Some(at) = inner.rfind("\x1b[") {
+        if inner[at..].ends_with('m') && !inner[at + 2..inner.len() - 1].contains('\x1b') {
+            let seq = &inner[at + 2..inner.len() - 1];
+            if seq.chars().all(|c| c.is_ascii_digit() || c == ';') {
+                inner = &inner[..at];
+            }
+        }
+    }
+    let code = inner.trim_end_matches(' ');
+    let rows = wrap_ansi_line(code, code_frame_inner(w.max(4)));
+    Some(rows.iter().map(|r| code_box_line(r, w)).collect())
+}
+
+fn leading_sgr(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("\x1b[")?;
+    let end = rest.find('m')?;
+    rest[..end]
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == ';')
+        .then(|| &rest[end + 1..])
 }
 
 pub(super) fn starts_like_top_level_json(text: &str) -> bool {

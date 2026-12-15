@@ -1,5 +1,5 @@
 # Install the native buildwithnexus binary. No elevation, no Node.
-#   irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex
+#   irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1 | iex
 #   powershell -File install.ps1 -Version 0.21.0
 #   powershell -File install.ps1 -Uninstall
 # CI passes -File and -Sha256 for a binary this job just built.
@@ -23,6 +23,32 @@ if ($Version.StartsWith('v')) { $Version = $Version.Substring(1) }
 
 function Say([string]$Text) { Write-Output $Text }
 
+# The user PATH as stored. [Environment]::GetEnvironmentVariable expands
+# %VAR% entries, and writing that back replaces them with today's values.
+function Get-RawUserPath {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+  if (-not $key) { return '' }
+  try {
+    return [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  } finally { $key.Close() }
+}
+
+function Set-RawUserPath([string]$Value) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  try {
+    $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+  } finally { $key.Close() }
+  # A registry write alone tells no one. Setting (here: clearing) any user
+  # variable through the API broadcasts the change, so windows opened next
+  # see the new PATH without a sign-out.
+  [Environment]::SetEnvironmentVariable('BWN_PATH_REFRESH', $null, 'User')
+}
+
+function Test-SameFolder([string]$Part, [string]$Folder) {
+  if (-not $Part) { return $false }
+  return [Environment]::ExpandEnvironmentVariables($Part).TrimEnd('\') -eq $Folder.TrimEnd('\')
+}
+
 if ($NoAttest -and $RequireAttest) {
   throw '-NoAttest and -RequireAttest cannot be combined'
 }
@@ -32,13 +58,13 @@ if ($Uninstall) {
     $p = Join-Path $Prefix $name
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
   }
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  $userPath = Get-RawUserPath
   if ($userPath) {
     $kept = @()
     foreach ($part in ($userPath -split ';')) {
-      if ($part -and ($part.TrimEnd('\') -ne $Prefix.TrimEnd('\'))) { $kept += $part }
+      if ($part -and -not (Test-SameFolder $part $Prefix)) { $kept += $part }
     }
-    [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+    if (($kept -join ';') -ne $userPath) { Set-RawUserPath ($kept -join ';') }
   }
   Say "removed $Prefix\bwn.exe and buildwithnexus.exe"
   return
@@ -121,24 +147,22 @@ try {
   Copy-Item -LiteralPath $tmp -Destination $dest -Force
   Copy-Item -LiteralPath $dest -Destination $alias -Force
 
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  $userPath = Get-RawUserPath
   $already = $false
-  if ($userPath) {
-    foreach ($part in ($userPath -split ';')) {
-      if ($part -and ($part.TrimEnd('\') -eq $Prefix.TrimEnd('\'))) { $already = $true }
-    }
+  foreach ($part in ($userPath -split ';')) {
+    if (Test-SameFolder $part $Prefix) { $already = $true }
   }
   if (-not $already) {
-    $joined = if ($userPath) { "$userPath;$Prefix" } else { $Prefix }
-    [Environment]::SetEnvironmentVariable('Path', $joined, 'User')
-    Say "Added $Prefix to your user PATH. Open a new window before bwn works there."
-  } else {
-    Say "bwn is already on your user PATH"
+    $joined = if ($userPath) { $userPath.TrimEnd(';') + ";$Prefix" } else { $Prefix }
+    Set-RawUserPath $joined
   }
   $env:Path = "$Prefix;" + $env:Path
   Say "installed $dest"
   & $dest version
   if ($LASTEXITCODE -ne 0) { throw "installed bwn version exited $LASTEXITCODE" }
+  if (-not $already) {
+    Say "Added $Prefix to your user PATH. bwn works in this window now; windows that were already open need reopening."
+  }
   Say "Open your project folder in PowerShell and run: bwn"
 } finally {
   Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue

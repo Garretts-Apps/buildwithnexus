@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -668,11 +669,23 @@ fn with_fallback(
     }
 }
 
+// By the host the URL names, not by what the text contains: a name like
+// localhost.example.com, or a loopback address in the path or query, is a
+// remote server that costs money and must count against the budget.
 fn is_local_url(url: &str) -> bool {
-    url.contains("localhost")
-        || url.contains("127.0.0.1")
-        || url.contains("::1")
-        || url.contains("0.0.0.0")
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// The model names a server says it serves (Ollama's installed list, or an
@@ -1087,18 +1100,30 @@ fn request_inner(
 // minutes. An abandoned worker's response is dropped when it arrives, which
 // closes the connection and stops the server's generation.
 fn interruptible<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+) -> Result<T, String> {
+    interruptible_until(work, crate::tui::interrupted)
+}
+
+// `work` is handed a flag that turns true once nobody waits for its result:
+// a worker that would retry or wait reads it and stops instead.
+fn interruptible_until<T: Send + 'static>(
+    work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    interrupted: impl Fn() -> bool,
 ) -> Result<T, String> {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
+    let abandoned = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = abandoned.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(work());
+        let _ = tx.send(work(&seen));
     });
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(v) => return Ok(v),
             Err(RecvTimeoutError::Timeout) => {
-                if crate::tui::interrupted() {
+                if interrupted() {
+                    abandoned.store(true, Ordering::Relaxed);
                     return Err("interrupted".to_string());
                 }
             }
@@ -1106,6 +1131,21 @@ fn interruptible<T: Send + 'static>(
                 return Err("request failed: worker thread exited".to_string())
             }
         }
+    }
+}
+
+// The wait before a retry, in slices; false when the request was abandoned.
+fn wait_unless_abandoned(ms: u64, abandoned: &AtomicBool) -> bool {
+    let until = Instant::now() + Duration::from_millis(ms);
+    loop {
+        if abandoned.load(Ordering::Relaxed) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
 
@@ -1177,12 +1217,13 @@ impl Read for InterruptibleReader {
 // `body` is the serialised request: it moves to the worker, and every attempt
 // sends those same bytes.
 fn send_raw(req: crate::net::Request, body: Vec<u8>) -> Result<crate::net::Response, String> {
-    interruptible(move || send_raw_blocking(req, &body))?
+    interruptible(move |abandoned| send_raw_blocking(req, &body, abandoned))?
 }
 
 fn send_raw_blocking(
     req: crate::net::Request,
     body: &[u8],
+    abandoned: &AtomicBool,
 ) -> Result<crate::net::Response, String> {
     let mut retries = 0;
     let mut delay_ms = 500;
@@ -1195,6 +1236,10 @@ fn send_raw_blocking(
     }
 
     loop {
+        // An interrupt gave up on this request: no further attempt is sent.
+        if abandoned.load(Ordering::Relaxed) {
+            return Err("interrupted".to_string());
+        }
         match req.clone().send_json_bytes(body) {
             Ok(resp) if (300..400).contains(&resp.status()) => {
                 let to = resp.header("location").unwrap_or("?").to_string();
@@ -1210,6 +1255,9 @@ fn send_raw_blocking(
                 let detail = resp.into_string().unwrap_or_default();
                 let budget = retries_for(code, &detail);
                 if retries < budget {
+                    if abandoned.load(Ordering::Relaxed) {
+                        return Err("interrupted".to_string());
+                    }
                     retries += 1;
                     crate::debug_panel::note_retry();
                     let wait = server_wait.unwrap_or_else(|| jitter(delay_ms));
@@ -1224,7 +1272,9 @@ fn send_raw_blocking(
                         "  ⟳ {why} (HTTP {code}) — retrying in {:.1}s ({retries}/{budget})",
                         wait as f64 / 1000.0,
                     ));
-                    std::thread::sleep(Duration::from_millis(wait));
+                    if !wait_unless_abandoned(wait, abandoned) {
+                        return Err("interrupted".to_string());
+                    }
                     delay_ms = (delay_ms * 2).min(10_000);
                     continue;
                 }
@@ -1251,6 +1301,9 @@ fn send_raw_blocking(
                 // delivered may mean the server is still generating (and
                 // billing) the first attempt.
                 if transport_retryable(&e) && retries < budget {
+                    if abandoned.load(Ordering::Relaxed) {
+                        return Err("interrupted".to_string());
+                    }
                     retries += 1;
                     crate::debug_panel::note_retry();
                     let wait = jitter(delay_ms);
@@ -1258,7 +1311,9 @@ fn send_raw_blocking(
                         "  ⟳ connection error — retrying in {:.1}s ({retries}/{budget})",
                         wait as f64 / 1000.0,
                     ));
-                    std::thread::sleep(Duration::from_millis(wait));
+                    if !wait_unless_abandoned(wait, abandoned) {
+                        return Err("interrupted".to_string());
+                    }
                     delay_ms = (delay_ms * 2).min(10_000);
                     continue;
                 }
@@ -1442,9 +1497,9 @@ fn jitter(ms: u64) -> u64 {
 fn server_down_msg(url: &str) -> String {
     let base = origin(url);
     let wrong = if in_session() {
-        "/model <name> or `buildwithnexus init` sets a new one."
+        "/model <name> or `bwn setup` sets a new one."
     } else {
-        "--base-url <url> (or base_url in settings.json) sets another; `buildwithnexus init` sets it up again."
+        "--base-url <url> (or base_url in settings.json) sets another; `bwn setup` sets it up again."
     };
     if url.starts_with("https://") && !is_local_url(url) {
         return format!(
@@ -1675,7 +1730,7 @@ fn model_missing(lower: &str) -> bool {
             || lower.contains("no such model"))
 }
 
-fn context_overflow(lower: &str) -> bool {
+pub(crate) fn context_overflow(lower: &str) -> bool {
     lower.contains("exceed_context_size")
         || lower.contains("context size")
         || lower.contains("context length")
@@ -1909,6 +1964,24 @@ fn parse_args(args: &str) -> Value {
     serde_json::from_str(args).unwrap_or_else(|_| json!({ crate::tools::INVALID_ARGS: args }))
 }
 
+// An id for a tool call the server gave none: `<prefix>-<run>-<n>`, where
+// `run` differs between processes, so a resumed session's new ids never
+// repeat the ones already in its transcript.
+pub(crate) fn local_call_id(prefix: &str) -> String {
+    static RUN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUN.get_or_init(|| {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        (ms as u32) ^ std::process::id().rotate_left(16)
+    });
+    format!(
+        "{prefix}-{run:08x}-{}",
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 // Iterate `data:` payloads of an SSE stream, handing each JSON value to `f`.
 // `f` returns true to stop early (e.g. on [DONE]). Takes any reader so the
 // streaming parsers are unit-testable against an in-memory byte slice.
@@ -1919,15 +1992,19 @@ fn parse_args(args: &str) -> Value {
 fn for_each_sse(reader: impl Read, mut f: impl FnMut(&str) -> bool) -> Result<bool, String> {
     // Reuse one buffer across lines instead of allocating a String per line.
     let mut reader = BufReader::with_capacity(32 * 1024, reader);
-    let mut line = String::new();
+    let mut raw = Vec::new();
     let mut last_poll = Instant::now();
     // A server may answer a stream request with a plain JSON error (a 200
     // whose body is `{"error": …}`): keep the first such line, and name it
     // if no event ever came.
     let (mut saw_event, mut stray): (bool, Option<String>) = (false, None);
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
+        raw.clear();
+        // Bytes, read as text leniently: one byte that is not UTF-8 costs
+        // that character, not the reply already on screen.
+        let read = reader.read_until(b'\n', &mut raw);
+        let line = String::from_utf8_lossy(&raw);
+        match read {
             Ok(0) => {
                 if !saw_event {
                     if let Some(msg) = stray.as_deref().and_then(stray_error) {

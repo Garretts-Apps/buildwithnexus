@@ -114,8 +114,8 @@ function handoff(bin, env = process.env) {
 function tip(result) {
   if (!result.first) return '';
   const install = process.platform === 'win32'
-    ? "irm https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.ps1 | iex"
-    : 'curl -fsSL https://raw.githubusercontent.com/Garretts-Apps/buildwithnexus/main/scripts/install.sh | sh';
+    ? "irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.ps1 | iex"
+    : 'curl -fsSL https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/install.sh | sh';
   return 'buildwithnexus: the next `bwn` starts the native binary, without Node.\n' +
     `  Native install: ${install}\n`;
 }

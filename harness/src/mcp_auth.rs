@@ -553,6 +553,36 @@ fn secure_url(raw: &str, what: &str) -> Result<Url, String> {
     Ok(u)
 }
 
+/// A remote MCP server's metadata chooses where the sign-in requests go.
+/// It may not choose this machine or a private network: only a server that
+/// is itself on this machine may name endpoints here.
+fn reachable_for(raw: &str, what: &str, mcp_url: &Url) -> Result<(), String> {
+    if is_loopback(mcp_url) {
+        return Ok(());
+    }
+    let u = Url::parse(raw).map_err(|e| format!("{what} '{raw}' is not a URL: {e}"))?;
+    let inside = match u.host() {
+        Some(url::Host::Ipv4(ip)) => private_or_local(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => private_or_local(IpAddr::V6(ip)),
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost") || crate::tools::private_network_host(&d)
+        }
+        None => true,
+    };
+    if inside {
+        return Err(format!(
+            "{what} {raw} is on this machine or a private network, and {} is not, so it is not used for signing in",
+            origin(mcp_url)
+        ));
+    }
+    Ok(())
+}
+
+fn private_or_local(ip: IpAddr) -> bool {
+    crate::tools::is_private_ip(ip) || crate::tools::is_blocked_ip(ip)
+}
+
 fn origin(u: &Url) -> String {
     let mut o = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""));
     if let Some(p) = u.port() {
@@ -619,6 +649,21 @@ struct ServerMetadata {
     iss_required: bool,
 }
 
+fn endpoints_reachable_for(meta: &ServerMetadata, mcp_url: &Url) -> Result<(), String> {
+    let named = [
+        ("authorization_endpoint", Some(&meta.authorization_endpoint)),
+        ("token_endpoint", Some(&meta.token_endpoint)),
+        ("registration_endpoint", meta.registration_endpoint.as_ref()),
+        ("revocation_endpoint", meta.revocation_endpoint.as_ref()),
+    ];
+    for (what, raw) in named {
+        if let Some(raw) = raw {
+            reachable_for(raw, what, mcp_url)?;
+        }
+    }
+    Ok(())
+}
+
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
@@ -650,12 +695,22 @@ fn parse_server_metadata(v: &Value, issuer: &str) -> Result<ServerMetadata, Stri
                 .collect()
         })
     };
-    if let Some(methods) = list("code_challenge_methods_supported") {
-        if !methods.iter().any(|m| m == "S256") {
+    // A server that does not list its methods has not said it checks the
+    // challenge at all (RFC 8414: absent means PKCE is unsupported), and one
+    // that ignores it leaves the code usable by whoever intercepts it.
+    match list("code_challenge_methods_supported") {
+        Some(methods) if methods.iter().any(|m| m == "S256") => {}
+        Some(_) => {
             return Err(
                 "the authorization server does not support PKCE with S256, which bwn requires"
                     .into(),
-            );
+            )
+        }
+        None => {
+            return Err(
+                "the authorization server's metadata has no code_challenge_methods_supported, so it does not say it supports PKCE with S256, which bwn requires"
+                    .into(),
+            )
         }
     }
     Ok(ServerMetadata {
@@ -755,6 +810,7 @@ fn discover(
     let mut candidates = Vec::new();
     if let Some(m) = &challenge.resource_metadata {
         secure_url(m, "resource_metadata")?;
+        reachable_for(m, "resource_metadata", mcp_url)?;
         candidates.push(m.clone());
     }
     candidates.extend(resource_metadata_urls(mcp_url));
@@ -801,6 +857,7 @@ fn discover(
         }
     };
     let issuer_url = secure_url(&issuer, "authorization server")?;
+    reachable_for(&issuer, "authorization server", mcp_url)?;
     let mut meta = None;
     for c in server_metadata_urls(&issuer_url) {
         if let Some(v) = get_json(client, &c)? {
@@ -810,6 +867,7 @@ fn discover(
     }
     let meta =
         meta.ok_or_else(|| format!("no authorization server metadata found for {issuer}"))?;
+    endpoints_reachable_for(&meta, mcp_url)?;
     let scope = settings
         .scopes
         .clone()
@@ -1556,6 +1614,41 @@ mod tests {
             .contains("not https://"));
     }
 
+    // A remote server's metadata cannot point the sign-in at this machine
+    // or a private network; a server on this machine can.
+    #[test]
+    fn a_remote_server_cannot_name_endpoints_on_this_machine() {
+        let remote = Url::parse("https://mcp.example/mcp").unwrap();
+        let local = Url::parse("http://127.0.0.1:9000/mcp").unwrap();
+        for inside in [
+            "http://127.0.0.1:8080/token",
+            "http://localhost:8080/token",
+            "https://[::1]/token",
+            "https://10.0.0.5/token",
+            "https://192.168.1.10/token",
+            "https://169.254.169.254/latest",
+            "https://app.localhost/token",
+        ] {
+            let e = reachable_for(inside, "token_endpoint", &remote).unwrap_err();
+            assert!(e.contains("private network"), "{inside}: {e}");
+            assert!(
+                reachable_for(inside, "token_endpoint", &local).is_ok(),
+                "{inside}"
+            );
+        }
+        assert!(reachable_for("https://auth.example/token", "token_endpoint", &remote).is_ok());
+        let meta = ServerMetadata {
+            issuer: "https://auth.example".into(),
+            authorization_endpoint: "https://auth.example/authorize".into(),
+            token_endpoint: "https://auth.example/token".into(),
+            registration_endpoint: Some("http://127.0.0.1:8080/register".into()),
+            ..Default::default()
+        };
+        assert!(endpoints_reachable_for(&meta, &remote)
+            .unwrap_err()
+            .contains("registration_endpoint"));
+    }
+
     #[test]
     fn server_metadata_is_checked_against_its_issuer() {
         let good = json!({
@@ -1589,12 +1682,14 @@ mod tests {
         assert!(parse_server_metadata(&v, "https://auth.example/t")
             .unwrap_err()
             .contains("S256"));
-        // No list at all: S256 is still what gets sent.
+        // No list at all: the server has not said it checks the challenge.
         let mut v = good.clone();
         v.as_object_mut()
             .unwrap()
             .remove("code_challenge_methods_supported");
-        assert!(parse_server_metadata(&v, "https://auth.example/t").is_ok());
+        assert!(parse_server_metadata(&v, "https://auth.example/t")
+            .unwrap_err()
+            .contains("code_challenge_methods_supported"));
         let mut v = good;
         v.as_object_mut().unwrap().remove("authorization_endpoint");
         assert!(parse_server_metadata(&v, "https://auth.example/t")

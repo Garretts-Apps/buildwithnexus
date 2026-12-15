@@ -408,7 +408,11 @@ impl Transcript {
         if w != self.width {
             self.open = None;
             self.width = w;
-            self.wrapped = self.lines.iter().map(|l| wrap_ansi_line(l, w)).collect();
+            self.wrapped = self
+                .lines
+                .iter()
+                .map(|l| reframe_code_row(l, w).unwrap_or_else(|| wrap_ansi_line(l, w)))
+                .collect();
             self.rows = self.wrapped.iter().map(Vec::len).sum();
         }
     }
@@ -1178,6 +1182,74 @@ fn expand_pastes(text: &str) -> String {
     out
 }
 
+const PASTE_GONE: &str = " — not kept]";
+
+// Every `[pasted 1,234 chars]`-shaped token in `text`, whichever paste (or
+// none) it names.
+fn paste_tokens(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("[pasted ") {
+        let start = from + at;
+        let body = &text[start + 8..];
+        let digits = body
+            .find(|c: char| !c.is_ascii_digit() && c != ',')
+            .unwrap_or(body.len());
+        let after = &body[digits..];
+        let tail = after.strip_prefix(" chars").and_then(|t| {
+            if t.starts_with(']') {
+                Some(1)
+            } else if t.starts_with(PASTE_GONE) {
+                Some(PASTE_GONE.len())
+            } else {
+                let n = t.strip_prefix(" #")?;
+                let d = n.find(|c: char| !c.is_ascii_digit())?;
+                (d > 0 && n[d..].starts_with(']')).then_some(2 + d + 1)
+            }
+        });
+        match tail.filter(|_| digits > 0) {
+            Some(tail) => {
+                let end = start + 8 + digits + " chars".len() + tail;
+                found.push(&text[start..end]);
+                from = end;
+            }
+            None => from = start + 8,
+        }
+    }
+    found
+}
+
+/// A paste token in `text` that names no paste held now: one recalled from
+/// an earlier session's history. Sending it would send the token itself.
+fn lost_paste(text: &str) -> Option<String> {
+    let tokens = paste_tokens(text);
+    if tokens.is_empty() {
+        return None;
+    }
+    screen::with(|s| {
+        tokens
+            .into_iter()
+            .find(|t| !s.composer.pastes.iter().any(|(held, _)| held == t))
+            .map(str::to_string)
+    })
+}
+
+// History read from disk: its paste tokens belong to a session that is
+// over. They are marked, so one can never be taken for a paste made now
+// that happens to be the same size.
+fn retire_pastes(entry: &str) -> String {
+    let mut out = entry.to_string();
+    for token in paste_tokens(entry) {
+        if !token.ends_with(PASTE_GONE) {
+            let cut = token
+                .find(" chars")
+                .map_or(token.len(), |i| i + " chars".len());
+            out = out.replacen(token, &format!("{}{PASTE_GONE}", &token[..cut]), 1);
+        }
+    }
+    out
+}
+
 // Only the front row (sent next) carries the edit/remove hint: Ctrl+Q and
 // Ctrl+X act on that message, not on whichever row was queued last.
 fn queued_row_hint(index: usize) -> &'static str {
@@ -1376,14 +1448,59 @@ pub fn char_width(c: char) -> usize {
         || (0xFE30..=0xFE6F).contains(&u)
         || (0xFF01..=0xFF60).contains(&u)
         || (0xFFE0..=0xFFE6).contains(&u)
-        || (0x1F000..=0x1FAFF).contains(&u)
-        || (0x2600..=0x27BF).contains(&u)
+        || (0x1F000..=0x1F1E5).contains(&u)
+        || (0x1F200..=0x1FAFF).contains(&u)
+        || is_wide_symbol(u)
         || (0x20000..=0x2FA1F).contains(&u)
         || (0x30000..=0x3134F).contains(&u)
     {
         return 2;
     }
     1
+}
+
+// The symbols below U+1F000 that terminals draw two cells wide (Unicode's
+// East Asian Wide set, which for this block is the emoji-presentation
+// characters). The rest of U+2300–2BFF, `✓` and `✗` among them, is one cell.
+// A regional indicator is one cell so that a flag, which is two of them,
+// comes to two.
+fn is_wide_symbol(u: u32) -> bool {
+    matches!(
+        u,
+        0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x25FD..=0x25FE
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267F
+            | 0x2693
+            | 0x26A1
+            | 0x26AA..=0x26AB
+            | 0x26BD..=0x26BE
+            | 0x26C4..=0x26C5
+            | 0x26CE
+            | 0x26D4
+            | 0x26EA
+            | 0x26F2..=0x26F3
+            | 0x26F5
+            | 0x26FA
+            | 0x26FD
+            | 0x2705
+            | 0x270A..=0x270B
+            | 0x2728
+            | 0x274C
+            | 0x274E
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27B0
+            | 0x27BF
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+    )
 }
 
 pub fn str_width(s: &str) -> usize {
@@ -2060,16 +2177,43 @@ pub fn sanitize_terminal(s: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+    let mut prev = None;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         if c == '\x1b' {
             out.push('␛');
-        } else if is_invisible_format(c) {
+        } else if is_invisible_format(c) && !joins(prev, c, chars.peek().copied()) {
             out.push_str(&format!("<U+{:04X}>", c as u32));
         } else if !is_unsafe_control(c) {
             out.push(c);
         }
+        prev = Some(c);
     }
     std::borrow::Cow::Owned(out)
+}
+
+// The two joiners are kept where they do their job and nowhere else: a
+// zero-width joiner between two emoji (a family, a profession), and either
+// joiner between two letters of a script that shapes with them (Persian,
+// Devanagari). Between ASCII letters, or next to anything else, they stay
+// marked: there they could only hide a difference between two names.
+fn joins(prev: Option<char>, c: char, next: Option<char>) -> bool {
+    let (Some(a), Some(b)) = (prev, next) else {
+        return false;
+    };
+    let emoji = |x: char| {
+        let u = x as u32;
+        (0x1F000..=0x1FAFF).contains(&u) || (0x2600..=0x27BF).contains(&u)
+    };
+    // Letters, plus the Indic blocks whole: there the joiner follows a
+    // virama, which is a mark and not a letter.
+    let letter =
+        |x: char| !x.is_ascii() && (x.is_alphabetic() || (0x0900..=0x0DFF).contains(&(x as u32)));
+    match c {
+        '\u{200D}' => (emoji(a) || a == '\u{FE0F}') && emoji(b) || letter(a) && letter(b),
+        '\u{200C}' => letter(a) && letter(b),
+        _ => false,
+    }
 }
 
 // A prompt mixes harness styling with text a model or server can supply (a
@@ -3334,6 +3478,16 @@ mod signal_restore {
                     RESTORE.as_ptr() as *const libc::c_void,
                     RESTORE.len(),
                 );
+            } else if RAW.load(Ordering::Relaxed) {
+                // Line mode never entered the alternate screen, but raw
+                // mode turned these two on: left on, the shell that follows
+                // gets `^[[200~` around every paste.
+                const LINE_RESTORE: &[u8] = b"\x1b[?1004l\x1b[?2004l";
+                let _ = libc::write(
+                    libc::STDOUT_FILENO,
+                    LINE_RESTORE.as_ptr() as *const libc::c_void,
+                    LINE_RESTORE.len(),
+                );
             }
             if RAW.load(Ordering::Relaxed) {
                 if let Some(t) = ORIG_TERMIOS.get() {
@@ -3479,10 +3633,19 @@ fn install_panic_hook() {
     ONCE.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            reset_output_region();
-            cursor_reset_style();
-            cursor_show();
-            let _ = write!(io::stdout(), "\x1b[0m");
+            // Written with the errors dropped: `print!` panics when the
+            // terminal is gone, and a panic in here aborts the process.
+            let mut seq = String::new();
+            if ALT_SCREEN.load(Ordering::Relaxed) {
+                LAST_REGION_BOTTOM.store(0, Ordering::Relaxed);
+                seq.push_str("\x1b[r");
+            }
+            if !line_mode() {
+                seq.push_str("\x1b[0 q\x1b]112\x07\x1b[?25h");
+            }
+            seq.push_str("\x1b[0m");
+            let _ = io::stdout().write_all(seq.as_bytes());
+            let _ = io::stdout().flush();
             let _ = execute!(
                 io::stdout(),
                 DisableBracketedPaste,
@@ -3898,6 +4061,22 @@ impl WrapState {
             }
             self.tail = None;
             self.pos += c.len_utf8();
+            // A tab moves to the next 8-column stop. It is written as the
+            // spaces it stands for, so the row count here is the terminal's.
+            let c = if c == '\t' {
+                let n = (8 - self.visible % 8).min(max_cols.saturating_sub(self.visible));
+                if n > 0 {
+                    current.extend(std::iter::repeat_n(' ', n));
+                    self.visible += n;
+                    if self.seen_text {
+                        self.brk = Some((current.len(), self.visible, None));
+                    }
+                    continue;
+                }
+                ' '
+            } else {
+                c
+            };
             let w = char_width(c);
             // `visible > 0` guard: a width-2 char on a 1-column terminal still
             // gets a row of its own instead of an infinite run of empty rows.
@@ -3921,6 +4100,13 @@ impl WrapState {
                 if c == ' ' {
                     // The space that ended the row is not carried over.
                     continue;
+                }
+                // The carried word can itself fill the row: a wide
+                // character after it starts the next one.
+                if self.visible + w > max_cols && self.visible > indent {
+                    rows.push(std::mem::take(&mut current));
+                    current = format!("{}{pad}", self.active);
+                    self.visible = indent;
                 }
             }
             current.push(c);
@@ -4107,11 +4293,45 @@ pub fn line(s: &str) {
         // the last of them (see `request_frame`).
         request_frame();
     } else if is_raw() {
-        print!("{}\r\n", s.replace('\n', "\r\n"));
+        print!("{}\r\n", line_mode_rows(s).replace('\n', "\r\n"));
         flush();
     } else {
-        println!("{s}");
+        println!("{}", line_mode_rows(s));
     }
+}
+
+// Outside the full-screen view the terminal does the wrapping, and it cuts
+// at the last column, mid-word. On a terminal, a line too wide for it is
+// wrapped here between words first. Output to a pipe or file is left alone,
+// and so is a line carrying anything but colour (an image, a link).
+fn line_mode_rows(s: &str) -> std::borrow::Cow<'_, str> {
+    use std::io::IsTerminal;
+    if !io::stdout().is_terminal() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    wrap_for_terminal(s, term_size().0 as usize)
+}
+
+fn wrap_for_terminal(s: &str, cols: usize) -> std::borrow::Cow<'_, str> {
+    let plain = |l: &str| !(l.contains("\x1b_") || l.contains("\x1b]") || l.contains("\x1bP"));
+    if cols < 20
+        || !s
+            .split('\n')
+            .any(|l| plain(l) && l.len() > cols && str_width(&strip_ansi(l)) > cols)
+    {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let rows: Vec<String> = s
+        .split('\n')
+        .flat_map(|l| {
+            if plain(l) && !l.starts_with(IMG_MARK) {
+                wrap_ansi_line(l, cols)
+            } else {
+                vec![l.to_string()]
+            }
+        })
+        .collect();
+    std::borrow::Cow::Owned(rows.join("\n"))
 }
 
 pub fn write_stream(chunk: &str) {
@@ -4363,6 +4583,12 @@ impl Picker {
             }
             KeyCode::Enter => match shown.get(self.selected) {
                 Some(&i) => PickerStep::Choose(i),
+                // A command typed while the list was open: close the list
+                // and run it, instead of holding it as a filter.
+                None if self.filter.starts_with('/') && self.filter.len() > 1 => {
+                    queue_message(&self.filter);
+                    PickerStep::Close
+                }
                 None => PickerStep::NoMatch,
             },
             KeyCode::Backspace => {
@@ -4616,7 +4842,14 @@ mod picker_tests {
                 !steps.iter().any(|s| matches!(s, PickerStep::Choose(_))),
                 "{text:?} chose something: {steps:?}"
             );
-            assert_eq!(steps.last(), Some(&PickerStep::NoMatch));
+            // A command closes the list (and is queued to run); other text
+            // that matches nothing stays a filter.
+            let want = if text.starts_with('/') {
+                PickerStep::Close
+            } else {
+                PickerStep::NoMatch
+            };
+            assert_eq!(steps.last(), Some(&want));
         }
         // j and k are filter letters now, not navigation.
         let mut p = Picker::default();
@@ -4965,6 +5198,30 @@ mod paste_tests {
         // Text without a token goes out unchanged.
         assert_eq!(expand_pastes("[pasted by hand]"), "[pasted by hand]");
     }
+
+    #[test]
+    fn a_token_from_an_earlier_session_is_never_sent_or_matched() {
+        let held = collapse_paste(&"y".repeat(5_000)).expect("collapsed");
+        assert_eq!(lost_paste(&format!("look at {held}")), None);
+        assert_eq!(lost_paste("no token, [pasted by hand]"), None);
+        // History from disk: the same shape, but no paste behind it.
+        let old = retire_pastes("fix [pasted 5,000 chars] and [pasted 12 chars #3]");
+        assert_eq!(
+            old,
+            "fix [pasted 5,000 chars — not kept] and [pasted 12 chars — not kept]"
+        );
+        assert_eq!(retire_pastes(&old), old);
+        assert_eq!(
+            lost_paste(&old).as_deref(),
+            Some("[pasted 5,000 chars — not kept]")
+        );
+        // Even one the size of a paste held now is not expanded.
+        assert_eq!(expand_pastes(&old), old);
+        assert_eq!(
+            lost_paste("see [pasted 7 chars]").as_deref(),
+            Some("[pasted 7 chars]")
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5134,6 +5391,29 @@ pub fn ask_key(prompt: &str, keys: &[char]) -> Option<char> {
         flush();
     }
     answer
+}
+
+/// After a one-key answer: throws away what is already waiting on the
+/// keyboard (the Enter typed after the key, or the rest of a paste) and says
+/// whether it was more than a lone Enter.
+pub fn discard_typed_ahead() -> bool {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return false;
+    }
+    let _raw = RawForRead::on();
+    let _keys = keyboard_lock();
+    let mut more = false;
+    while poll(Duration::from_millis(40)).unwrap_or(false) {
+        match read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
+                more |= k.code != KeyCode::Enter;
+            }
+            Ok(Event::Paste(_)) => more = true,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    more
 }
 
 /// Puts `text` in the input box of the next prompt, the cursor at its end,
@@ -5334,6 +5614,15 @@ pub fn ask_task(prompt: &str) -> Option<InputEvent> {
                 draft.lines.push(text);
                 if !cont {
                     let acc = draft.lines.join("\n");
+                    if let Some(token) = lost_paste(&acc) {
+                        crate::report::notice(&format!(
+                            "{token} is from an earlier session and its text was not kept. Paste it again, or remove it."
+                        ));
+                        let last = draft.lines.pop().unwrap_or_default();
+                        let buf: Vec<char> = last.chars().collect();
+                        first = Some((buf.clone(), buf.len()));
+                        continue;
+                    }
                     push_history(&acc);
                     return Some(InputEvent::Text(expand_pastes(&acc)));
                 }
@@ -5365,7 +5654,10 @@ fn push_history(s: &str) {
 // back into the screen.
 fn with_history<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
     if !screen::with(|s| s.composer.history.is_some()) {
-        let loaded = crate::config::load_history();
+        let loaded: Vec<String> = crate::config::load_history()
+            .iter()
+            .map(|e| retire_pastes(e))
+            .collect();
         screen::with(|s| {
             s.composer.history.get_or_insert(loaded);
         });

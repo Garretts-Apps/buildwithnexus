@@ -1383,6 +1383,31 @@ print("hello " + data.get("name", "world"))
     assert!(!out.is_error, "{}", out.content);
     assert!(out.content.contains("hello nexus"), "{}", out.content);
 
+    // Only the tools folders: a script elsewhere, by path or by a link out
+    // of the folder, is not a tool.
+    fs::write(d.join("loose.py"), "print('ran loose')").unwrap();
+    for path in [
+        "loose.py",
+        "./loose.py",
+        ".buildwithnexus/tools/../../loose.py",
+    ] {
+        let out = run("python_tool", &json!({ "path": path }), &d);
+        assert!(out.is_error, "{path}: {}", out.content);
+        assert!(!out.content.contains("ran loose"), "{path}");
+        assert!(out.content.contains("run_command"), "{}", out.content);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(d.join("loose.py"), d.join(".buildwithnexus/tools/out.py"))
+            .unwrap();
+        let out = run("python_tool", &json!({"path": "out"}), &d);
+        assert!(
+            out.is_error && !out.content.contains("ran loose"),
+            "{}",
+            out.content
+        );
+    }
+
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -4418,4 +4443,159 @@ fn a_test_with_no_runner_here_is_unrunnable() {
     let (runners, unrunnable) = test_runners(&cwd, &["tests/app_spec.rb".to_string()]);
     assert!(runners.is_empty());
     assert_eq!(unrunnable, vec!["tests/app_spec.rb".to_string()]);
+}
+
+// ── /undo covers what the file tools do ─────────────────────────────────
+
+#[test]
+fn undo_of_a_move_puts_both_files_back() {
+    let d = tempdir();
+    std::fs::write(d.join("from.txt"), "FROM").unwrap();
+    std::fs::write(d.join("to.txt"), "TO-ORIGINAL").unwrap();
+    checkpoint::begin_turn(&d, "move it");
+    let out = run(
+        "move_path",
+        &json!({"from": "from.txt", "to": "to.txt"}),
+        &d,
+    );
+    assert!(!out.is_error, "{}", out.content);
+    checkpoint::undo_last_turn(&d, &mut |_| true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("from.txt")).unwrap(), "FROM");
+    assert_eq!(
+        std::fs::read_to_string(d.join("to.txt")).unwrap(),
+        "TO-ORIGINAL"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn undo_of_a_folder_move_moves_the_folder_back() {
+    let d = tempdir();
+    std::fs::create_dir_all(d.join("src/inner")).unwrap();
+    std::fs::write(d.join("src/inner/x.txt"), "X").unwrap();
+    checkpoint::begin_turn(&d, "move the folder");
+    let out = run(
+        "move_path",
+        &json!({"from": "src", "to": "new/place/src"}),
+        &d,
+    );
+    assert!(!out.is_error, "{}", out.content);
+    assert!(!d.join("src").exists());
+    checkpoint::undo_last_turn(&d, &mut |_| true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("src/inner/x.txt")).unwrap(),
+        "X"
+    );
+    assert!(!d.join("new").exists(), "the folders made for it are gone");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn undo_restores_a_removed_image_and_the_text_edited_beside_it() {
+    let d = tempdir();
+    let png = [0x89, b'P', b'N', b'G', 0xFF, 0x00, 0xFE];
+    std::fs::write(d.join("logo.png"), png).unwrap();
+    std::fs::write(d.join("a.txt"), "before").unwrap();
+    checkpoint::begin_turn(&d, "edit and remove");
+    assert!(
+        !run(
+            "write_file",
+            &json!({"path": "a.txt", "content": "after"}),
+            &d
+        )
+        .is_error
+    );
+    assert!(!run("remove_path", &json!({"path": "logo.png"}), &d).is_error);
+    checkpoint::undo_last_turn(&d, &mut |_| true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "before");
+    assert_eq!(std::fs::read(d.join("logo.png")).unwrap(), png);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn undo_covers_apply_patch() {
+    let d = tempdir();
+    std::fs::write(d.join("one.txt"), "1\n").unwrap();
+    checkpoint::begin_turn(&d, "patch");
+    let patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-1\n+2\n--- /dev/null\n+++ b/made/two.txt\n@@ -0,0 +1 @@\n+new\n";
+    let out = run("apply_patch", &json!({"patch": patch}), &d);
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(std::fs::read_to_string(d.join("one.txt")).unwrap(), "2\n");
+    assert!(d.join("made/two.txt").exists());
+    checkpoint::undo_last_turn(&d, &mut |_| true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("one.txt")).unwrap(), "1\n");
+    assert!(!d.join("made").exists());
+
+    // A patch that does not apply records nothing to undo.
+    checkpoint::begin_turn(&d, "bad patch");
+    let bad = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-nope\n+2\n";
+    assert!(run("apply_patch", &json!({"patch": bad}), &d).is_error);
+    assert!(checkpoint::last_turn(&d).unwrap().checkpoints.is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn undo_of_a_new_file_removes_the_folders_made_for_it_and_no_others() {
+    let d = tempdir();
+    std::fs::create_dir_all(d.join("kept")).unwrap();
+    checkpoint::begin_turn(&d, "new files");
+    assert!(
+        !run(
+            "write_file",
+            &json!({"path": "deep/er/new.txt", "content": "x"}),
+            &d
+        )
+        .is_error
+    );
+    assert!(
+        !run(
+            "write_file",
+            &json!({"path": "kept/new.txt", "content": "x"}),
+            &d
+        )
+        .is_error
+    );
+    checkpoint::undo_last_turn(&d, &mut |_| true).unwrap();
+    assert!(
+        !d.join("deep").exists(),
+        "folders made for the file are removed"
+    );
+    assert!(
+        d.join("kept").is_dir(),
+        "a folder that was already there stays"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ── a write lands where it was checked ──────────────────────────────────
+
+// A folder that passed the working-folder check is swapped for a link to a
+// folder outside before the write: the file must not appear out there.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_does_not_move_the_write() {
+    let d = tempdir();
+    let outside = tempdir();
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let (sub, away) = (d.join("sub"), outside.clone());
+    crate::config::before_atomic_write::set(Some(Box::new(move |_| {
+        if sub.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            std::fs::remove_dir_all(&sub).unwrap();
+            std::os::unix::fs::symlink(&away, &sub).unwrap();
+        }
+    })));
+    let out = run(
+        "write_file",
+        &json!({"path": "sub/marker.txt", "content": "harmless marker"}),
+        &d,
+    );
+    crate::config::before_atomic_write::set(None);
+    assert!(
+        !outside.join("marker.txt").exists(),
+        "the write followed the link out of the working folder"
+    );
+    assert!(out.is_error, "{}", out.content);
+    assert!(out.content.contains("outside"), "{}", out.content);
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&outside);
 }

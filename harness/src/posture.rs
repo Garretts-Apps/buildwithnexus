@@ -65,6 +65,38 @@ struct Accepted {
     sid: String,
     state: PolicyState,
     session_fp: String,
+    /// The session rows as accepted, to show only what changed later.
+    rows: Vec<Row>,
+}
+
+// Setup's connection check: one request to the provider, with no session yet.
+static SETUP: AtomicBool = AtomicBool::new(false);
+static SETUP_BACK: AtomicBool = AtomicBool::new(false);
+
+/// Setup is asking (or has stopped asking): its check shows only what one
+/// request to the provider touches, and saves nothing under an empty id.
+pub fn set_setup(on: bool) {
+    SETUP.store(on, Ordering::Relaxed);
+}
+
+static NO_ONE_HIT: AtomicBool = AtomicBool::new(false);
+static PROBE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a check stopped because nobody could answer it. An interactive
+/// start with no terminal ends on it, with exit code 3.
+pub fn stopped_with_no_one() -> bool {
+    NO_ONE_HIT.load(Ordering::Relaxed)
+}
+
+/// `doctor`'s one-token provider probe: the person asked for that request by
+/// running doctor, and no session exists to accept a posture for.
+pub fn set_probe(on: bool) {
+    PROBE.store(on, Ordering::Relaxed);
+}
+
+/// Whether the person answered `b` at setup's check; reading it clears it.
+pub fn take_setup_back() -> bool {
+    SETUP_BACK.swap(false, Ordering::Relaxed)
 }
 
 /// The settings and switches the session rows are built from. Comparing
@@ -102,7 +134,8 @@ pub fn note_unconfined_allowed(perm: crate::agent::Permission, cwd: &Path) {
     let mut acc = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(a) = acc.as_mut() {
         a.state = policy_state(perm);
-        a.session_fp = session_fingerprint(&session_rows(perm, cwd));
+        a.rows = session_rows(perm, cwd);
+        a.session_fp = session_fingerprint(&a.rows);
     }
 }
 
@@ -164,7 +197,7 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     };
     let (sb, sl) = match (smode, backend) {
         (Mode::Off, _) => (
-            "off (your setting): commands run unsandboxed".to_string(),
+            "off (your setting): commands run unsandboxed, and the check that keeps them from credential files reads the command's text only, so it can be worked around".to_string(),
             Level::Warn,
         ),
         (_, Some(b)) => (b.label().to_string(), Level::Good),
@@ -402,6 +435,9 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     // Stdio servers and hooks start inside the sandbox (roadmap 2.4); with
     // it off, or with no backend, they run as commands would.
     let confining = crate::sandbox::would_confine();
+    // No backend under auto, and no one has allowed unconfined running yet
+    // (D1): extensions wait for that answer, as commands do.
+    let waiting = crate::sandbox::needs_exception();
     let names: Vec<String> = mcp.iter().map(|(n, _)| n.clone()).collect();
     let outside: Vec<String> = mcp
         .iter()
@@ -410,6 +446,17 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
         .collect();
     v.push(if mcp.is_empty() {
         row("session", "MCP servers", "none".into(), Level::Good, "none")
+    } else if waiting {
+        row(
+            "session",
+            "MCP servers",
+            format!(
+                "{} (stdio servers are refused until you allow commands, hooks and servers to run unconfined for this session)",
+                names.join(", ")
+            ),
+            Level::Warn,
+            &format!("waiting:{}", names.join(",")),
+        )
     } else if !confining {
         row(
             "session",
@@ -447,7 +494,15 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
     });
     let (hook_count, hooks_outside) = crate::hooks::sandbox_summary();
     if hook_count > 0 {
-        v.push(if !confining {
+        v.push(if waiting {
+            row(
+                "session",
+                "hooks",
+                format!("{hook_count} (refused until you allow commands, hooks and servers to run unconfined for this session)"),
+                Level::Warn,
+                "waiting",
+            )
+        } else if !confining {
             row(
                 "session",
                 "hooks",
@@ -537,7 +592,8 @@ fn session_rows(perm: crate::agent::Permission, cwd: &Path) -> Vec<Row> {
             Level::Good,
             "untrusted",
         )
-    } else if project.is_dir() {
+    // An empty folder (bwn makes one for its own notes) holds no settings.
+    } else if std::fs::read_dir(&project).is_ok_and(|mut d| d.next().is_some()) {
         row(
             "session",
             "project settings",
@@ -822,13 +878,104 @@ pub fn render(rows: &[Row]) -> Vec<String> {
                 _ => "  this machine's network (what bwn, hooks and MCP servers use)".to_string(),
             });
         }
-        let mark = match r.level {
-            Level::Good => "✓",
-            Level::Warn => "!",
-            Level::Unknown => "?",
-        };
-        out.push(format!("    {mark} {:<width$}  {}", r.item, r.value));
+        out.push(row_line(r, width));
     }
+    out
+}
+
+const SUMMARY_ROWS: usize = 8;
+
+fn row_line(r: &Row, width: usize) -> String {
+    let mark = match r.level {
+        Level::Good => "✓",
+        Level::Warn => "!",
+        Level::Unknown => "?",
+    };
+    format!("    {mark} {:<width$}  {}", r.item, r.value)
+}
+
+/// The short form shown at the question in a terminal: the mode, sandbox and
+/// command network, then every row marked `!` or `?`, up to SUMMARY_ROWS.
+/// What is left out is counted, and `d` at the question shows every row.
+pub fn summary(rows: &[Row]) -> Vec<(Level, String)> {
+    let lead = |r: &Row| {
+        r.section == "session" && matches!(r.item.as_str(), "mode" | "sandbox" | "network")
+    };
+    let mut picked: Vec<&Row> = rows.iter().filter(|r| lead(r)).collect();
+    let flagged: Vec<&Row> = rows
+        .iter()
+        .filter(|r| !lead(r) && r.level != Level::Good)
+        .collect();
+    let room = SUMMARY_ROWS.saturating_sub(picked.len());
+    let more = flagged.len().saturating_sub(room);
+    picked.extend(flagged.into_iter().take(room));
+    let width = picked
+        .iter()
+        .map(|r| r.item.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(44);
+    let mut out = vec![(
+        Level::Good,
+        "  What this session can reach, in short:".to_string(),
+    )];
+    out.extend(picked.iter().map(|r| (r.level, row_line(r, width))));
+    let ok = rows.len() - picked.len() - more;
+    let rest = match (more, ok) {
+        (0, 0) => String::new(),
+        (0, n) => format!("    and {n} more, all as they should be"),
+        (m, 0) => format!("    and {m} more marked !"),
+        (m, n) => format!("    and {m} more marked !, {n} as they should be"),
+    };
+    if !rest.is_empty() {
+        out.push((if more > 0 { Level::Warn } else { Level::Good }, rest));
+    }
+    out
+}
+
+/// The session rows that differ from the ones accepted before.
+fn changed_rows(before: &[Row], now: &[Row]) -> Vec<(Level, String)> {
+    let key = |r: &Row| (r.item.clone(), r.key.clone());
+    let mut out = Vec::new();
+    let width = now
+        .iter()
+        .map(|r| r.item.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(44);
+    for r in now.iter().filter(|r| r.section == "session") {
+        if !before.iter().any(|b| key(b) == key(r)) {
+            out.push((r.level, row_line(r, width)));
+        }
+    }
+    for b in before.iter().filter(|b| b.section == "session") {
+        if !now.iter().any(|r| r.item == b.item) {
+            out.push((Level::Good, format!("    - {} (no longer applies)", b.item)));
+        }
+    }
+    out
+}
+
+/// What setup's connection check shows: where the one request goes.
+fn setup_lines(rows: &[Row]) -> Vec<(Level, String)> {
+    let mut out = vec![(
+        Level::Good,
+        "  This check sends one short request to the provider. It runs no commands and reads no files.".to_string(),
+    )];
+    let net: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.section == "network"
+                && (r.item.starts_with("model endpoint") || r.item.starts_with("name lookup"))
+        })
+        .collect();
+    let width = net
+        .iter()
+        .map(|r| r.item.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(44);
+    out.extend(net.iter().map(|r| (r.level, row_line(r, width))));
     out
 }
 
@@ -860,12 +1007,16 @@ fn seal_name(sid: &str) -> String {
 }
 
 fn store(sid: &str, fp: &str) {
+    // No session yet (setup's connection check): nothing to keep it under.
+    if sid.is_empty() {
+        return;
+    }
     let p = store_path(sid);
     if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::config::private_dir(dir);
     }
     let text = format!("{fp}\n");
-    if std::fs::write(&p, &text).is_ok() {
+    if crate::config::write_private(&p, &text) {
         crate::seal::seal(&seal_name(sid), text.as_bytes());
     }
 }
@@ -887,8 +1038,11 @@ pub fn ensure(
     cwd: &Path,
     base_url: &str,
 ) -> Result<(), String> {
+    if PROBE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let state = policy_state(perm);
-    let mut changed = false;
+    let mut before: Option<Vec<Row>> = None;
     {
         let mut acc = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(a) = acc.as_mut().filter(|a| a.sid == sid) {
@@ -902,15 +1056,22 @@ pub fn ensure(
                 a.state = state;
                 return Ok(());
             }
-            changed = true;
+            before = Some(a.rows.clone());
         }
     }
+    let changed = before.is_some();
     let rows = gather(perm, cwd, base_url);
     let fp = fingerprint(&rows);
     let session_fp = session_fingerprint(&rows);
     let lines = render(&rows);
+    // No session (setup's connection check): no log to write the answer to.
+    let record = |e: crate::audit::Entry| {
+        if !sid.is_empty() {
+            crate::audit::record(e);
+        }
+    };
     let accept = |why: &str| {
-        crate::audit::record(crate::audit::Entry {
+        record(crate::audit::Entry {
             kind: crate::audit::Kind::Posture,
             actor: if why.starts_with("by --accept-posture") {
                 "flag"
@@ -933,37 +1094,70 @@ pub fn ensure(
             sid: sid.to_string(),
             state: state.clone(),
             session_fp: session_fp.clone(),
+            rows: rows
+                .iter()
+                .filter(|r| r.section == "session")
+                .cloned()
+                .collect(),
         });
         crate::report::info(&format!("  posture accepted {why}"));
         Ok(())
     };
-    if changed {
-        crate::report::notice("  what this session can reach changed since you accepted it:");
-    }
     let editor = crate::agent::has_remote_approver();
-    let show = || {
-        // The heading lines, then one per row: warnings stand out. In an
-        // editor (ACP) the question itself carries the posture, so the rows
-        // stay out of the conversation.
-        let mut levels = rows.iter().map(|r| r.level);
-        for l in &lines {
-            let is_row = l.starts_with("    ");
-            match is_row.then(|| levels.next()).flatten() {
-                Some(Level::Warn) if !editor => crate::report::notice(l),
+    // The heading lines, then one per row: warnings stand out. In an editor
+    // (ACP) the question itself carries the posture, so the rows stay out of
+    // the conversation.
+    let emit = |ls: &[(Level, String)]| {
+        for (level, l) in ls {
+            match level {
+                Level::Warn if !editor => crate::report::notice(l),
                 _ => crate::report::info(l),
             }
         }
     };
-    show();
+    let full: Vec<(Level, String)> = {
+        let mut levels = rows.iter().map(|r| r.level);
+        lines
+            .iter()
+            .map(|l| {
+                let level = l
+                    .starts_with("    ")
+                    .then(|| levels.next())
+                    .flatten()
+                    .unwrap_or(Level::Good);
+                (level, l.clone())
+            })
+            .collect()
+    };
+    // A person at a terminal gets the short form and `d` for every row;
+    // logs, --json, pipes and editors get every row, as before.
+    let setup = SETUP.load(Ordering::Relaxed);
+    let brief = at_terminal() && !editor;
+    if changed {
+        crate::report::notice("  what this session can reach changed since you accepted it:");
+    }
+    match (&before, brief) {
+        (_, false) => emit(&full),
+        (_, true) if setup => emit(&setup_lines(&rows)),
+        (Some(b), true) => {
+            let diff = changed_rows(b, &rows);
+            if diff.is_empty() {
+                emit(&summary(&rows));
+            } else {
+                emit(&diff);
+            }
+        }
+        (None, true) => emit(&summary(&rows)),
+    }
     if stored(sid).as_deref() == Some(fp.as_str()) {
         return accept("earlier for this session; unchanged since");
     }
     if accepted_by_flag() {
         return accept("by --accept-posture");
     }
-    let answer = ask(&lines);
+    let answer = ask(&lines, setup, &|| emit(&full));
     if !matches!(answer, Answer::Accept) {
-        crate::audit::record(crate::audit::Entry {
+        record(crate::audit::Entry {
             kind: crate::audit::Kind::Posture,
             actor: if matches!(answer, Answer::NoOne) {
                 "policy"
@@ -985,14 +1179,25 @@ pub fn ensure(
             "stopped at the posture check: change the firewall, network or settings above, then run again"
                 .into(),
         ),
-        Answer::NoOne => Err(
-            "stopped at the posture check: no one to accept it. Read the posture above, then pass --accept-posture (or set BWN_ACCEPT_POSTURE=1) to accept it for this session"
-                .into(),
-        ),
+        Answer::NoOne => {
+            NO_ONE_HIT.store(true, Ordering::Relaxed);
+            Err(NO_ONE.into())
+        }
     }
 }
 
-fn ask(lines: &[String]) -> Answer {
+/// The refusal when nobody can answer; the caller exits 3 on it.
+pub const NO_ONE: &str = "stopped at the posture check: no one to accept it. Read the posture above, then pass --accept-posture (or set BWN_ACCEPT_POSTURE=1) to accept it for this session";
+
+fn at_terminal() -> bool {
+    use std::io::IsTerminal;
+    !crate::report::is_json() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+// One key, never a typed line: nothing typed or pasted here is echoed, and
+// only y, n, d (b in setup) do anything. A key followed by more input is a
+// paste gone astray, so it is thrown away and the question asked again.
+fn ask(lines: &[String], setup: bool, details: &dyn Fn()) -> Answer {
     use std::io::IsTerminal;
     if let Some(answer) = crate::agent::ask_remote_posture(&lines.join("\n")) {
         return answer;
@@ -1000,12 +1205,40 @@ fn ask(lines: &[String]) -> Answer {
     if crate::report::is_json() || !std::io::stdin().is_terminal() {
         return Answer::NoOne;
     }
-    crate::tui::line(
-        "  Review the access listed above. Choose n to stop before sending the request.",
-    );
-    match crate::tui::ask("  accept this posture and continue? [y]es / [n]o, stop: ") {
-        Some(a) if matches!(a.trim().to_ascii_lowercase().as_str(), "y" | "yes") => Answer::Accept,
-        _ => Answer::Stop,
+    let (hint, keys): (&str, &[char]) = if setup {
+        (
+            "  y sends the request · n stops · b goes back · d shows everything bwn can reach",
+            &['y', 'n', 'b', 'd'],
+        )
+    } else {
+        (
+            "  y accepts and continues · n stops before any request · d shows every row",
+            &['y', 'n', 'd'],
+        )
+    };
+    crate::tui::line(hint);
+    loop {
+        let prompt = if setup {
+            "  accept this posture? [y/n/b/d]: "
+        } else {
+            "  accept this posture? [y/n/d]: "
+        };
+        let key = crate::tui::ask_key(prompt, keys);
+        let pasted = crate::tui::discard_typed_ahead();
+        match key {
+            None => return Answer::Stop,
+            Some(_) if pasted => {
+                crate::tui::line("  That was more than one key, so none of it was used.")
+            }
+            Some('y') => return Answer::Accept,
+            Some('n') => return Answer::Stop,
+            Some('b') => {
+                SETUP_BACK.store(true, Ordering::Relaxed);
+                return Answer::Stop;
+            }
+            Some('d') => details(),
+            Some(_) => crate::tui::line(hint),
+        }
     }
 }
 
@@ -1131,6 +1364,34 @@ mod tests {
         assert_eq!(fingerprint(&a), fingerprint(&b));
         b[0].key = "0.0.0.0:22".into();
         assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    // Setup's connection check has no session: its answer is kept nowhere,
+    // not in a log named for no session.
+    #[test]
+    fn a_check_with_no_session_writes_no_decision_log() {
+        let _g = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("bwn-posture-nosid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("NEXUS_HOME", &home);
+        let cwd = home.clone();
+        let base = "http://127.0.0.1:9/v1";
+        let p = crate::agent::Permission::Ask;
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        forget_accepted();
+        assert!(ensure("", p, &cwd, base).is_err());
+        std::env::set_var("BWN_ACCEPT_POSTURE", "1");
+        assert!(ensure("", p, &cwd, base).is_ok());
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        let logs: Vec<_> = std::fs::read_dir(home.join("audit"))
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(logs.is_empty(), "{logs:?}");
+        std::env::remove_var("NEXUS_HOME");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     // Headless with no flag: the run stops, and says how to accept; with
@@ -1339,5 +1600,134 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&cwd);
         crate::sandbox::forget_landlock_network();
+    }
+
+    fn r(section: &'static str, item: &str, level: Level, key: &str) -> Row {
+        row(section, item, format!("{item} value"), level, key)
+    }
+
+    #[test]
+    fn the_short_form_leads_with_mode_sandbox_and_network_then_what_is_flagged() {
+        let mut rows = vec![
+            r("session", "mode", Level::Good, "ask"),
+            r("session", "sandbox", Level::Good, "bwrap"),
+            r("session", "writes", Level::Good, "confined"),
+            r("session", "credential files", Level::Good, "hidden"),
+            r("session", "network", Level::Good, "checked"),
+            r("session", "decision log", Level::Warn, "trailers-only"),
+            r(
+                "network",
+                "cloud metadata 169.254.169.254:80",
+                Level::Warn,
+                "open",
+            ),
+        ];
+        for i in 0..20 {
+            rows.push(r(
+                "network",
+                &format!("listening on 127.0.0.1:{i}"),
+                Level::Good,
+                "l",
+            ));
+        }
+        let short = summary(&rows);
+        let text: Vec<&str> = short.iter().map(|(_, l)| l.as_str()).collect();
+        // A heading, five rows and a count: nothing like the 27 rows behind it.
+        assert_eq!(text.len(), 7, "{text:#?}");
+        assert!(
+            text[1].contains("mode") && text[2].contains("sandbox") && text[3].contains("network")
+        );
+        assert!(text.iter().any(|l| l.contains("cloud metadata")));
+        assert!(text.iter().any(|l| l.contains("decision log")));
+        assert!(
+            text[6].contains("22 more, all as they should be"),
+            "{}",
+            text[6]
+        );
+        // More flagged rows than fit are counted, never dropped silently.
+        for i in 0..10 {
+            rows.push(r("network", &format!("open port {i}"), Level::Warn, "w"));
+        }
+        let short = summary(&rows);
+        assert_eq!(short.len(), 1 + SUMMARY_ROWS + 1);
+        assert!(
+            short.last().unwrap().1.contains("7 more marked !"),
+            "{:?}",
+            short.last()
+        );
+        assert_eq!(short.last().unwrap().0, Level::Warn);
+    }
+
+    #[test]
+    fn a_change_shows_only_the_rows_that_changed() {
+        let before = vec![
+            r("session", "mode", Level::Good, "ask"),
+            r("session", "sandbox", Level::Good, "bwrap"),
+            r("session", "writes", Level::Good, "confined:"),
+        ];
+        let mut now = before.clone();
+        now[0] = r("session", "mode", Level::Warn, "auto");
+        let diff = changed_rows(&before, &now);
+        assert_eq!(diff.len(), 1, "{diff:?}");
+        assert!(diff[0].1.contains("mode") && diff[0].0 == Level::Warn);
+        now.remove(2);
+        let diff = changed_rows(&before, &now);
+        assert!(
+            diff.iter()
+                .any(|(_, l)| l.contains("writes (no longer applies)")),
+            "{diff:?}"
+        );
+    }
+
+    #[test]
+    fn setup_keeps_no_posture_file_and_an_empty_project_folder_holds_no_settings() {
+        let _g = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("bwn-posture-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("NEXUS_HOME", &home);
+        std::env::set_var("BWN_ACCEPT_POSTURE", "1");
+        forget_accepted();
+        let cwd = home.join("work");
+        std::fs::create_dir_all(cwd.join(".buildwithnexus")).unwrap();
+        // No session id yet: accepted for the request, nothing written.
+        assert!(ensure(
+            "",
+            crate::agent::Permission::Ask,
+            &cwd,
+            "http://127.0.0.1:9/v1"
+        )
+        .is_ok());
+        assert!(!home.join("posture").join(".txt").exists());
+        let rows = gather_session_rows_for_test(crate::agent::Permission::Ask, &cwd);
+        let project = rows.iter().find(|r| r.item == "project settings").unwrap();
+        assert_eq!(project.key, "none", "{project:?}");
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        std::env::remove_var("NEXUS_HOME");
+        forget_accepted();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn doctors_probe_is_not_stopped_for_want_of_someone_to_ask() {
+        let _g = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        forget_accepted();
+        let cwd = std::env::temp_dir();
+        set_probe(true);
+        let probed = ensure(
+            "probe-s",
+            crate::agent::Permission::Ask,
+            &cwd,
+            "http://127.0.0.1:9/v1",
+        );
+        set_probe(false);
+        assert!(probed.is_ok());
+        // The probe accepted nothing on the session's behalf.
+        assert!(ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     }
 }
