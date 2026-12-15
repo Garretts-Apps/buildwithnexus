@@ -2163,6 +2163,34 @@ fn git_top(cwd: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+// `git apply` with the patch on stdin; `check` only tests that it applies.
+fn git_apply(cwd: &Path, patch: &str, check: bool) -> Result<(), String> {
+    let mut args = vec!["apply", "--whitespace=nowarn"];
+    if check {
+        args.push("--check");
+    }
+    args.push("-");
+    let mut child = Command::new("git")
+        .args(&args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn git apply: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, patch.as_bytes());
+    }
+    match child.wait_with_output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "patch failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        )),
+        Err(e) => Err(format!("failed to wait for git apply: {e}")),
+    }
+}
+
 /// The files a unified diff names, as `git apply` reads them: both sides of
 /// each `---`/`+++` header and of `diff --git`, with the leading component
 /// (`a/`, `b/`) removed, plus rename and copy lines; `/dev/null` is left
@@ -7567,10 +7595,11 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
                     p.display()
                 ));
             }
+            let made_dir = checkpoint::missing_root(&p);
             if let Some(dir) = p.parent() {
                 let _ = fs::create_dir_all(dir);
             }
-            checkpoint::record(cwd, &p, "write_file");
+            checkpoint::record_new(cwd, &p, "write_file", made_dir);
             let prior = read_text(&p).unwrap_or_default();
             match write_text(&p, content) {
                 Ok(_) => {
@@ -7700,27 +7729,20 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             if patch.trim().is_empty() {
                 return err("patch is required");
             }
-            let mut child = match Command::new("git")
-                .args(["apply", "--whitespace=nowarn", "-"])
-                .current_dir(cwd)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => return err(format!("failed to spawn git apply: {e}")),
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = std::io::Write::write_all(&mut stdin, patch.as_bytes());
+            // Each file the patch names, as it is now, so /undo covers a
+            // patch like any other edit. Recorded only once the patch is
+            // known to apply: a refused patch changes nothing.
+            if let Err(e) = git_apply(cwd, patch, true) {
+                return err(e);
             }
-            match child.wait_with_output() {
-                Ok(o) if o.status.success() => ok("patch applied"),
-                Ok(o) => {
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    err(format!("patch failed: {stderr}"))
-                }
-                Err(e) => err(format!("failed to wait for git apply: {e}")),
+            for rel in patch_files(patch) {
+                let p = resolve(cwd, &rel);
+                let made_dir = checkpoint::missing_root(&p);
+                checkpoint::record_new(cwd, &p, "apply_patch", made_dir);
+            }
+            match git_apply(cwd, patch, false) {
+                Ok(()) => ok("patch applied"),
+                Err(e) => err(e),
             }
         }
         T::CreateDir => {
@@ -7742,10 +7764,11 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             }
             let from = resolve(cwd, from_str);
             let to = resolve(cwd, to_str);
+            let made_dir = checkpoint::missing_root(&to);
             if let Some(parent) = to.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            checkpoint::record(cwd, &from, "move_path");
+            checkpoint::record_move(cwd, &from, &to, made_dir);
             match fs::rename(&from, &to) {
                 Ok(_) => ok(format!("moved {} -> {}", from.display(), to.display())),
                 Err(e) => err(format!(

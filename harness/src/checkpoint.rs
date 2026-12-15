@@ -51,6 +51,27 @@ pub struct Checkpoint {
     /// outside `cwd`: restore may write there too, later sessions included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
+    /// The original contents as base64, for a file that is not UTF-8 text
+    /// (an image, an archive); `content` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<String>,
+    /// Where a move took `path`: restore moves it back, a folder included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<PathBuf>,
+    /// The topmost folder made to hold a new file: restore removes it, and
+    /// the folders between, when removing the file leaves them empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_dir: Option<PathBuf>,
+}
+
+impl Checkpoint {
+    // The original contents, text or not.
+    fn original(&self) -> Vec<u8> {
+        self.bytes
+            .as_deref()
+            .and_then(crate::media::b64_decode)
+            .unwrap_or_else(|| self.content.clone().into_bytes())
+    }
 }
 
 fn default_snapshotted() -> bool {
@@ -186,20 +207,24 @@ fn load_turn(cwd: &Path) -> Option<Turn> {
         .filter(|t| t.cwd == cwd)
 }
 
+// A task's first line, as /undo and /checkpoints show it.
+fn task_label(task: &str) -> String {
+    task.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect()
+}
+
 /// Starts an agent turn in `cwd`: records it on disk, notes the git state
 /// so shell changes can be told apart, and prunes this folder's oldest
 /// checkpoints once per process. Returns how many were pruned.
 pub fn begin_turn(cwd: &Path, task: &str) -> usize {
     let started = now_ms();
     mark_turn_start_at(started);
-    let label: String = task
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .chars()
-        .take(80)
-        .collect();
+    let label = task_label(task);
     if let Ok(mut t) = CURRENT_TASK.lock() {
         t.retain(|(c, _)| c != cwd);
         t.push((cwd.to_path_buf(), label.clone()));
@@ -252,6 +277,53 @@ pub fn end_turn(cwd: &Path) {
             .collect();
     }
     save_turn(&turn);
+}
+
+/// A conversational turn that may edit files: begun before the model is
+/// asked, ended with `end_chat_turn`.
+pub struct ChatTurn {
+    started_ms: u128,
+    task: String,
+    head: Option<String>,
+}
+
+/// Starts a conversational turn in `cwd`. Unlike `begin_turn` it leaves the
+/// folder's last turn alone until this one has changed a file: a question
+/// after a task must not take that task away from bare /undo.
+pub fn begin_chat_turn(cwd: &Path, task: &str) -> ChatTurn {
+    let label = task_label(task);
+    if let Ok(mut t) = CURRENT_TASK.lock() {
+        t.retain(|(c, _)| c != cwd);
+        t.push((cwd.to_path_buf(), label.clone()));
+    }
+    ChatTurn {
+        started_ms: now_ms(),
+        task: label,
+        head: git_head(cwd),
+    }
+}
+
+/// Ends a conversational turn: records what it left each file as and, when
+/// it changed any, makes it the folder's last turn so bare /undo reverts it.
+pub fn end_chat_turn(cwd: &Path, turn: ChatTurn) {
+    if let Ok(mut t) = CURRENT_TASK.lock() {
+        t.retain(|(c, _)| c != cwd);
+    }
+    if seal_since(cwd, turn.started_ms).is_empty() {
+        return;
+    }
+    mark_turn_start_at(turn.started_ms);
+    save_turn(&Turn {
+        cwd: cwd.to_path_buf(),
+        started_ms: turn.started_ms,
+        task: turn.task,
+        untracked: Vec::new(),
+        head: turn.head,
+    });
+    if let Ok(mut own) = OWN_TURNS.lock() {
+        own.retain(|(c, _)| c != cwd);
+        own.push((cwd.to_path_buf(), turn.started_ms));
+    }
 }
 
 /// The last agent turn in `cwd`, with the checkpoints it recorded.
@@ -541,8 +613,8 @@ fn fingerprint_before(cp: &Checkpoint) -> Option<String> {
         return Some("absent".into());
     }
     cp.snapshotted.then(|| {
-        let bytes = cp.content.as_bytes();
-        format!("{}:{:016x}", bytes.len(), fnv(FNV_OFFSET, bytes))
+        let bytes = cp.original();
+        format!("{}:{:016x}", bytes.len(), fnv(FNV_OFFSET, &bytes))
     })
 }
 
@@ -600,19 +672,65 @@ fn sanitize_id_part(s: &str) -> String {
 /// Records a file modification checkpoint before an edit tool mutates `path`.
 /// Stores the previous contents (or empty if the file did not exist) in `~/.buildwithnexus/checkpoints`.
 pub fn record(cwd: &Path, path: &Path, action: &str) {
+    record_with(cwd, path, action, None, None);
+}
+
+/// `record` for a file about to be created, with the folders made for it:
+/// `made_dir` is what `missing_root` returned before they were made.
+pub fn record_new(cwd: &Path, path: &Path, action: &str, made_dir: Option<PathBuf>) {
+    record_with(cwd, path, action, None, made_dir);
+}
+
+/// Records that `from` is about to be moved to `to`, so restore moves it
+/// back. A file already at `to` is recorded first, with its contents.
+pub fn record_move(cwd: &Path, from: &Path, to: &Path, made_dir: Option<PathBuf>) {
+    if to.is_file() {
+        record(cwd, to, "move_path");
+    }
+    record_with(cwd, from, "move_path", Some(to.to_path_buf()), made_dir);
+}
+
+/// The topmost folder that does not exist yet on the way to `path`: what
+/// creating `path`'s parent folders will make.
+pub fn missing_root(path: &Path) -> Option<PathBuf> {
+    let mut top = None;
+    let mut at = path.parent()?;
+    while !at.as_os_str().is_empty() && at.symlink_metadata().is_err() {
+        top = Some(at.to_path_buf());
+        at = at.parent()?;
+    }
+    top
+}
+
+fn record_with(
+    cwd: &Path,
+    path: &Path,
+    action: &str,
+    moved_to: Option<PathBuf>,
+    made_dir: Option<PathBuf>,
+) {
     let existed = path.exists();
-    // Capture the previous contents. Oversized or non-UTF-8 files cannot be
-    // snapshotted; mark them so restore never overwrites them with nothing.
-    let (content, snapshotted) = if existed {
-        match fs::metadata(path) {
-            Ok(m) if m.len() <= MAX_SNAPSHOT_BYTES => match fs::read_to_string(path) {
-                Ok(c) => (c, true),
-                Err(_) => (String::new(), false),
-            },
-            _ => (String::new(), false),
-        }
+    // Capture the previous contents: text as it is, anything else as
+    // base64. A file too large to keep is marked, so restore never
+    // overwrites it with nothing. A move keeps no contents: restore moves
+    // the file or folder back.
+    let (content, bytes, snapshotted) = if moved_to.is_some() || !existed {
+        (String::new(), None, true)
     } else {
-        (String::new(), true)
+        match fs::metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= MAX_SNAPSHOT_BYTES => match fs::read(path) {
+                Ok(raw) => match String::from_utf8(raw) {
+                    Ok(text) => (text, None, true),
+                    Err(e) => (
+                        String::new(),
+                        Some(crate::media::b64_encode(e.as_bytes())),
+                        true,
+                    ),
+                },
+                Err(_) => (String::new(), None, false),
+            },
+            _ => (String::new(), None, false),
+        }
     };
     let mode = if existed { file_mode(path) } else { None };
     let created_ms = now_ms();
@@ -638,6 +756,9 @@ pub fn record(cwd: &Path, path: &Path, action: &str) {
             .ok()
             .and_then(|t| t.iter().find(|(c, _)| c == cwd).map(|(_, l)| l.clone())),
         root: crate::workdirs::containing(path).filter(|_| !inside_tree(path, cwd)),
+        bytes,
+        moved_to,
+        made_dir,
     };
     let checkpoint_dir = dir(cwd);
     let _ = fs::create_dir_all(&checkpoint_dir);
@@ -706,7 +827,7 @@ fn check_restorable(cp: &Checkpoint) -> Result<(), String> {
     if cp.existed && !cp.snapshotted {
         let shown = shown_path(&cp.path, &cp.cwd);
         return Err(format!(
-            "cannot restore {shown}: it was not snapshotted (over 2 MiB or not UTF-8 text) — \
+            "cannot restore {shown}: it was not snapshotted (over 2 MiB, or not a regular file) — \
              `git checkout -- {shown}` restores the committed version"
         ));
     }
@@ -773,16 +894,72 @@ fn trusted_root(root: &Path) -> bool {
     crate::workdirs::too_wide(root).is_ok()
 }
 
+// Whether `p` is inside the checkpoint's folder or the added folder it
+// names.
+fn in_a_root(cp: &Checkpoint, p: &Path) -> bool {
+    inside_tree(p, &cp.cwd)
+        || cp
+            .root
+            .as_deref()
+            .is_some_and(|r| trusted_root(r) && inside_tree(p, r))
+}
+
+// Moves a moved file or folder back to where it was.
+fn restore_move(cp: &Checkpoint, to: &Path) -> Result<(), String> {
+    let shown = shown_path(&cp.path, &cp.cwd);
+    if to.symlink_metadata().is_err() {
+        return Err(format!(
+            "cannot restore {shown}: {} is no longer there to move back",
+            shown_path(to, &cp.cwd)
+        ));
+    }
+    if cp.path.symlink_metadata().is_ok() {
+        return Err(format!(
+            "cannot restore {shown}: something is there now — move it aside first"
+        ));
+    }
+    let from_folder = cp.path.parent().unwrap_or(&cp.cwd);
+    let to_folder = to.parent().unwrap_or(&cp.cwd);
+    if !(in_a_root(cp, from_folder) && in_a_root(cp, to_folder)) {
+        return Err(format!(
+            "cannot restore {shown}: the move now resolves outside the working tree"
+        ));
+    }
+    fs::create_dir_all(from_folder)
+        .map_err(|e| format!("cannot create {}: {e}", from_folder.display()))?;
+    fs::rename(to, &cp.path).map_err(|e| format!("cannot restore {shown}: {e}"))?;
+    remove_made_dirs(cp, to);
+    Ok(())
+}
+
+// Removes the folders a checkpoint made for `leaf`, innermost first, as far
+// as they are now empty. `made_dir` comes from a file on disk, so it is
+// only believed when it is a folder above `leaf` and below the root.
+fn remove_made_dirs(cp: &Checkpoint, leaf: &Path) {
+    let Some(made) = cp.made_dir.as_deref() else {
+        return;
+    };
+    let mut at = leaf.parent();
+    while let Some(folder) = at {
+        if !folder.starts_with(made) || !in_a_root(cp, folder) || folder == cp.cwd {
+            break;
+        }
+        // remove_dir refuses a folder that still holds anything.
+        if fs::remove_dir(folder).is_err() {
+            break;
+        }
+        at = folder.parent();
+    }
+}
+
 fn restore_one(cp: &Checkpoint) -> Result<(), String> {
     check_restorable(cp)?;
+    if let Some(to) = cp.moved_to.as_deref() {
+        return restore_move(cp, to);
+    }
     if cp.existed {
         let target = write_target(&cp.path);
-        let in_a_root = inside_tree(&target, &cp.cwd)
-            || cp
-                .root
-                .as_deref()
-                .is_some_and(|r| trusted_root(r) && inside_tree(&target, r));
-        if !in_a_root {
+        if !in_a_root(cp, &target) {
             return Err(format!(
                 "cannot restore {}: it now resolves outside the working tree ({})",
                 cp.path.display(),
@@ -798,18 +975,13 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         // never on the real file. The permission bits themselves are kept,
         // since a legitimately captured mode may be e.g. 0600.
         let mode = cp.mode.map(|m| m & 0o1777).or_else(|| file_mode(&target));
-        write_atomic_mode(&target, cp.content.as_bytes(), mode)
+        write_atomic_mode(&target, &cp.original(), mode)
             .map_err(|e| format!("cannot restore {}: {e}", cp.path.display()))?;
     } else if cp.path.symlink_metadata().is_ok() {
         // Removing a file the agent made: through its folder, so that folder
         // must still be inside the tree (it may have been swapped for a link).
         let folder = cp.path.parent().unwrap_or(&cp.cwd);
-        if !(inside_tree(folder, &cp.cwd)
-            || cp
-                .root
-                .as_deref()
-                .is_some_and(|r| trusted_root(r) && inside_tree(folder, r)))
-        {
+        if !in_a_root(cp, folder) {
             return Err(format!(
                 "cannot restore {}: its folder now resolves outside the working tree",
                 cp.path.display()
@@ -817,6 +989,9 @@ fn restore_one(cp: &Checkpoint) -> Result<(), String> {
         }
         fs::remove_file(&cp.path)
             .map_err(|e| format!("cannot remove {}: {e}", cp.path.display()))?;
+        remove_made_dirs(cp, &cp.path);
+    } else {
+        remove_made_dirs(cp, &cp.path);
     }
     Ok(())
 }
@@ -882,29 +1057,16 @@ pub fn undo_all_since(
     restore_set(cwd, set, overwrite)
 }
 
-// All or nothing where it can be known up front: one unrestorable checkpoint
-// refuses the whole set before any file is touched, so an undo never leaves
-// the tree half old, half new. Files changed after the agent's edit are
-// asked about one by one; a kept file keeps its checkpoints, and the rest of
-// the set is still restored. A write that still fails midway is reported per
-// file rather than stopping the rest.
+// A file that cannot be restored (too large to have been kept) is reported
+// and the rest of the set is still restored: refusing the whole turn for it
+// left every other file as the agent wrote it. Files changed after the
+// agent's edit are asked about one by one; a kept file keeps its
+// checkpoints. A write that fails midway is reported per file too.
 fn restore_set(
     cwd: &Path,
     set: Vec<Checkpoint>,
     overwrite: &mut dyn FnMut(&Path) -> bool,
 ) -> Result<Undone, String> {
-    let blocked: Vec<String> = set
-        .iter()
-        .filter_map(|cp| check_restorable(cp).err())
-        .collect();
-    if !blocked.is_empty() {
-        return Err(format!(
-            "nothing restored — {} checkpoint{} cannot be restored:\n  {}",
-            blocked.len(),
-            crate::report::plural(blocked.len()),
-            blocked.join("\n  ")
-        ));
-    }
     let kept: Vec<PathBuf> = changed_after_agent(cwd, &set)
         .into_iter()
         .filter(|p| !overwrite(p))
@@ -1261,30 +1423,20 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_file_is_not_snapshotted_and_restore_refuses() {
-        let d = std::env::temp_dir().join(format!("bwn-cp-bin-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+    fn a_file_that_is_not_text_is_kept_and_restored_byte_for_byte() {
+        let d = scratch("bin");
         let file_path = d.join("blob.bin");
-        // Invalid UTF-8: read_to_string fails, so the content cannot be captured.
-        fs::write(&file_path, [0xFF, 0xFE, 0x00, 0x9F]).unwrap();
+        let original = [0xFF, 0xFE, 0x00, 0x9F];
+        fs::write(&file_path, original).unwrap();
 
         record(&d, &file_path, "edit_file");
         fs::write(&file_path, b"overwritten").unwrap();
 
         let cps = list(&d);
-        assert!(!cps.is_empty());
-        assert!(!cps[0].snapshotted);
+        assert!(cps[0].snapshotted);
         assert!(cps[0].content.is_empty());
-
-        let res = undo_by_id(&d, &cps[0].id, &mut |_| true);
-        assert!(res.is_err(), "restore must refuse un-snapshotted content");
-        let err = res.unwrap_err();
-        assert!(err.contains("not snapshotted"), "{err}");
-        assert!(err.contains("`git checkout -- blob.bin`"), "{err}");
-        // The real file must be untouched and the checkpoint not consumed.
-        assert_eq!(fs::read(&file_path).unwrap(), b"overwritten");
-        assert!(!list(&d).is_empty());
+        undo_by_id(&d, &cps[0].id, &mut |_| true).unwrap();
+        assert_eq!(fs::read(&file_path).unwrap(), original);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1349,6 +1501,9 @@ mod tests {
             after: None,
             task: None,
             root: Some(PathBuf::from("/")),
+            bytes: None,
+            moved_to: None,
+            made_dir: None,
         };
         fs::create_dir_all(dir(&d)).unwrap();
         fs::write(
@@ -1377,22 +1532,62 @@ mod tests {
     }
 
     #[test]
-    fn undo_set_with_an_unrestorable_checkpoint_touches_nothing() {
+    fn a_file_too_large_to_keep_does_not_block_the_rest_of_the_turn() {
         let d = scratch("partial");
         let text = d.join("a.txt");
         fs::write(&text, "original").unwrap();
         record(&d, &text, "edit_file");
         fs::write(&text, "edited").unwrap();
-        let blob = d.join("b.bin");
-        fs::write(&blob, [0xFF, 0xFE]).unwrap();
-        record(&d, &blob, "edit_file");
-        fs::write(&blob, b"edited").unwrap();
+        let big = d.join("big.bin");
+        fs::write(&big, vec![b'x'; (MAX_SNAPSHOT_BYTES + 1) as usize]).unwrap();
+        record(&d, &big, "edit_file");
+        fs::write(&big, b"edited").unwrap();
 
         let err = undo_all_since(&d, 0, &mut |_| true).unwrap_err();
-        assert!(err.contains("nothing restored"), "got: {err}");
-        assert!(err.contains("b.bin"), "names the blocker: {err}");
-        assert_eq!(fs::read_to_string(&text).unwrap(), "edited");
-        assert_eq!(list(&d).len(), 2, "no checkpoint consumed");
+        assert!(
+            err.contains("big.bin"),
+            "names what was not restored: {err}"
+        );
+        assert!(err.contains("restored") && err.contains("a.txt"), "{err}");
+        assert_eq!(fs::read_to_string(&text).unwrap(), "original");
+        assert_eq!(fs::read(&big).unwrap(), b"edited");
+        assert_eq!(list(&d).len(), 1, "the unrestorable checkpoint is kept");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conversational_turn_becomes_the_last_turn_only_when_it_changed_a_file() {
+        let d = scratch("chat-turn");
+        let f = d.join("task.txt");
+        fs::write(&f, "before the task").unwrap();
+        begin_turn(&d, "the task");
+        record(&d, &f, "edit_file");
+        fs::write(&f, "after the task").unwrap();
+        end_turn(&d);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        // A question that changes nothing leaves the task to bare /undo.
+        let turn = begin_chat_turn(&d, "what does this do?");
+        end_chat_turn(&d, turn);
+        assert_eq!(last_turn(&d).unwrap().turn.task, "the task");
+
+        // One that writes is the turn bare /undo reverts, and names itself.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let turn = begin_chat_turn(&d, "add a note please");
+        let note = d.join("note.txt");
+        record(&d, &note, "write_file");
+        fs::write(&note, "a note").unwrap();
+        end_chat_turn(&d, turn);
+        let last = last_turn(&d).unwrap();
+        assert_eq!(last.turn.task, "add a note please");
+        assert!(last.this_session);
+        assert_eq!(
+            last.checkpoints[0].task.as_deref(),
+            Some("add a note please")
+        );
+        undo_last_turn(&d, &mut |_| true).unwrap();
+        assert!(!note.exists());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "after the task");
         let _ = fs::remove_dir_all(&d);
     }
 

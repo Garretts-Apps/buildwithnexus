@@ -46,6 +46,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **`/undo` reverts an edit made in a conversational turn.** A request typed
+  as conversation in BUILD ("add a note please") wrote the file but recorded
+  no turn, so bare `/undo` said "no agent turn recorded" and `/checkpoints`
+  showed "(task not recorded)", also after `bwn continue`. A conversational
+  turn that changes a file is now the folder's last turn; one that changes
+  nothing leaves the last task to `/undo` as before.
+- **`/undo` puts a move back, and one file no longer blocks the rest.**
+  Undoing `move_path` restored the source but left the destination holding
+  the moved contents, losing what was there; a moved folder could not be
+  undone at all. A move is now moved back, and a file it overwrote is
+  restored. Files that are not text (images, archives) up to 2 MiB are kept
+  byte for byte, where a single one used to make `/undo` restore nothing for
+  the whole turn; a file too large to keep is named and the others are
+  restored. `apply_patch` records each file it names (and nothing when the
+  patch does not apply), and undoing a new file removes the folders made
+  for it.
 - **`install.sh` no longer installs a binary that cannot start.** On Alpine
   (musl) or a glibc older than 2.34 it used to download the glibc build,
   print "installed", and fail on `bwn version` with a loader error. It now

@@ -100,6 +100,59 @@ fn an_edit_in_a_conversational_turn_is_asked_about_before_undo_overwrites_it() {
 }
 
 #[test]
+fn bare_undo_reverts_a_write_made_in_a_conversational_turn() {
+    let _g = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = std::env::temp_dir().join(format!(
+        "bwn-agent-chat-undo-{}-{}",
+        std::process::id(),
+        checkpoint::now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let proj = home.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::env::set_var("NEXUS_HOME", &home);
+    let args = json!({"path": "new.txt", "content": "from the agent\n"}).to_string();
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "write_file", "arguments": args}}]}}]});
+    let base = sse_server(vec![
+            format!("data: {call}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Wrote new.txt.\"}}]}\n\ndata: [DONE]\n\n".to_string(),
+        ]);
+    let p = Provider {
+        protocol: config::Protocol::OpenAi,
+        base_url: base,
+        api_key: None,
+        model: "m".into(),
+        context_tokens: 128_000,
+        temperature: None,
+        max_tokens: None,
+        effort: config::Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    let mut msgs = vec![Msg::User("DOEDIT please".into())];
+    chat_turn(
+        &p,
+        Permission::Auto,
+        None,
+        &proj,
+        "DOEDIT please",
+        &mut msgs,
+    )
+    .unwrap();
+    assert!(proj.join("new.txt").exists());
+    let last = checkpoint::last_turn(&proj).expect("the turn is recorded");
+    assert_eq!(last.turn.task, "DOEDIT please");
+    assert_eq!(last.checkpoints[0].task.as_deref(), Some("DOEDIT please"));
+    checkpoint::undo_last_turn(&proj, &mut |_| true).unwrap();
+    assert!(!proj.join("new.txt").exists());
+    std::env::remove_var("NEXUS_HOME");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_conversation_keeps_its_messages_and_takes_each_modes_prompt() {
     let mut msgs = vec![
         Msg::System(format!("{BRAINSTORM_HEAD} with read access…")),
