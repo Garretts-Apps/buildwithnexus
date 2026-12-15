@@ -912,17 +912,28 @@ class PostureTests(TerminalHarness):
     def test_the_posture_is_asked_once_and_n_stops(self):
         since = len(self.output)
         self.send("hello\r")
-        self.wait_for(lambda: b"accept this posture and continue?" in self.output[since:],
+        self.wait_for(lambda: b"accept this posture? [y/n/d]" in self.output[since:],
                       "the posture question", timeout=10)
-        self.assertIn(b"this session can reach", self.output[since:])
+        self.assertIn(b"this session can reach, in short", self.output[since:])
+        # The short form: the rows about this machine's network stay behind d.
+        self.assertNotIn(b"this machine's network", self.output[since:])
         self.assertEqual(self.model.requests, [], "no model request before the answer")
+        # A key pasted at the wrong question: not shown, not an answer.
+        self.send("sk-pasted-by-mistake-yyyy\r")
+        self.wait_for(lambda: b"more than one key" in self.output[since:], "the paste refused")
+        self.assertNotIn(b"sk-pasted", self.output[since:])
+        self.assertEqual(self.model.requests, [])
+        self.send("d")
+        self.wait_for(lambda: b"this machine's network" in self.output[since:], "every row")
+        self.wait_for(lambda: self.output[since:].count(b"accept this posture? [y/n/d]") >= 3,
+                      "the question again after the rows")
         self.send("n\r")
         self.wait_for(lambda: b"stopped at the posture check" in self.output[since:],
                       "the stop", timeout=10)
         self.assertEqual(self.model.requests, [])
         since = len(self.output)
         self.send("hello again\r")
-        self.wait_for(lambda: b"accept this posture and continue?" in self.output[since:],
+        self.wait_for(lambda: b"accept this posture? [y/n/d]" in self.output[since:],
                       "the question again after a stop", timeout=10)
         self.send("y\r")
         self.wait_for(lambda: b"posture ok." in self.output[since:], "the reply", timeout=10)
@@ -1325,12 +1336,13 @@ class SetupKeyShapeTests(TerminalHarness):
 
     def extra_env(self):
         env = {"CUSTOM_API_KEY": None}
-        if self._testMethodName == "test_first_task_exit_and_return":
+        if self._testMethodName in ("test_first_task_exit_and_return",
+                                    "test_b_at_setups_check_goes_back_to_the_providers"):
             env["BWN_ACCEPT_POSTURE"] = None
         return env
 
     def accept_session(self, since=0):
-        self.wait_for(lambda: b"accept this posture and continue?" in self.output[since:],
+        self.wait_for(lambda: b"accept this posture? [y/n" in self.output[since:],
                       "session access summary", timeout=10)
         self.send("y\r")
 
@@ -1358,6 +1370,12 @@ class SetupKeyShapeTests(TerminalHarness):
         self.wait_for(lambda: b"Choose a number from 1 to 1" in self.output, "invalid number")
         self.assertFalse(self.gateway.posts())
         self.answer(b"model # or name [mock-model]: ", "")
+        # Setup's check: where the one request goes, the sandbox as a session
+        # would start it, and none of the session's long list.
+        self.wait_for(lambda: b"accept this posture? [y/n/b/d]" in self.output, "setup's check")
+        self.assertIn(b"one short request", self.output)
+        self.assertNotIn(b"off (your setting)", self.output)
+        self.assertNotIn(b"cloud metadata", self.output)
         self.accept_session()
         self.answer(b"choice [1]: ", "")
         self.wait_for(lambda: b"Explain this folder" in self.output, "first task suggestion")
@@ -1367,6 +1385,7 @@ class SetupKeyShapeTests(TerminalHarness):
         self.wait_for(lambda: b"pong" in self.output, "first reply", timeout=15)
         self.send("/exit\r")
         self.wait_for(lambda: self.proc.poll() is not None, "normal exit")
+        self.wait_for(lambda: b"`bwn continue` picks it up" in self.output, "the way back")
         self.STARTED = b"Shift+Tab mode"
         self.relaunch()
         self.assertNotIn(b"provider number or name", self.output)
@@ -1374,6 +1393,31 @@ class SetupKeyShapeTests(TerminalHarness):
         self.send("hello again\r")
         self.accept_session()
         self.wait_for(lambda: b"pong" in self.output, "returning reply", timeout=15)
+
+    def test_b_at_setups_check_goes_back_to_the_providers(self):
+        self.open_gateway()
+        self.send(self.KEY + "\r")
+        self.answer(b"model # or name [mock-model]: ", "")
+        self.wait_for(lambda: b"accept this posture? [y/n/b/d]" in self.output, "setup's check")
+        self.send("b")
+        self.until_asked(b"provider number or name: ")
+        self.assertFalse(self.gateway.posts())
+        self.assertFalse((self.home / ".env.keys").exists())
+
+    def test_back_at_the_last_question_keeps_the_checked_key(self):
+        self.open_gateway()
+        self.send(self.KEY + "\r")
+        self.answer(b"model # or name [mock-model]: ", "")
+        self.answer(b"choice [1]: ", "b")
+        self.answer(b"provider number or name: ", "custom")
+        since = len(self.output)
+        self.answer(b"endpoint [", self.gateway.url)
+        self.wait_for(lambda: b"the key you entered a moment ago" in self.output[since:],
+                      "the checked key kept")
+        self.answer(b"model # or name [mock-model]: ", "")
+        self.answer(b"choice [1]: ", "")
+        self.wait_for(lambda: (self.home / "settings.json").exists(), "setup finished")
+        self.assertIn(self.KEY, (self.home / ".env.keys").read_text())
 
     def test_failed_key_write_does_not_finish_setup(self):
         self.open_gateway()

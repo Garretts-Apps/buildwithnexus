@@ -757,12 +757,20 @@ use a container or VM.
 Before a session's first model request, the posture check shows all of this,
 plus what this machine's network does (the model endpoint, name lookup, the
 cloud metadata address, listening ports), and asks to accept or stop.
+In a terminal it opens with a short form: the mode, the sandbox, the command
+network and every row marked `!` or `?` (up to eight rows; any left out are
+counted). `d` at the question shows every row, and the acceptance covers
+every row either way. Logs, `--json`, pipes and editors get every row. The
+question takes one key (`y`, `n` or `d`); anything else typed or pasted there
+is not shown and is not an answer. Setup's connection check, which sends one
+request and runs nothing, shows only where that request goes. `doctor`'s
+one-token provider probe is not asked about: running `doctor` is the request.
 Headless runs need `--accept-posture`. The acceptance is tied to what the
 session can reach: the permission and sandbox modes, the added folders, which
 credential stores are hidden, and the hosts `network.allow` names. If any of
 these changes in the session (`/permissions`, `/sandbox`, `/add-dir`, a typed
 switch, an edited settings file), the check asks again before the next model
-request.
+request, showing the rows that changed.
 
 Every tool result carries its source (roadmap 5.1), kept in the session
 file and through compaction, so a resumed session knows what it read:

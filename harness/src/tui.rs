@@ -4363,6 +4363,12 @@ impl Picker {
             }
             KeyCode::Enter => match shown.get(self.selected) {
                 Some(&i) => PickerStep::Choose(i),
+                // A command typed while the list was open: close the list
+                // and run it, instead of holding it as a filter.
+                None if self.filter.starts_with('/') && self.filter.len() > 1 => {
+                    queue_message(&self.filter);
+                    PickerStep::Close
+                }
                 None => PickerStep::NoMatch,
             },
             KeyCode::Backspace => {
@@ -4616,7 +4622,14 @@ mod picker_tests {
                 !steps.iter().any(|s| matches!(s, PickerStep::Choose(_))),
                 "{text:?} chose something: {steps:?}"
             );
-            assert_eq!(steps.last(), Some(&PickerStep::NoMatch));
+            // A command closes the list (and is queued to run); other text
+            // that matches nothing stays a filter.
+            let want = if text.starts_with('/') {
+                PickerStep::Close
+            } else {
+                PickerStep::NoMatch
+            };
+            assert_eq!(steps.last(), Some(&want));
         }
         // j and k are filter letters now, not navigation.
         let mut p = Picker::default();
@@ -5134,6 +5147,29 @@ pub fn ask_key(prompt: &str, keys: &[char]) -> Option<char> {
         flush();
     }
     answer
+}
+
+/// After a one-key answer: throws away what is already waiting on the
+/// keyboard (the Enter typed after the key, or the rest of a paste) and says
+/// whether it was more than a lone Enter.
+pub fn discard_typed_ahead() -> bool {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return false;
+    }
+    let _raw = RawForRead::on();
+    let _keys = keyboard_lock();
+    let mut more = false;
+    while poll(Duration::from_millis(40)).unwrap_or(false) {
+        match read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
+                more |= k.code != KeyCode::Enter;
+            }
+            Ok(Event::Paste(_)) => more = true,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    more
 }
 
 /// Puts `text` in the input box of the next prompt, the cursor at its end,

@@ -34,9 +34,10 @@ setup. If the connection fails, check that the local app is running or
 that the online account has access to the selected model.
 
 Except for Ollama, Nexus sends a short test message to verify the model.
-If you see “accept this posture”, review the listed access. Type `n` to
-stop before sending the request or `y` to proceed. The first task starts
-a separate session, so you may see this question again.
+Before it does, Nexus asks “accept this posture?” and shows where the
+request goes. Press `y` to send it, `n` to stop or `b` to go back. Before
+your first task it asks once more, this time with a short list of what the
+session can reach; `d` shows the full list.
 
 ## Try one small change
 

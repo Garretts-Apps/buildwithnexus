@@ -975,6 +975,10 @@ pub(super) fn repl(
         switch_after_turn(r, &mut mode);
         follow_reported_window(&mut provider, &transcript);
         tui::bell();
+        // Piped in with nobody to accept the posture: nothing more can run.
+        if crate::posture::stopped_with_no_one() && !raw {
+            return Ok(());
+        }
     }
 }
 

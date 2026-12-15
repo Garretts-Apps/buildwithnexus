@@ -1454,9 +1454,9 @@ fn jitter(ms: u64) -> u64 {
 fn server_down_msg(url: &str) -> String {
     let base = origin(url);
     let wrong = if in_session() {
-        "/model <name> or `buildwithnexus init` sets a new one."
+        "/model <name> or `bwn setup` sets a new one."
     } else {
-        "--base-url <url> (or base_url in settings.json) sets another; `buildwithnexus init` sets it up again."
+        "--base-url <url> (or base_url in settings.json) sets another; `bwn setup` sets it up again."
     };
     if url.starts_with("https://") && !is_local_url(url) {
         return format!(
