@@ -2796,21 +2796,17 @@ fn build_turn(
                 }
                 // A context-overflow rejection is recoverable: force-compact the
                 // transcript and retry once instead of dying.
-                if !st.forced_compact_retry
-                    && (lower.contains("prompt is too long") || lower.contains("context length"))
-                {
+                if !st.forced_compact_retry && provider::context_overflow(&lower) {
                     st.forced_compact_retry = true;
-                    // Compaction keeps the system prompt and the newest
-                    // message: with nothing in between to shrink, the same
-                    // request would only be sent again.
-                    if msgs.len() > 2 {
-                        hooks::pre_compact("auto", "", cwd);
-                        report::notice("  ⟳ context overflow — force-compacting and retrying…");
-                        let taken = std::mem::take(msgs);
-                        *msgs = compact_within(taken, compaction_budget(p), |middle| {
-                            model_summary(p, middle)
-                        });
-                        tokens.reset();
+                    hooks::pre_compact("auto", "", cwd);
+                    report::notice("  ⟳ context overflow — force-compacting and retrying…");
+                    let smaller = shrink_after_overflow(msgs, compaction_budget(p), |middle| {
+                        model_summary(p, middle)
+                    });
+                    tokens.reset();
+                    // With nothing made smaller the same request would only
+                    // be refused again.
+                    if smaller {
                         continue;
                     }
                 }

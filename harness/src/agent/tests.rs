@@ -4880,3 +4880,109 @@ fn invariant_sd6_a_recurring_failure_becomes_a_proposed_check_only_accepted_by_a
     std::env::remove_var("NEXUS_HOME");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn read_round(n: usize, chars: usize) -> [Msg; 2] {
+    [
+        Msg::Assistant {
+            text: String::new(),
+            calls: vec![provider::ToolCall {
+                id: format!("c{n}"),
+                name: "read_file".into(),
+                input: json!({"path": format!("f{n}.txt")}),
+            }],
+        },
+        Msg::Tool(vec![provider::ToolResult {
+            id: format!("c{n}"),
+            content: "x".repeat(chars),
+            is_error: false,
+            images: Vec::new(),
+            source: None,
+        }]),
+    ]
+}
+
+#[test]
+fn compaction_keeps_the_request_being_worked_on() {
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("TASK-ONE".into())];
+    msgs.extend(read_round(0, 10));
+    msgs.push(Msg::Assistant {
+        text: "done".into(),
+        calls: Vec::new(),
+    });
+    msgs.push(Msg::User("TASK-TWO".into()));
+    for n in 1..12 {
+        msgs.extend(read_round(n, 10));
+    }
+    let out = compact_with(msgs, structural_summary);
+    let all = render_msgs(&out);
+    assert!(all.contains("TASK-TWO"), "{all}");
+    assert_eq!(original_task_text(&out).as_deref(), Some("TASK-ONE"));
+    // And through a second compaction, where the request is inside the
+    // first one's summary.
+    let mut again = out;
+    for n in 12..24 {
+        again.extend(read_round(n, 10));
+    }
+    let out = compact_with(again, structural_summary);
+    let all = render_msgs(&out);
+    assert!(all.contains("TASK-TWO"), "{all}");
+    assert_eq!(all.matches("TASK-TWO").count(), 1, "{all}");
+    assert_eq!(original_task_text(&out).as_deref(), Some("TASK-ONE"));
+}
+
+#[test]
+fn a_tail_over_the_budget_is_clipped_not_summarised_again() {
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    for n in 0..8 {
+        msgs.extend(read_round(n, 12_000));
+    }
+    let budget = 6_400;
+    let calls = std::cell::Cell::new(0);
+    let summarize = |_: &[Msg]| {
+        calls.set(calls.get() + 1);
+        "S".to_string()
+    };
+    let mut out = compact_within(msgs, budget, summarize);
+    assert_eq!(calls.get(), 1);
+    assert!(
+        estimate_tokens(&out) <= budget,
+        "{} > {budget}",
+        estimate_tokens(&out)
+    );
+    // The next steps add reads; nothing but the summary is left to fold in.
+    for n in 8..11 {
+        out.extend(read_round(n, 12_000));
+        out = compact_within(out, budget, summarize);
+        assert!(estimate_tokens(&out) <= budget);
+    }
+    assert!(calls.get() <= 2, "summarised {} times", calls.get());
+    // The newest result keeps more than the older ones.
+    let Some(Msg::Tool(last)) = out.last() else {
+        panic!()
+    };
+    assert!(last[0].content.len() > 800);
+}
+
+#[test]
+fn an_overflow_retry_sends_a_smaller_request_or_none() {
+    // Four messages: nothing for a compaction to fold, and the estimate is
+    // under the budget, yet the provider refused it.
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    msgs.extend(read_round(0, 40_000));
+    let before = estimate_tokens(&msgs);
+    assert!(shrink_after_overflow(
+        &mut msgs,
+        100_000,
+        structural_summary
+    ));
+    assert!(estimate_tokens(&msgs) <= before / 2 + 64);
+    assert!(render_msgs(&msgs).contains("the task"));
+
+    // Nothing to clip: say so, so the same request is not sent again.
+    let mut msgs = vec![Msg::System("sys".into()), Msg::User("the task".into())];
+    assert!(!shrink_after_overflow(
+        &mut msgs,
+        100_000,
+        structural_summary
+    ));
+}

@@ -46,6 +46,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **Compaction keeps the request being worked on.** It pinned the session's
+  first request only, so in a long session the summary could carry the first
+  task and no trace of the current one. The newest request among the
+  summarised turns is now pinned as well, and carried through later
+  compactions.
+- **A transcript whose weight is in its recent steps is clipped, not
+  summarised at every step.** With large reads in the last few steps, each
+  step made a summary request and the transcript stayed over the budget. The
+  older results of the recent steps are now clipped first, the newest last,
+  and a summary is made only when there is something to fold in.
+- **Context-overflow recovery recognises every provider's wording and sends
+  a smaller request.** The build loop knew two phrasings of six, so a
+  llama.cpp or "context window" refusal ended the run; and the retry could
+  resend the same messages. It now uses the provider layer's check, clips
+  tool results until the transcript is at most half what was refused, and
+  does not retry when nothing could be made smaller.
 - **A scheduled or looping workflow stays in the project it was scheduled
   in.** The store recorded no folder, so a session opened in another project
   restored the workflow and ran it there, under that session's permission

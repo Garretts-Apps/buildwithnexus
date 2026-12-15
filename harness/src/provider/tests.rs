@@ -3406,3 +3406,21 @@ fn a_tool_calls_extra_content_goes_back_with_it() {
         .get("extra_content")
         .is_none());
 }
+
+// The agent's overflow recovery reads the explained message, not the body:
+// every phrasing status_advice recognises must still read as an overflow.
+#[test]
+fn every_explained_overflow_reads_as_an_overflow() {
+    let c = ctx("m", false, false);
+    for body in [
+        r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":2150,"n_ctx":2048}}"#,
+        r#"{"error":"Trying to keep the first 56390 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough."}"#,
+        r#"{"error":{"message":"This model's maximum context length is 8192 tokens."}}"#,
+        r#"{"error":{"message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#,
+        r#"{"error":{"message":"input exceeds the context window of this model"}}"#,
+        r#"{"error":{"message":"too many tokens in the request"}}"#,
+    ] {
+        let m = explained(400, body, &c);
+        assert!(context_overflow(&m.to_ascii_lowercase()), "{m}");
+    }
+}

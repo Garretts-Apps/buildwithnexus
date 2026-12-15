@@ -204,6 +204,21 @@ pub(super) fn compact_within(
     if tail_start <= sys_end {
         return msgs;
     }
+    let mut msgs = msgs;
+    // When the weight is in the recent steps there is little to gain from
+    // summarising again: the middle is the last summary and a step or two.
+    // Clipping the older results of the tail is free and leaves room for
+    // the next steps, where a summary each step is a model call each step.
+    let middle_tokens = estimate_tokens(&msgs[sys_end..tail_start]);
+    let only_summary = tail_start - sys_end == 1 && is_summary(&msgs[sys_end]);
+    // Only for a transcript that is over the budget: under it, the caller
+    // asked for a compaction whatever the size.
+    if estimate_tokens(&msgs) > budget && (only_summary || middle_tokens < budget / 4) {
+        clip_tail(&mut msgs, tail_start, budget);
+        if only_summary || estimate_tokens(&msgs) <= budget {
+            return msgs;
+        }
+    }
     let task = original_task_text(&msgs);
     let mut it = msgs.into_iter();
     let system: Vec<Msg> = it.by_ref().take(sys_end).collect();
@@ -212,12 +227,17 @@ pub(super) fn compact_within(
     let middle: Vec<Msg> = truncate_tool_results(it.by_ref().take(tail_start - sys_end).collect());
     let tail: Vec<Msg> = it.collect();
     let summary = summarize(&middle);
+    let latest = latest_request_text(&middle, task.as_deref());
     let mut v = system;
-    let mut body =
-        format!("[Summary of earlier conversation, compacted to save context]\n{summary}");
+    let mut body = format!("{SUMMARY_HEADER}{summary}");
     // Pin the original task verbatim so it survives any number of compactions.
     // It goes last: everything after the marker is read back as the task.
-    let pinned = task.map_or(String::new(), |t| format!("\n\n{ORIGINAL_TASK_MARKER}{t}"));
+    // The request being worked on goes just before it: in a long session
+    // that is a later one, and a summary may not carry it.
+    let mut pinned = latest.map_or(String::new(), |t| format!("\n\n{LATEST_REQUEST_MARKER}{t}"));
+    if let Some(t) = task {
+        pinned.push_str(&format!("\n\n{ORIGINAL_TASK_MARKER}{t}"));
+    }
     let rest = estimate_tokens(&v) + estimate_tokens(&tail) + (body.len() + pinned.len() + 160) / 4;
     let (images, dropped) = images_to_keep(&middle, budget.saturating_sub(rest));
     if dropped > 0 {
@@ -244,8 +264,80 @@ pub(super) fn compact_within(
     }
     body.push_str(&pinned);
     v.push(user_msg(body, images));
+    let tail_start = v.len();
     v.extend(tail);
+    if estimate_tokens(&v) > budget {
+        clip_tail(&mut v, tail_start, budget);
+    }
     v
+}
+
+const SUMMARY_HEADER: &str = "[Summary of earlier conversation, compacted to save context]\n";
+pub(super) const LATEST_REQUEST_MARKER: &str = "[Latest request]\n";
+const MAX_LATEST_REQUEST_CHARS: usize = 8_000;
+
+fn is_summary(m: &Msg) -> bool {
+    matches!(m, Msg::User(t) | Msg::UserImages { text: t, .. } if t.starts_with(SUMMARY_HEADER))
+}
+
+// The newest request among the turns being summarised: a user turn, or the
+// one an earlier compaction pinned. None when that is the original task.
+fn latest_request_text(middle: &[Msg], original: Option<&str>) -> Option<String> {
+    let t = middle.iter().rev().find_map(|m| match m {
+        Msg::User(t) | Msg::UserImages { text: t, .. } => Some(t),
+        _ => None,
+    })?;
+    if t.starts_with(SUMMARY_HEADER) {
+        let rest = &t[t.find(LATEST_REQUEST_MARKER)? + LATEST_REQUEST_MARKER.len()..];
+        let end = rest
+            .find(&format!("\n\n{ORIGINAL_TASK_MARKER}"))
+            .unwrap_or(rest.len());
+        return Some(rest[..end].to_string());
+    }
+    if Some(t.as_str()) == original {
+        return None;
+    }
+    if t.chars().count() <= MAX_LATEST_REQUEST_CHARS {
+        return Some(t.clone());
+    }
+    let head: String = t.chars().take(MAX_LATEST_REQUEST_CHARS).collect();
+    Some(format!("{head}\n…(truncated, {} chars total)", t.len()))
+}
+
+// Clip the tool results of `msgs[tail_start..]`, oldest first, until the
+// transcript is under three quarters of `budget`. The newest round's results
+// are what the model is about to read: they are clipped last, and only to
+// what brings the transcript under the budget itself.
+fn clip_tail(msgs: &mut [Msg], tail_start: usize, budget: usize) {
+    const KEPT: usize = 800;
+    let clip = |r: &mut provider::ToolResult, keep: usize| {
+        if r.content.len() > keep + 64 {
+            let head: String = r.content.chars().take(keep).collect();
+            r.content = format!("{head}\n…(truncated, {} chars total)", r.content.len());
+        }
+    };
+    let mut total = estimate_tokens(msgs);
+    let target = budget / 4 * 3;
+    let newest = msgs.iter().rposition(|m| matches!(m, Msg::Tool(_)));
+    for i in tail_start..msgs.len() {
+        if total <= target || Some(i) == newest {
+            continue;
+        }
+        if let Msg::Tool(rs) = &mut msgs[i] {
+            rs.iter_mut().for_each(|r| clip(r, KEPT));
+            total = estimate_tokens(msgs);
+        }
+    }
+    if total <= budget {
+        return;
+    }
+    if let Some(Msg::Tool(rs)) = newest.filter(|i| *i >= tail_start).map(|i| &mut msgs[i]) {
+        let over_chars = (total - budget) * 4;
+        let len: usize = rs.iter().map(|r| r.content.len()).sum();
+        let n = rs.len().max(1);
+        let keep = (len.saturating_sub(over_chars + 256 * n) / n).max(KEPT);
+        rs.iter_mut().for_each(|r| clip(r, keep));
+    }
 }
 
 // Images attached to the turns being summarized ride along on the summary
@@ -331,6 +423,28 @@ pub(super) fn model_summary(p: &Provider, middle: &[Msg]) -> String {
         Ok(r) if !r.text.trim().is_empty() => r.text,
         _ => structural_summary(middle),
     }
+}
+
+// The provider refused the request as too long although the estimate was
+// under the budget, so the estimate is low: compact, then clip tool results
+// until the transcript is at most half what was refused. False when nothing
+// could be made smaller, where a retry would send the same request.
+pub(super) fn shrink_after_overflow(
+    msgs: &mut Vec<Msg>,
+    budget: usize,
+    summarize: impl FnOnce(&[Msg]) -> String,
+) -> bool {
+    let before = estimate_tokens(msgs);
+    *msgs = compact_within(std::mem::take(msgs), budget, summarize);
+    let goal = before / 2;
+    if estimate_tokens(msgs) > goal {
+        let sys_end = msgs
+            .iter()
+            .take_while(|m| matches!(m, Msg::System(_)))
+            .count();
+        clip_tail(msgs, sys_end, goal);
+    }
+    estimate_tokens(msgs) < before
 }
 
 pub(super) fn maybe_compact(p: &Provider, msgs: &mut Vec<Msg>) {

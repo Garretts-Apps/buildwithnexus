@@ -1675,7 +1675,7 @@ fn model_missing(lower: &str) -> bool {
             || lower.contains("no such model"))
 }
 
-fn context_overflow(lower: &str) -> bool {
+pub(crate) fn context_overflow(lower: &str) -> bool {
     lower.contains("exceed_context_size")
         || lower.contains("context size")
         || lower.contains("context length")
