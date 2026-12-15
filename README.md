@@ -75,7 +75,7 @@ settings, sessions, checkpoints, downloaded binaries and saved API keys.
   22.04+, Debian 12+, RHEL/Rocky/AlmaLinux 9+, Amazon Linux 2023, Fedora
   35+), macOS x64 (tested under Rosetta only) and arm64, Windows x64 (the C runtime is linked in, so
   the Visual C++ Redistributable is not needed). Other platforms (musl/Alpine,
-  Windows on Arm) need a source build pointed to by `BWN_BIN`; after 0.22.0,
+  Windows on Arm) need a source build pointed to by `BWN_BIN`; from 0.23.0,
   `install.sh` installs a static x64 binary on musl and older glibc. If the
   binary cannot run, the first run says why.
 - **Optional tools:** `ffmpeg` for video attachments and image previews,

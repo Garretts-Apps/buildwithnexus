@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-15
+
 ### Security
 - **`python_tool` runs only the scripts in the tools folders.** Its
   description said so, but any path was accepted. A script elsewhere is now
@@ -2571,7 +2573,8 @@ pipeline. Every finding below is fixed and covered by a test.
   `.env.example`, which described code that no longer exists, and stopped
   tracking the `.omc/` tool state directory.
 
-[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/Garretts-Apps/buildwithnexus/releases/tag/v0.20.0
