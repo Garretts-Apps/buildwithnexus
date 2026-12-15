@@ -1267,7 +1267,7 @@ fn interruptible_reader_passes_a_stream_through_unchanged() {
     r.read_to_end(&mut out).unwrap();
     assert_eq!(out, data);
     // A worker's result comes back through `interruptible` as-is.
-    assert_eq!(interruptible(|| 7).unwrap(), 7);
+    assert_eq!(interruptible(|_| 7).unwrap(), 7);
 }
 
 #[test]
@@ -1839,6 +1839,59 @@ fn read_timeout_after_post_is_not_retried() {
     let err = send_raw(req, br#"{"model":"m"}"#.to_vec()).unwrap_err();
     assert!(err.contains("BWN_READ_TIMEOUT_SECS"), "got: {err}");
     assert_eq!(handle.join().unwrap(), 1, "the POST must be sent once");
+}
+
+// An interrupt returns at once; the worker it leaves behind is told, and
+// sends no retry and prints no "retrying" line after the person moved on.
+#[test]
+fn an_abandoned_request_is_told_and_sends_no_retry() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = interruptible_until(
+        move |gone: &AtomicBool| {
+            let t = std::time::Instant::now();
+            while !gone.load(Ordering::Relaxed) && t.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = tx.send(gone.load(Ordering::Relaxed));
+        },
+        || true,
+    );
+    assert_eq!(r.unwrap_err(), "interrupted");
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let gone = Arc::new(AtomicBool::new(false));
+    let (h, g) = (hits.clone(), gone.clone());
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { break };
+            h.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            // The interrupt lands while the first attempt is in flight.
+            g.store(true, Ordering::SeqCst);
+            let _ = sock.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy",
+            );
+        }
+    });
+    let err = send_raw_blocking(agent().post(&url), b"{}", &gone).unwrap_err();
+    assert_eq!(err, "interrupted");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "no attempt after the interrupt"
+    );
 }
 
 #[test]

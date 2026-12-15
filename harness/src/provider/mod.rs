@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -1099,18 +1100,30 @@ fn request_inner(
 // minutes. An abandoned worker's response is dropped when it arrives, which
 // closes the connection and stops the server's generation.
 fn interruptible<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+) -> Result<T, String> {
+    interruptible_until(work, crate::tui::interrupted)
+}
+
+// `work` is handed a flag that turns true once nobody waits for its result:
+// a worker that would retry or wait reads it and stops instead.
+fn interruptible_until<T: Send + 'static>(
+    work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    interrupted: impl Fn() -> bool,
 ) -> Result<T, String> {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
+    let abandoned = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = abandoned.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(work());
+        let _ = tx.send(work(&seen));
     });
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(v) => return Ok(v),
             Err(RecvTimeoutError::Timeout) => {
-                if crate::tui::interrupted() {
+                if interrupted() {
+                    abandoned.store(true, Ordering::Relaxed);
                     return Err("interrupted".to_string());
                 }
             }
@@ -1118,6 +1131,21 @@ fn interruptible<T: Send + 'static>(
                 return Err("request failed: worker thread exited".to_string())
             }
         }
+    }
+}
+
+// The wait before a retry, in slices; false when the request was abandoned.
+fn wait_unless_abandoned(ms: u64, abandoned: &AtomicBool) -> bool {
+    let until = Instant::now() + Duration::from_millis(ms);
+    loop {
+        if abandoned.load(Ordering::Relaxed) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
 
@@ -1189,12 +1217,13 @@ impl Read for InterruptibleReader {
 // `body` is the serialised request: it moves to the worker, and every attempt
 // sends those same bytes.
 fn send_raw(req: crate::net::Request, body: Vec<u8>) -> Result<crate::net::Response, String> {
-    interruptible(move || send_raw_blocking(req, &body))?
+    interruptible(move |abandoned| send_raw_blocking(req, &body, abandoned))?
 }
 
 fn send_raw_blocking(
     req: crate::net::Request,
     body: &[u8],
+    abandoned: &AtomicBool,
 ) -> Result<crate::net::Response, String> {
     let mut retries = 0;
     let mut delay_ms = 500;
@@ -1207,6 +1236,10 @@ fn send_raw_blocking(
     }
 
     loop {
+        // An interrupt gave up on this request: no further attempt is sent.
+        if abandoned.load(Ordering::Relaxed) {
+            return Err("interrupted".to_string());
+        }
         match req.clone().send_json_bytes(body) {
             Ok(resp) if (300..400).contains(&resp.status()) => {
                 let to = resp.header("location").unwrap_or("?").to_string();
@@ -1222,6 +1255,9 @@ fn send_raw_blocking(
                 let detail = resp.into_string().unwrap_or_default();
                 let budget = retries_for(code, &detail);
                 if retries < budget {
+                    if abandoned.load(Ordering::Relaxed) {
+                        return Err("interrupted".to_string());
+                    }
                     retries += 1;
                     crate::debug_panel::note_retry();
                     let wait = server_wait.unwrap_or_else(|| jitter(delay_ms));
@@ -1236,7 +1272,9 @@ fn send_raw_blocking(
                         "  ⟳ {why} (HTTP {code}) — retrying in {:.1}s ({retries}/{budget})",
                         wait as f64 / 1000.0,
                     ));
-                    std::thread::sleep(Duration::from_millis(wait));
+                    if !wait_unless_abandoned(wait, abandoned) {
+                        return Err("interrupted".to_string());
+                    }
                     delay_ms = (delay_ms * 2).min(10_000);
                     continue;
                 }
@@ -1263,6 +1301,9 @@ fn send_raw_blocking(
                 // delivered may mean the server is still generating (and
                 // billing) the first attempt.
                 if transport_retryable(&e) && retries < budget {
+                    if abandoned.load(Ordering::Relaxed) {
+                        return Err("interrupted".to_string());
+                    }
                     retries += 1;
                     crate::debug_panel::note_retry();
                     let wait = jitter(delay_ms);
@@ -1270,7 +1311,9 @@ fn send_raw_blocking(
                         "  ⟳ connection error — retrying in {:.1}s ({retries}/{budget})",
                         wait as f64 / 1000.0,
                     ));
-                    std::thread::sleep(Duration::from_millis(wait));
+                    if !wait_unless_abandoned(wait, abandoned) {
+                        return Err("interrupted".to_string());
+                    }
                     delay_ms = (delay_ms * 2).min(10_000);
                     continue;
                 }

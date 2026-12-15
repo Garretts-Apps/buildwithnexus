@@ -101,6 +101,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The secrets gate judges the turn's changes.** gitleaks scans the whole
   tree, so a fake key in a test fixture blocked every change in that
   repository. Only findings in files the turn changed count now.
+- **An interrupted request stops retrying.** After Esc or Ctrl-C the request
+  left behind kept resending in the background, up to its full retry budget,
+  and printed "retrying" lines over the next prompt. It now sends nothing
+  further once the interrupt lands.
+- **Setup writes no decision log.** Setup's connection check has no session,
+  and its answer was written to `audit/no-session.jsonl`. Nothing is written
+  for it now.
 
 ### Fixed
 - **Setup and `doctor` report the sandbox a session will really use.** Before

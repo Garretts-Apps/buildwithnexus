@@ -1064,8 +1064,14 @@ pub fn ensure(
     let fp = fingerprint(&rows);
     let session_fp = session_fingerprint(&rows);
     let lines = render(&rows);
+    // No session (setup's connection check): no log to write the answer to.
+    let record = |e: crate::audit::Entry| {
+        if !sid.is_empty() {
+            crate::audit::record(e);
+        }
+    };
     let accept = |why: &str| {
-        crate::audit::record(crate::audit::Entry {
+        record(crate::audit::Entry {
             kind: crate::audit::Kind::Posture,
             actor: if why.starts_with("by --accept-posture") {
                 "flag"
@@ -1151,7 +1157,7 @@ pub fn ensure(
     }
     let answer = ask(&lines, setup, &|| emit(&full));
     if !matches!(answer, Answer::Accept) {
-        crate::audit::record(crate::audit::Entry {
+        record(crate::audit::Entry {
             kind: crate::audit::Kind::Posture,
             actor: if matches!(answer, Answer::NoOne) {
                 "policy"
@@ -1358,6 +1364,34 @@ mod tests {
         assert_eq!(fingerprint(&a), fingerprint(&b));
         b[0].key = "0.0.0.0:22".into();
         assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    // Setup's connection check has no session: its answer is kept nowhere,
+    // not in a log named for no session.
+    #[test]
+    fn a_check_with_no_session_writes_no_decision_log() {
+        let _g = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("bwn-posture-nosid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("NEXUS_HOME", &home);
+        let cwd = home.clone();
+        let base = "http://127.0.0.1:9/v1";
+        let p = crate::agent::Permission::Ask;
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        forget_accepted();
+        assert!(ensure("", p, &cwd, base).is_err());
+        std::env::set_var("BWN_ACCEPT_POSTURE", "1");
+        assert!(ensure("", p, &cwd, base).is_ok());
+        std::env::remove_var("BWN_ACCEPT_POSTURE");
+        let logs: Vec<_> = std::fs::read_dir(home.join("audit"))
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(logs.is_empty(), "{logs:?}");
+        std::env::remove_var("NEXUS_HOME");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     // Headless with no flag: the run stops, and says how to accept; with
