@@ -9,7 +9,8 @@ if (Test-Path -LiteralPath $prefix) { Remove-Item -LiteralPath $prefix -Recurse 
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 function RawPath { [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
 $before = RawPath
-$marked = if ($before) { "$before;%BWN_CI_MARK%\bin" } else { '%BWN_CI_MARK%\bin' }
+$kept = (@($before -split ';') | Where-Object { $_ }) -join ';'
+$marked = if ($kept) { "$kept;%BWN_CI_MARK%\bin" } else { '%BWN_CI_MARK%\bin' }
 $envKey.SetValue('Path', $marked, [Microsoft.Win32.RegistryValueKind]::ExpandString)
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLower()
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\install.ps1" -File $Binary -Sha256 $hash -Prefix $prefix -NoAttest
