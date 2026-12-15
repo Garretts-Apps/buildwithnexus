@@ -307,6 +307,94 @@ struct PersistedWorkflow {
     kind: WorkflowKind,
     iteration: u32,
     next_fire_ms: Option<u64>,
+    // The folder the workflow was scheduled in: a run starts in the folder of
+    // the session that holds it, so another project must not pick it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    // The session holding it. Another live session's entries are left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<u32>,
+}
+
+fn here() -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    std::fs::canonicalize(&cwd)
+        .unwrap_or(cwd)
+        .display()
+        .to_string()
+}
+
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Signal 0 only asks whether the process exists. EPERM means it does.
+        i32::try_from(pid).is_ok_and(|p| {
+            p > 0
+                && (unsafe { libc::kill(p, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+// Entries in the store this session must write back untouched: another
+// folder's, and another live session's in this folder.
+fn foreign(p: &PersistedWorkflow, here: &str) -> bool {
+    let me = std::process::id();
+    match (&p.cwd, p.owner) {
+        (_, Some(o)) if o == me => false,
+        (Some(c), _) if c != here => true,
+        (_, Some(o)) => alive(o),
+        _ => false,
+    }
+}
+
+fn read_store(path: &std::path::Path) -> Vec<PersistedWorkflow> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+// Held across a read-change-write of the store so two sessions saving at once
+// keep each other's entries. A holder that died is waited out, not obeyed.
+struct StoreLock(PathBuf);
+
+impl StoreLock {
+    fn take(store: &std::path::Path) -> StoreLock {
+        let path = store.with_extension("lock");
+        for _ in 0..100 {
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .is_ok()
+            {
+                break;
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(5));
+            if stale {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        StoreLock(path)
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[cfg(not(test))]
@@ -325,26 +413,34 @@ fn save_pending_locked(m: &Manager) {
     if !PERSIST.load(Ordering::Relaxed) {
         return;
     }
-    let pending: Vec<PersistedWorkflow> = m
-        .workflows
-        .iter()
-        // Running counts as pending: the subprocess dies with this process,
-        // so after a restart the run should fire again.
-        .filter(|w| matches!(w.status, WorkflowStatus::Pending | WorkflowStatus::Running))
-        .map(|w| PersistedWorkflow {
-            task: w.task.clone(),
-            kind: w.kind.clone(),
-            iteration: w.iteration,
-            next_fire_ms: w.next_fire_ms,
-        })
-        .collect();
+    let here = here();
     let path = store_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _lock = StoreLock::take(&path);
+    let mut pending: Vec<PersistedWorkflow> = read_store(&path)
+        .into_iter()
+        .filter(|p| foreign(p, &here))
+        .collect();
+    pending.extend(
+        m.workflows
+            .iter()
+            // Running counts as pending: the subprocess dies with this process,
+            // so after a restart the run should fire again.
+            .filter(|w| matches!(w.status, WorkflowStatus::Pending | WorkflowStatus::Running))
+            .map(|w| PersistedWorkflow {
+                task: w.task.clone(),
+                kind: w.kind.clone(),
+                iteration: w.iteration,
+                next_fire_ms: w.next_fire_ms,
+                cwd: Some(here.clone()),
+                owner: Some(std::process::id()),
+            }),
+    );
     if pending.is_empty() {
         let _ = std::fs::remove_file(&path);
         return;
-    }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(body) = serde_json::to_string_pretty(&pending) {
         let _ = crate::config::atomic_write(&path, body.as_bytes(), crate::config::Perm::Default);
@@ -360,14 +456,12 @@ pub fn restore() -> usize {
     }
     let mut m = manager().lock().unwrap_or_else(|e| e.into_inner());
     m.next_id = m.next_id.max(highest_logged_id() + 1);
-    let Ok(text) = std::fs::read_to_string(store_path()) else {
-        return 0;
-    };
-    let Ok(list) = serde_json::from_str::<Vec<PersistedWorkflow>>(&text) else {
-        return 0;
-    };
+    // This folder's entries whose session is gone; entries saved before the
+    // folder was recorded have no folder to match and are taken as before.
+    let here = here();
+    let list = read_store(&store_path());
     let mut restored = 0;
-    for p in list {
+    for p in list.into_iter().filter(|p| !foreign(p, &here)) {
         let id = m.next_id;
         m.next_id += 1;
         m.workflows.push(Workflow {
@@ -870,25 +964,42 @@ mod tests {
 
         // Simulate the previous session's leftovers: one future /schedule and
         // one /loop, written in the on-disk format.
-        let prior = vec![
-            PersistedWorkflow {
-                task: "nightly summary".into(),
-                kind: WorkflowKind::Scheduled {
-                    fire_at_ms: now_ms() + 3_600_000,
-                },
-                iteration: 0,
-                next_fire_ms: None,
-            },
-            PersistedWorkflow {
-                task: "poll ci".into(),
-                kind: WorkflowKind::Loop { interval_secs: 300 },
-                iteration: 7,
-                next_fire_ms: Some(now_ms() + 250_000),
-            },
+        let old = |task: &str, kind, iteration, next_fire_ms| PersistedWorkflow {
+            task: task.into(),
+            kind,
+            iteration,
+            next_fire_ms,
+            cwd: None,
+            owner: None,
+        };
+        let later = || WorkflowKind::Scheduled {
+            fire_at_ms: now_ms() + 3_600_000,
+        };
+        let mut prior = vec![
+            old("nightly summary", later(), 0, None),
+            old(
+                "poll ci",
+                WorkflowKind::Loop { interval_secs: 300 },
+                7,
+                Some(now_ms() + 250_000),
+            ),
         ];
+        // One scheduled in another project, and one held by another session
+        // that is still running in this folder: neither is this session's.
+        let mut elsewhere = old("deploy the other project", later(), 0, None);
+        elsewhere.cwd = Some("/some/other/project".into());
+        prior.push(elsewhere);
+        #[cfg(unix)]
+        {
+            let mut theirs = old("another window's job", later(), 0, None);
+            theirs.cwd = Some(here());
+            theirs.owner = Some(unsafe { libc::getppid() } as u32);
+            prior.push(theirs);
+        }
+        let kept = prior.len() - 2;
         std::fs::write(&path, serde_json::to_string(&prior).unwrap()).unwrap();
 
-        // Interactive startup restores both and enables persistence.
+        // Interactive startup restores this folder's two and enables persistence.
         let restored = restore();
         assert_eq!(restored, 2);
         let snaps = snapshots();
@@ -896,35 +1007,37 @@ mod tests {
         assert!(snaps
             .iter()
             .any(|s| s.task == "poll ci" && s.iteration == 7));
+        assert!(snaps.iter().all(|s| s.task != "deploy the other project"));
+        assert!(snaps.iter().all(|s| s.task != "another window's job"));
         assert_eq!(active_count(), 2);
 
         // A second restore in the same process is a no-op, not a duplicate.
         assert_eq!(restore(), 0);
         assert_eq!(active_count(), 2);
 
-        // New enqueues are saved immediately…
-        let id = enqueue(
-            "new one",
-            WorkflowKind::Scheduled {
-                fire_at_ms: now_ms() + 3_600_000,
-            },
-        );
-        let on_disk: Vec<PersistedWorkflow> =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(on_disk.len(), 3);
+        // New enqueues are saved immediately, beside the entries that are not
+        // this session's…
+        let id = enqueue("new one", later());
+        let on_disk = read_store(&path);
+        assert_eq!(on_disk.len(), 3 + kept);
+        assert!(on_disk
+            .iter()
+            .any(|p| p.task == "new one" && p.cwd == Some(here())));
 
         // …and cancels drop them from the store.
         assert!(cancel(id));
-        let on_disk: Vec<PersistedWorkflow> =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(on_disk.len(), 2);
+        let on_disk = read_store(&path);
+        assert_eq!(on_disk.len(), 2 + kept);
         assert!(on_disk.iter().all(|p| p.task != "new one"));
 
-        // Cancelling everything removes the file entirely.
+        // Cancelling everything leaves only what belongs to others.
         for s in snapshots() {
             let _ = cancel(s.id);
         }
-        assert!(!path.exists(), "empty queue must not leave a stale store");
+        let on_disk = read_store(&path);
+        assert_eq!(on_disk.len(), kept);
+        assert!(on_disk.iter().any(|p| p.task == "deploy the other project"));
+        let _ = std::fs::remove_file(&path);
     }
 
     fn wf(

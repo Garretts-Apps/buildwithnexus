@@ -46,6 +46,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **A scheduled or looping workflow stays in the project it was scheduled
+  in.** The store recorded no folder, so a session opened in another project
+  restored the workflow and ran it there, under that session's permission
+  mode; two open sessions also overwrote each other's queue. Each entry now
+  records its folder and its session: a session restores only its own
+  folder's entries whose session has ended, and writes the others back
+  untouched.
 - **`/undo` reverts an edit made in a conversational turn.** A request typed
   as conversation in BUILD ("add a note please") wrote the file but recorded
   no turn, so bare `/undo` said "no agent turn recorded" and `/checkpoints`
