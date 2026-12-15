@@ -616,6 +616,13 @@ fn needs_you(kind: &str, what: &str) {
 
 // The gate is about to ask about this call: PermissionRequest hooks may
 // answer first (allow, deny, or ask as usual), then the prompt.
+thread_local! {
+    // Set around the gate for a call that will be refused whatever a person
+    // answers: the question is skipped and this is returned in its place.
+    static REFUSED_UNASKED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn confirm_call(
     name: &str,
     input: &serde_json::Value,
@@ -623,6 +630,9 @@ fn confirm_call(
     tool_key: &str,
     cwd: &Path,
 ) -> Option<String> {
+    if let Some(why) = REFUSED_UNASKED.with(|r| r.borrow().clone()) {
+        return Some(why);
+    }
     // PermissionRequest hooks and the person can change the project's files:
     // trust is worked out afresh from here on.
     hooks::suspend_trust_memo();
@@ -3060,6 +3070,18 @@ fn build_turn(
             // blocked one for it.
             let counted =
                 !reviewing && !(off_surface.is_some() && GATE_REVIEWING.load(Ordering::Relaxed));
+            // An edit of a file the model has not read is refused below,
+            // whatever a person answers: the gate still applies its rules
+            // and refusals, but does not ask them to approve it first.
+            let unread = tools::edit_tracking_path(&call.name, &call_input, cwd)
+                .filter(|p| p.exists() && !st.read_paths.contains(p))
+                .map(|p| {
+                    format!(
+                        "read('{}') required before editing or deleting existing file. Read the file first, then retry.",
+                        p.display()
+                    )
+                });
+            REFUSED_UNASKED.with(|r| r.replace(unread.clone()));
             let mut checks_unapproved = false;
             let reason = off_surface.or_else(|| {
                 if call.name != "check_work" {
@@ -3069,6 +3091,9 @@ fn build_turn(
                 checks_unapproved = no_terminal;
                 Some(r)
             });
+            REFUSED_UNASKED.with(|r| r.take());
+            // The question that was not asked is not a refusal by anyone.
+            let reason = reason.filter(|r| unread.as_ref() != Some(r));
             let reason = reason.map(|r| {
                 let r = if reviewing {
                     phase_readonly_reason(r, REVIEW_READONLY)
@@ -3141,31 +3166,25 @@ fn build_turn(
             }
 
             // Require the model to read a file before overwriting or patching it.
-            if let Some(p) = tools::edit_tracking_path(&call.name, &call_input, cwd) {
-                if p.exists() && !st.read_paths.contains(&p) {
-                    let msg = format!(
-                        "read('{}') required before editing or deleting existing file. Read the file first, then retry.",
-                        p.display()
-                    );
-                    report::tool_denied(&msg);
-                    note_loop_result(
-                        &mut st.loop_guard,
-                        &call.name,
-                        &call_input,
-                        &msg,
-                        true,
-                        &mut round.loop_nudge,
-                        &mut round.loop_stop,
-                    );
-                    results.push(ToolResult {
-                        id: call.id.clone(),
-                        content: msg,
-                        is_error: true,
-                        images: Vec::new(),
-                        source: None,
-                    });
-                    continue;
-                }
+            if let Some(msg) = unread {
+                report::tool_denied(&msg);
+                note_loop_result(
+                    &mut st.loop_guard,
+                    &call.name,
+                    &call_input,
+                    &msg,
+                    true,
+                    &mut round.loop_nudge,
+                    &mut round.loop_stop,
+                );
+                results.push(ToolResult {
+                    id: call.id.clone(),
+                    content: msg,
+                    is_error: true,
+                    images: Vec::new(),
+                    source: None,
+                });
+                continue;
             }
 
             if queueable && may_run_beside_others(&call.name, &call_input) {

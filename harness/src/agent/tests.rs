@@ -153,6 +153,16 @@ fn bare_undo_reverts_a_write_made_in_a_conversational_turn() {
 }
 
 #[test]
+fn a_call_refused_whatever_the_answer_is_not_asked_about() {
+    let d = std::env::temp_dir();
+    let input = json!({"path": "x.txt", "content": "y"});
+    REFUSED_UNASKED.with(|r| r.replace(Some("read it first".into())));
+    let answer = confirm_call("write_file", &input, "write x.txt", "write_file", &d);
+    REFUSED_UNASKED.with(|r| r.take());
+    assert_eq!(answer.as_deref(), Some("read it first"));
+}
+
+#[test]
 fn a_conversation_keeps_its_messages_and_takes_each_modes_prompt() {
     let mut msgs = vec![
         Msg::System(format!("{BRAINSTORM_HEAD} with read access…")),

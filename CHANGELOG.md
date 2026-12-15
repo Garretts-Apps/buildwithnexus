@@ -62,6 +62,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   restored. `apply_patch` records each file it names (and nothing when the
   patch does not apply), and undoing a new file removes the folders made
   for it.
+- **An edit that will be refused is not asked about first.** Writing over a
+  file the model had not read asked for approval and then refused with
+  "read(...) required before editing". The approval question is skipped;
+  rules, hooks and read-only modes still refuse as before.
 - **`install.sh` no longer installs a binary that cannot start.** On Alpine
   (musl) or a glibc older than 2.34 it used to download the glibc build,
   print "installed", and fail on `bwn version` with a loader error. It now
