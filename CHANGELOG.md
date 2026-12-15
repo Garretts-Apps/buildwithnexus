@@ -52,6 +52,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **Two bwn processes on one session no longer drop each other's turns.**
+  When the file had changed underneath, the second writer wrote its whole
+  transcript over it and reported the save as done, so the other's turns
+  vanished. A process that finds messages in the file it never saw now
+  leaves them, moves to a session id of its own, and says so.
+- **A session cut between a round's calls and their results loads without
+  the calls.** A crash part-way through a save could leave the model's tool
+  calls with no results, and a provider refuses every later request that
+  carries them; the load now drops them.
+- **`bwn continue` opens in the mode the session was left in.** The mode is
+  saved in the session header; a resumed BUILD session used to open in
+  BRAINSTORM.
 - **Compaction keeps the request being worked on.** It pinned the session's
   first request only, so in a long session the summary could carry the first
   task and no trace of the current one. The newest request among the

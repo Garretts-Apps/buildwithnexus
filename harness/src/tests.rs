@@ -324,6 +324,7 @@ fn resume_rows_name_age_messages_and_folder() {
         updated_ms: 0,
         msg_count: 0,
         name: None,
+        mode: None,
     };
     let all = [
         mk("fix the parser", "/work/api"),

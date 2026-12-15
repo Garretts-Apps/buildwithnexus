@@ -95,16 +95,22 @@ pub(super) fn repl(
 
     // The REPL owns the id SessionStart already announced: a fresh one, or
     // the session `bwn continue` / `bwn resume <id>` asked to open.
+    let mut mode = Mode::Brainstorm;
     let (mut transcript, mut sid) = match session::take_resume_on_start() {
         Some(s) => {
             show_resumed(&s, cwd);
+            // Where the session was left, not where a new one starts.
+            mode = match s.mode.as_deref() {
+                Some("build") => Mode::Build,
+                Some("plan") => Mode::Plan,
+                _ => Mode::Brainstorm,
+            };
             (s.msgs, s.id)
         }
         None => (Vec::new(), session::current_or_new()),
     };
     session::set_current(&sid);
     trace::set_session(&sid);
-    let mut mode = Mode::Brainstorm;
     let mut last_suggested_mode: Option<&'static str> = None;
     // /btw: extra context injected into the next task without interrupting.
     let mut btw_ctx: Option<String> = None;
@@ -935,6 +941,14 @@ pub(super) fn repl(
             prompt: t.to_string(),
             typed,
         });
+        session::note_mode(
+            &sid,
+            match mode {
+                Mode::Build => "build",
+                Mode::Plan => "plan",
+                Mode::Brainstorm => "brainstorm",
+            },
+        );
         // Every mode reads and extends the one conversation, saved as the
         // session after each turn.
         let r = if conversational {
