@@ -987,8 +987,6 @@ pub(super) fn malformed_tool_markup(reply: &Reply) -> bool {
     reply.calls.is_empty() && TOOL_CALL_TAGS.iter().any(|t| reply.text.contains(t))
 }
 
-pub(super) static TEXT_TOOL_SEQ: AtomicUsize = AtomicUsize::new(0);
-
 pub(super) fn normalize_text_tool_calls(
     mut reply: Reply,
     defs: &[tools::ToolDef],
@@ -1648,9 +1646,8 @@ pub(super) fn looks_like_tool_name(name: &str) -> bool {
 }
 
 pub(super) fn text_tool_call(name: &str, input: serde_json::Value) -> provider::ToolCall {
-    let id = TEXT_TOOL_SEQ.fetch_add(1, Ordering::Relaxed);
     provider::ToolCall {
-        id: format!("text-tool-{id}"),
+        id: provider::local_call_id("text-tool"),
         name: name.to_string(),
         input,
     }

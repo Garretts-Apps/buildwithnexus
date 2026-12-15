@@ -374,12 +374,14 @@ pub(super) fn ollama_call_args(args: &Value) -> Value {
     }
 }
 
-// Ollama assigns no tool-call ids; synthesize one from the call's position so
-// results can be threaded back through the transcript.
-pub(super) fn ollama_call(i: usize, tc: &Value) -> ToolCall {
+// Ollama assigns no tool-call ids; synthesize one so results can be threaded
+// back through the transcript. Never the same twice in a session: a
+// position-based id repeats in the next reply, and a transcript with one id
+// on two calls is refused by a stricter provider after a model switch.
+pub(super) fn ollama_call(_i: usize, tc: &Value) -> ToolCall {
     let id = match tc["id"].as_str() {
         Some(s) if !s.is_empty() => s.to_string(),
-        _ => format!("ollama-call-{i}"),
+        _ => super::local_call_id("ollama-call"),
     };
     ToolCall {
         id,
@@ -422,11 +424,15 @@ pub(super) fn for_each_ndjson(
     mut f: impl FnMut(&Value) -> bool,
 ) -> Result<(), String> {
     let mut reader = BufReader::with_capacity(32 * 1024, reader);
-    let mut line = String::new();
+    let mut raw = Vec::new();
     let mut last_poll = Instant::now();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
+        raw.clear();
+        // Bytes, read as text leniently: one byte that is not UTF-8 costs
+        // that character, not the reply already on screen.
+        let read = reader.read_until(b'\n', &mut raw);
+        let line = String::from_utf8_lossy(&raw);
+        match read {
             Ok(0) => return Ok(()),
             Err(e) => return Err(format!("stream read failed: {}", redact(&e.to_string()))),
             Ok(_) => {

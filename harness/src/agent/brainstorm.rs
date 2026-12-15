@@ -302,7 +302,7 @@ pub(super) fn brainstorm_reply(
             });
         }
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));
@@ -640,7 +640,7 @@ pub(super) fn chat_rounds(
         }
 
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));

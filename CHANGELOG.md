@@ -52,6 +52,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **Stream reading holds up against four malformed replies.** A tool-call
+  index far past the calls so far is refused, where it used to allocate the
+  memory the number named; fragments that arrive with a reused index and no
+  id go to the call that took the index over, not the first one; a byte that
+  is not UTF-8 costs one character, not the whole reply; and ids bwn makes
+  up for calls the server did not name (Ollama, tool calls written as text)
+  no longer repeat within a session or after a resume.
+- **What the model wrote beside a tool call stays in the transcript.** Text
+  over 500 characters was replaced at once by "Requested tool call(s): …",
+  so the model lost its own plan and exports did not show it. It is now
+  kept, and shortened only when the conversation is compacted.
 - **Two bwn processes on one session no longer drop each other's turns.**
   When the file had changed underneath, the second writer wrote its whole
   transcript over it and reported the save as done, so the other's turns

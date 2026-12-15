@@ -565,6 +565,9 @@ pub(super) fn openai_stream(
     // index → (id, name, accumulated args)
     let mut pending: Vec<(String, String, String)> = Vec::new();
     let mut extras: HashMap<usize, Value> = HashMap::new();
+    // The index a server sent → the call that took it over.
+    let mut moved: HashMap<usize, usize> = HashMap::new();
+    const MAX_INDEX_GAP: usize = 64;
     let mut stream_err: Option<String> = None;
     let stopped = for_each_sse(reader, |data| {
         if data == "[DONE]" {
@@ -642,7 +645,25 @@ pub(super) fn openai_stream(
                     .get(idx)
                     .is_some_and(|e| !e.0.is_empty() && e.0 != id)
             }) {
+                // A new call on an index already used: its later fragments
+                // come with that index and no id, and belong to it too.
+                if let Some(sent) = tc.index {
+                    moved.insert(sent as usize, pending.len());
+                }
                 idx = pending.len();
+            } else if id.is_none() {
+                if let Some(to) = tc.index.and_then(|i| moved.get(&(i as usize))) {
+                    idx = *to;
+                }
+            }
+            // An index far past the calls so far is not a call: growing the
+            // list to reach it would take the memory the number names.
+            if idx > pending.len() + MAX_INDEX_GAP {
+                stream_err = Some(format!(
+                    "the server sent tool call number {idx} after {} — the stream is not one bwn can read",
+                    pending.len()
+                ));
+                return true;
             }
             while pending.len() <= idx {
                 pending.push((String::new(), String::new(), String::new()));

@@ -2350,9 +2350,73 @@ fn ollama_stream_collects_whole_tool_calls_with_object_args() {
     assert_eq!(r.calls.len(), 2);
     assert_eq!(r.calls[0].name, "read_file");
     assert_eq!(r.calls[0].input, json!({"path": "a"}));
-    // Synthesized, position-stable ids (Ollama sends none).
-    assert_eq!(r.calls[0].id, "ollama-call-0");
-    assert_eq!(r.calls[1].id, "ollama-call-1");
+    // Synthesized ids (Ollama sends none), never repeated in a transcript:
+    // a second reply's calls must not reuse the first's.
+    assert!(
+        r.calls[0].id.starts_with("ollama-call-"),
+        "{}",
+        r.calls[0].id
+    );
+    let again = drain_ollama(ndjson);
+    let mut ids: Vec<&str> = r
+        .calls
+        .iter()
+        .chain(&again.calls)
+        .map(|c| c.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "{ids:?}");
+}
+
+#[test]
+fn openai_stream_refuses_an_absurd_tool_call_index() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":10000000,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}}]}\n\
+                   data: [DONE]\n";
+    let mut out = String::new();
+    let r = openai_stream(
+        Cursor::new(sse.as_bytes().to_vec()),
+        &mut |t| out.push_str(t),
+        &mut |_| {},
+    );
+    let e = r.err().expect("refused, not allocated");
+    assert!(e.contains("tool call"), "{e}");
+}
+
+#[test]
+fn openai_stream_keeps_fragments_with_the_call_that_took_over_an_index() {
+    // A gateway that sends index 0 for every call, and the id only on a
+    // call's first fragment.
+    let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"fa\",\"arguments\":\"{\\\"x\\\":1}\"}}]}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\",\"function\":{\"name\":\"fb\",\"arguments\":\"\"}}]}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"y\\\":2}\"}}]}}]}\n\
+                   data: [DONE]\n";
+    let r = drain_openai(sse);
+    assert_eq!(r.calls.len(), 2);
+    assert_eq!(r.calls[0].input, json!({"x": 1}));
+    assert_eq!(r.calls[1].name, "fb");
+    assert_eq!(r.calls[1].input, json!({"y": 2}));
+}
+
+#[test]
+fn a_stray_byte_does_not_fail_a_streamed_reply() {
+    let mut sse = b"data: {\"choices\":[{\"delta\":{\"content\":\"caf".to_vec();
+    sse.push(0xff);
+    sse.extend_from_slice(b" ok\"}}]}\ndata: [DONE]\n");
+    let mut out = String::new();
+    let r = openai_stream(Cursor::new(sse), &mut |t| out.push_str(t), &mut |_| {}).unwrap();
+    assert!(
+        r.text.starts_with("caf") && r.text.ends_with(" ok"),
+        "{}",
+        r.text
+    );
+
+    let mut nd = b"{\"message\":{\"role\":\"assistant\",\"content\":\"caf".to_vec();
+    nd.push(0xff);
+    nd.extend_from_slice(b"\"},\"done\":false}\n{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n");
+    let mut out = String::new();
+    let r = ollama_stream(Cursor::new(nd), &mut |t| out.push_str(t), &mut |_| {}).unwrap();
+    assert!(r.text.starts_with("caf"), "{}", r.text);
 }
 
 #[test]

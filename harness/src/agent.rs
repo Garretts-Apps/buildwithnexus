@@ -3278,7 +3278,7 @@ fn build_turn(
         }
 
         msgs.push(Msg::Assistant {
-            text: assistant_tool_turn_text(reply.text, &reply.calls),
+            text: reply.text,
             calls: reply.calls,
         });
         msgs.push(Msg::Tool(results));

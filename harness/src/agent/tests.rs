@@ -4986,3 +4986,57 @@ fn an_overflow_retry_sends_a_smaller_request_or_none() {
         structural_summary
     ));
 }
+
+#[test]
+fn what_the_model_wrote_beside_a_tool_call_stays_in_the_transcript() {
+    let _g = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = std::env::temp_dir().join(format!(
+        "bwn-agent-plan-text-{}-{}",
+        std::process::id(),
+        checkpoint::now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let proj = home.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("a.txt"), "hello\n").unwrap();
+    std::env::set_var("NEXUS_HOME", &home);
+    let plan = format!("My plan: {}", "first read, then decide. ".repeat(40));
+    let said = json!({"choices": [{"delta": {"content": plan}}]});
+    let args = json!({"path": "a.txt"}).to_string();
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "read_file", "arguments": args}}]}}]});
+    let base = sse_server(vec![
+            format!("data: {said}\n\ndata: {call}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"It says hello.\"}}]}\n\ndata: [DONE]\n\n".to_string(),
+        ]);
+    let p = Provider {
+        protocol: config::Protocol::OpenAi,
+        base_url: base,
+        api_key: None,
+        model: "m".into(),
+        context_tokens: 128_000,
+        temperature: None,
+        max_tokens: None,
+        effort: config::Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    let mut msgs = vec![Msg::User("what does a.txt say?".into())];
+    chat_reply(
+        &p,
+        Permission::Auto,
+        None,
+        &proj,
+        "what does a.txt say?",
+        &mut msgs,
+    )
+    .unwrap();
+    std::env::remove_var("NEXUS_HOME");
+    let _ = std::fs::remove_dir_all(&home);
+    let kept = msgs.iter().any(
+        |m| matches!(m, Msg::Assistant { text, calls } if !calls.is_empty() && text.trim() == plan.trim()),
+    );
+    assert!(kept, "{}", render_msgs(&msgs));
+}

@@ -1921,6 +1921,24 @@ fn parse_args(args: &str) -> Value {
     serde_json::from_str(args).unwrap_or_else(|_| json!({ crate::tools::INVALID_ARGS: args }))
 }
 
+// An id for a tool call the server gave none: `<prefix>-<run>-<n>`, where
+// `run` differs between processes, so a resumed session's new ids never
+// repeat the ones already in its transcript.
+pub(crate) fn local_call_id(prefix: &str) -> String {
+    static RUN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUN.get_or_init(|| {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        (ms as u32) ^ std::process::id().rotate_left(16)
+    });
+    format!(
+        "{prefix}-{run:08x}-{}",
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 // Iterate `data:` payloads of an SSE stream, handing each JSON value to `f`.
 // `f` returns true to stop early (e.g. on [DONE]). Takes any reader so the
 // streaming parsers are unit-testable against an in-memory byte slice.
@@ -1931,15 +1949,19 @@ fn parse_args(args: &str) -> Value {
 fn for_each_sse(reader: impl Read, mut f: impl FnMut(&str) -> bool) -> Result<bool, String> {
     // Reuse one buffer across lines instead of allocating a String per line.
     let mut reader = BufReader::with_capacity(32 * 1024, reader);
-    let mut line = String::new();
+    let mut raw = Vec::new();
     let mut last_poll = Instant::now();
     // A server may answer a stream request with a plain JSON error (a 200
     // whose body is `{"error": …}`): keep the first such line, and name it
     // if no event ever came.
     let (mut saw_event, mut stray): (bool, Option<String>) = (false, None);
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
+        raw.clear();
+        // Bytes, read as text leniently: one byte that is not UTF-8 costs
+        // that character, not the reply already on screen.
+        let read = reader.read_until(b'\n', &mut raw);
+        let line = String::from_utf8_lossy(&raw);
+        match read {
             Ok(0) => {
                 if !saw_event {
                     if let Some(msg) = stray.as_deref().and_then(stray_error) {
