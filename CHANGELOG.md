@@ -56,6 +56,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository. Only findings in files the turn changed count now.
 
 ### Fixed
+- **`--help` lists exit code 141**, returned when the reader of the output
+  goes away (`bwn run … | head -1`).
 - **Stream reading holds up against four malformed replies.** A tool-call
   index far past the calls so far is refused, where it used to allocate the
   memory the number named; fragments that arrive with a reused index and no

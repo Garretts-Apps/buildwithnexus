@@ -2156,3 +2156,10 @@ fn invariant_ih1_cloud_credential_variables_never_reach_commands() {
     }
     assert!(sandbox::credential_env(["PATH".to_string()], &[]).is_empty());
 }
+
+#[test]
+fn help_names_the_broken_pipe_exit_code() {
+    let help = usage_text();
+    let codes = help.split("EXIT CODES").nth(1).unwrap();
+    assert!(codes.contains(&format!("{EXIT_BROKEN_PIPE} ")), "{codes}");
+}

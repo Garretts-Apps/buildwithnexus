@@ -2703,7 +2703,7 @@ fn usage_text() -> String {
          \x20 0 success   1 failed   2 usage error   3 changes blocked or denied\n\
          \x20 4 hook blocked the task   5 budget limit   6 step limit\n\
          \x20 7 checks fail   8 verification failed   9 review found blocking issues\n\
-         \x20 130/143 interrupted (SIGINT/SIGTERM)\n\n\
+         \x20 130/143 interrupted (SIGINT/SIGTERM)   141 the reader of the output went away\n\n\
          INTERACTIVE (/help in a session explains each):\n"
     );
     let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
