@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Security
+- **A server is local only when its host is this machine.** The check
+  looked for `localhost` or `127.0.0.1` anywhere in the URL, so
+  `https://localhost.example.com` or a remote URL with a loopback address in
+  its path or query counted as local: its use was booked as free and the
+  spend limit never stopped it. The host is now parsed, and only
+  `localhost`, a loopback address or `0.0.0.0` counts.
 - **The credential env scrub covers bare names and more patterns.** A
   sandboxed command's `printenv`/`env` used to pass through a bare `TOKEN`,
   `PASSWORD`, `SECRET`, `KEY`, or `API_KEY`, and a `*_SECRET_KEY`, `*_AUTH`,

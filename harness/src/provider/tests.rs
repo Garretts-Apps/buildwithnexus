@@ -3424,3 +3424,30 @@ fn every_explained_overflow_reads_as_an_overflow() {
         assert!(context_overflow(&m.to_ascii_lowercase()), "{m}");
     }
 }
+
+#[test]
+fn a_local_url_is_one_whose_host_is_this_machine() {
+    for url in [
+        "http://localhost:11434",
+        "http://LOCALHOST/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://127.8.9.1/v1",
+        "http://[::1]:1234/v1",
+        "http://0.0.0.0:8000",
+        "http://user:pw@localhost:1/v1",
+        "localhost:11434",
+    ] {
+        assert!(is_local_url(url), "{url}");
+    }
+    for url in [
+        "https://localhost.attacker.example/v1",
+        "https://api.example.com/v1?via=127.0.0.1",
+        "https://api.example.com/localhost",
+        "http://[2001:db8::1]/v1",
+        "https://127.0.0.1.example.com/v1",
+        "https://example.com/0.0.0.0",
+        "http://localhost@example.com/v1",
+    ] {
+        assert!(!is_local_url(url), "{url}");
+    }
+}

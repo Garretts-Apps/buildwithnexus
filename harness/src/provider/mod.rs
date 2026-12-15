@@ -668,11 +668,23 @@ fn with_fallback(
     }
 }
 
+// By the host the URL names, not by what the text contains: a name like
+// localhost.example.com, or a loopback address in the path or query, is a
+// remote server that costs money and must count against the budget.
 fn is_local_url(url: &str) -> bool {
-    url.contains("localhost")
-        || url.contains("127.0.0.1")
-        || url.contains("::1")
-        || url.contains("0.0.0.0")
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// The model names a server says it serves (Ollama's installed list, or an
