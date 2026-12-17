@@ -425,36 +425,49 @@ test('an older package never replaces a newer handoff copy, and an unchanged one
   assert.equal(fs.readFileSync(first.dest, 'utf8'), '#!/bin/sh\necho native-newer\n');
 });
 
-// npm's cmd-shim output (npm 10), which names the script relative to itself.
+// The .cmd and .ps1 that npm's cmd-shim (npm 10, Node 22) writes for this
+// package's bin, verbatim; they name the script relative to themselves.
 test('Windows: npm .cmd and .ps1 shims for this package are rewritten, others are not', () => {
   const c = handoffCell('hand-win');
   const prefix = path.join(c.dir, 'lib');
-  const rel = 'node_modules\\buildwithnexus\\bin\\buildwithnexus.js';
-  const cmd = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n' +
-    'IF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n' +
-    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*\r\n`;
-  const ps1 = '#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n' +
-    '$exe=""\nif (Test-Path "$basedir/node$exe") {\n' +
-    '  & "$basedir/node$exe"  "$basedir/node_modules/buildwithnexus/bin/buildwithnexus.js" $args\n' +
-    '} else {\n  & "node$exe"  "$basedir/node_modules/buildwithnexus/bin/buildwithnexus.js" $args\n}\nexit $LASTEXITCODE\n';
+  const fixtures = path.join(__dirname, 'test-fixtures', 'npm-shims');
+  const cmd = fs.readFileSync(path.join(fixtures, 'bwn.cmd'), 'utf8');
+  const ps1 = fs.readFileSync(path.join(fixtures, 'bwn.ps1'), 'utf8');
+  assert.match(cmd, /"%dp0%\\node_modules\\buildwithnexus\\bin\\buildwithnexus\.js" %\*/);
+  assert.match(ps1, /"\$basedir\/node_modules\/buildwithnexus\/bin\/buildwithnexus\.js" \$args/);
   fs.writeFileSync(path.join(prefix, 'bwn.cmd'), cmd);
   fs.writeFileSync(path.join(prefix, 'bwn.ps1'), ps1);
-  // Another package's shim with "buildwithnexus" in its text.
+  // Another package's shims, with "buildwithnexus" in their text.
   const other = path.join(c.dir, 'other');
   fs.mkdirSync(other);
-  const foreignCmd = cmd.replace(rel, 'node_modules\\buildwithnexus-fork\\bin\\buildwithnexus.js');
-  fs.writeFileSync(path.join(other, 'buildwithnexus.cmd'), foreignCmd);
+  const fork = (t) => t.replace(/buildwithnexus([\\/])bin/g, 'buildwithnexus-fork$1bin');
+  fs.writeFileSync(path.join(other, 'buildwithnexus.cmd'), fork(cmd));
+  fs.writeFileSync(path.join(other, 'buildwithnexus.ps1'), fork(ps1));
   const r = native.handoff(c.bin, { ...c.env, PATH: [other, prefix].join(';') },
     { launcher: c.launcher, platform: 'win32' });
   assert.equal(r.rewrote, true);
   assert.equal(path.basename(r.dest), 'bwn.exe');
   assert.equal(fs.readFileSync(path.join(prefix, 'bwn.cmd'), 'utf8'), `@echo off\r\n"${r.dest}" %*\r\n`);
-  const newPs1 = fs.readFileSync(path.join(prefix, 'bwn.ps1'), 'utf8');
-  assert.match(newPs1, /^#!\/usr\/bin\/env pwsh\r\n& '.*bwn\.exe' \$args\r\nexit \$LASTEXITCODE\r\n$/);
-  assert.doesNotMatch(newPs1, /node/);
-  assert.equal(fs.readFileSync(path.join(other, 'buildwithnexus.cmd'), 'utf8'), foreignCmd);
+  const q = `'${r.dest}'`;
+  assert.equal(fs.readFileSync(path.join(prefix, 'bwn.ps1'), 'utf8'), [
+    '#!/usr/bin/env pwsh',
+    'if ($MyInvocation.ExpectingInput) {',
+    `  $input | & ${q} $args`,
+    '} else {',
+    `  & ${q} $args`,
+    '}',
+    'exit $LASTEXITCODE',
+    '',
+  ].join('\r\n'));
+  assert.equal(fs.readFileSync(path.join(other, 'buildwithnexus.cmd'), 'utf8'), fork(cmd));
+  assert.equal(fs.readFileSync(path.join(other, 'buildwithnexus.ps1'), 'utf8'), fork(ps1));
   // Both names exist as copies of the same file.
   assert.equal(fs.readFileSync(path.join(c.nativeBin, 'buildwithnexus.exe'), 'utf8'), fs.readFileSync(r.dest, 'utf8'));
+  // A second launch finds nothing left to rewrite and copies nothing.
+  const again = native.handoff(c.bin, { ...c.env, PATH: [other, prefix].join(';') },
+    { launcher: c.launcher, platform: 'win32' });
+  assert.equal(again.rewrote, false);
+  assert.equal(again.copied, false);
 });
 
 test('the formula names this package version', () => {

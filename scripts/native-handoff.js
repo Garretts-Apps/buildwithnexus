@@ -191,11 +191,21 @@ function rewriteCmd(shim, dest, launcher = OWN_LAUNCHER) {
 }
 
 // PowerShell runs bwn.ps1 ahead of bwn.cmd, so it is rewritten too; left
-// alone, every PowerShell launch would start Node and hand off again.
+// alone, every PowerShell launch would start Node and hand off again. Piped
+// input is passed on the way npm's own .ps1 does it.
 function rewritePs1(shim, dest, launcher = OWN_LAUNCHER) {
   if (/[\r\n]/.test(dest) || !isOurWindowsShim(shim, launcher)) return false;
   const quoted = `'${dest.replace(/'/g, "''")}'`;
-  fs.writeFileSync(shim, `#!/usr/bin/env pwsh\r\n& ${quoted} $args\r\nexit $LASTEXITCODE\r\n`);
+  fs.writeFileSync(shim, [
+    '#!/usr/bin/env pwsh',
+    'if ($MyInvocation.ExpectingInput) {',
+    `  $input | & ${quoted} $args`,
+    '} else {',
+    `  & ${quoted} $args`,
+    '}',
+    'exit $LASTEXITCODE',
+    '',
+  ].join('\r\n'));
   return true;
 }
 
