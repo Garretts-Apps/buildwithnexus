@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+- **npm publishing chains only from this repository's own releases.** The
+  publish workflow accepted any successful `release` run whose branch was
+  named `main` or started with `v`, whatever started it, and then checked
+  out and ran scripts from that run's commit. It now also requires the run
+  to come from a push or a manual dispatch in this repository (not a fork),
+  and before anything from the commit runs it checks that the commit is on
+  `main` or is the commit of the `v<version>` tag it names.
+
 ### Fixed
 - **The npm launcher no longer replaces other installs of `bwn`.** Handing
   the verified binary off to `~/.local/bin` (`%LOCALAPPDATA%\Programs\bwn`

@@ -109,6 +109,39 @@ test('publish.yml chains on release.yml completing and has no version bump', () 
   assert.doesNotMatch(text, /contents: write/);
 });
 
+test('publish.yml chains only from a push or dispatch release of this repository, at a commit on main', () => {
+  const all = jobs(workflow('publish.yml'));
+  const gate = all.pack.match(/^ {4}if: >-\n((?: {6}[^\n]*\n)+)/m);
+  assert.ok(gate, 'pack has a multi-line if');
+  const expr = gate[1];
+  // head_branch alone is not enough: a fork's pull request can come from a
+  // branch named main.
+  assert.match(expr, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+  assert.match(expr, /github\.event\.workflow_run\.event == 'push'/);
+  assert.match(expr, /github\.event\.workflow_run\.event == 'workflow_dispatch' &&\s+github\.event\.workflow_run\.head_branch == 'main'/);
+  assert.doesNotMatch(expr, /pull_request/);
+  // Before anything from the checkout runs (npm, pack-verified.sh), the
+  // commit is checked against main and the release tag.
+  const names = steps(all.pack).map((s) => s.split('\n')[0]);
+  const at = (re) => names.findIndex((s) => re.test(s));
+  const verify = at(/name: Verify the commit is on main or is the release tag/);
+  assert.ok(verify > at(/name: Checkout/), names.join('\n'));
+  for (const later of [/setup-node/, /name: Check if this version is already on npm/, /name: Pack$/]) {
+    assert.ok(verify < at(later), `verify runs before ${later}`);
+  }
+  const [verifyStep] = steps(all.pack).filter((s) => /name: Verify the commit/.test(s));
+  assert.match(verifyStep, /git merge-base --is-ancestor "\$HEAD_SHA" refs\/remotes\/origin\/main/);
+  assert.match(verifyStep, /refs\/tags\/v\$V\^\{commit\}/);
+  assert.match(all.pack, /fetch-depth: 0/);
+  // head_sha reaches the shell only through env.
+  for (const job of Object.values(all)) {
+    for (const step of steps(job)) {
+      const run = step.split(/\n {8}run: /)[1] || '';
+      assert.doesNotMatch(run, /\$\{\{[^}]*workflow_run/, step.split('\n')[0]);
+    }
+  }
+});
+
 test('publish.yml installs the exact tarball in clean containers before npm publish', () => {
   const all = jobs(workflow('publish.yml'));
   assert.deepEqual(Object.keys(all), ['pack', 'field', 'publish']);
