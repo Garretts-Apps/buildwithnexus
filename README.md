@@ -40,6 +40,7 @@ irm https://github.com/Garretts-Apps/buildwithnexus/releases/latest/download/ins
 
 ```bash
 brew tap Garretts-Apps/buildwithnexus https://github.com/Garretts-Apps/buildwithnexus
+brew trust garretts-apps/buildwithnexus
 brew install buildwithnexus
 ```
 
@@ -167,7 +168,7 @@ LangGraph backend over HTTP. This is a ground-up rewrite that keeps what
 that engine did — planning, a ReAct tool loop, approval gates, role-specialized
 agents — as plain Rust control flow, without the framework. No
 Python, no Docker, no tunnel. The orchestration that LangGraph did at runtime is
-just code here, which is where the speed comes from.
+code here, which is where the speed comes from.
 
 Design bias, in order: **performance**, then **fewer lines**, then **fewer
 dependencies** — never at the cost of the UX. Enums and `match` over trait
