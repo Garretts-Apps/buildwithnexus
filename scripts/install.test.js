@@ -327,7 +327,7 @@ test('a rewritten shim is the native file, not Node', () => {
       PATH: shimDir,
       NEXUS_HOME: path.join(dir, 'home'),
       npm_config_prefix: '',
-    });
+    }, { launcher: js });
     assert.equal(fs.existsSync(result.dest), true);
     const cmd = fs.readFileSync(shim, 'utf8');
     assert.match(cmd, /bwn\.exe/);
@@ -340,13 +340,121 @@ test('a rewritten shim is the native file, not Node', () => {
       PATH: shimDir,
       NEXUS_HOME: path.join(dir, 'home'),
       npm_config_prefix: '',
-    });
+    }, { launcher: js });
     const ran = spawnSync(shim, [], { encoding: 'utf8' });
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /native-ok/);
     assert.equal(result.rewrote, true);
     assert.equal(fs.readlinkSync(shim), result.dest);
   }
+});
+
+// A package layout for the handoff tests: the payload npm downloaded, the
+// package's launcher, a shim folder on PATH and the native folder.
+function handoffCell(tag) {
+  const dir = tmp(tag);
+  const bin = path.join(dir, 'payload');
+  fs.writeFileSync(bin, '#!/bin/sh\necho native-new\n');
+  fs.chmodSync(bin, 0o755);
+  const launcher = path.join(dir, 'lib', 'node_modules', 'buildwithnexus', 'bin', 'buildwithnexus.js');
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.writeFileSync(launcher, 'console.log("node")\n');
+  const shims = path.join(dir, 'shims');
+  const nativeBin = path.join(dir, 'native');
+  fs.mkdirSync(shims, { recursive: true });
+  const env = { BWN_NATIVE_BIN: nativeBin, PATH: shims, NEXUS_HOME: path.join(dir, 'home'), npm_config_prefix: '' };
+  return { dir, bin, launcher, shims, nativeBin, env };
+}
+
+test('only npm shims that resolve to this package are rewritten', { skip: WIN && 'symlinks' }, () => {
+  const c = handoffCell('hand-own');
+  const brewDir = path.join(c.dir, 'Cellar', 'buildwithnexus', '9.9.9', 'bin');
+  fs.mkdirSync(brewDir, { recursive: true });
+  fs.writeFileSync(path.join(brewDir, 'bwn'), '#!/bin/sh\necho brew\n');
+  const otherDir = path.join(c.dir, 'other');
+  fs.mkdirSync(otherDir);
+  fs.symlinkSync(path.join(brewDir, 'bwn'), path.join(otherDir, 'bwn'));
+  const wrapper = path.join(otherDir, 'buildwithnexus');
+  const wrapperText = '#!/bin/sh\n# wraps buildwithnexus\nexec bwn --profile work "$@"\n';
+  fs.writeFileSync(wrapper, wrapperText);
+  fs.symlinkSync(c.launcher, path.join(c.shims, 'bwn'));
+  const r = native.handoff(c.bin, { ...c.env, PATH: [otherDir, c.shims].join(path.delimiter) }, { launcher: c.launcher });
+  assert.equal(r.rewrote, true);
+  assert.equal(fs.readlinkSync(path.join(c.shims, 'bwn')), r.dest);
+  assert.equal(fs.readlinkSync(path.join(otherDir, 'bwn')), path.join(brewDir, 'bwn'));
+  assert.equal(fs.readFileSync(wrapper, 'utf8'), wrapperText);
+});
+
+test('a native copy this code did not write is left alone, shims included', { skip: WIN && 'symlinks' }, () => {
+  const c = handoffCell('hand-foreign');
+  fs.mkdirSync(c.nativeBin);
+  fs.writeFileSync(path.join(c.nativeBin, 'bwn'), '#!/bin/sh\necho installsh\n');
+  fs.symlinkSync(c.launcher, path.join(c.shims, 'bwn'));
+  const r = native.handoff(c.bin, c.env, { launcher: c.launcher });
+  assert.equal(r.skipped, 'foreign');
+  assert.equal(r.rewrote, false);
+  assert.equal(native.tip(r), '');
+  assert.equal(fs.readFileSync(path.join(c.nativeBin, 'bwn'), 'utf8'), '#!/bin/sh\necho installsh\n');
+  assert.equal(fs.readlinkSync(path.join(c.shims, 'bwn')), c.launcher);
+  // Still foreign once install.sh replaces a copy the handoff wrote.
+  const d = handoffCell('hand-overwritten');
+  native.handoff(d.bin, d.env, { launcher: d.launcher });
+  fs.writeFileSync(path.join(d.nativeBin, 'bwn'), '#!/bin/sh\necho installsh\n');
+  assert.equal(native.handoff(d.bin, d.env, { launcher: d.launcher }).skipped, 'foreign');
+  assert.equal(fs.readFileSync(path.join(d.nativeBin, 'bwn'), 'utf8'), '#!/bin/sh\necho installsh\n');
+});
+
+test('an older package never replaces a newer handoff copy, and an unchanged one is not copied again', () => {
+  const c = handoffCell('hand-version');
+  const first = native.handoff(c.bin, c.env, { launcher: c.launcher, version: '0.30.0' });
+  assert.equal(first.copied, true);
+  const marker = JSON.parse(fs.readFileSync(path.join(c.nativeBin, native.MARKER), 'utf8'));
+  assert.equal(marker.source, 'npm-handoff');
+  assert.equal(marker.version, '0.30.0');
+  const again = native.handoff(c.bin, c.env, { launcher: c.launcher, version: '0.30.0' });
+  assert.equal(again.copied, false);
+  assert.equal(again.skipped, null);
+  const old = path.join(c.dir, 'old-payload');
+  fs.writeFileSync(old, '#!/bin/sh\necho native-old\n');
+  const down = native.handoff(old, c.env, { launcher: c.launcher, version: '0.23.0' });
+  assert.equal(down.skipped, 'newer');
+  assert.equal(fs.readFileSync(first.dest, 'utf8'), '#!/bin/sh\necho native-new\n');
+  const up = path.join(c.dir, 'new-payload');
+  fs.writeFileSync(up, '#!/bin/sh\necho native-newer\n');
+  assert.equal(native.handoff(up, c.env, { launcher: c.launcher, version: '0.31.0' }).copied, true);
+  assert.equal(fs.readFileSync(first.dest, 'utf8'), '#!/bin/sh\necho native-newer\n');
+});
+
+// npm's cmd-shim output (npm 10), which names the script relative to itself.
+test('Windows: npm .cmd and .ps1 shims for this package are rewritten, others are not', () => {
+  const c = handoffCell('hand-win');
+  const prefix = path.join(c.dir, 'lib');
+  const rel = 'node_modules\\buildwithnexus\\bin\\buildwithnexus.js';
+  const cmd = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n' +
+    'IF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n' +
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*\r\n`;
+  const ps1 = '#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n' +
+    '$exe=""\nif (Test-Path "$basedir/node$exe") {\n' +
+    '  & "$basedir/node$exe"  "$basedir/node_modules/buildwithnexus/bin/buildwithnexus.js" $args\n' +
+    '} else {\n  & "node$exe"  "$basedir/node_modules/buildwithnexus/bin/buildwithnexus.js" $args\n}\nexit $LASTEXITCODE\n';
+  fs.writeFileSync(path.join(prefix, 'bwn.cmd'), cmd);
+  fs.writeFileSync(path.join(prefix, 'bwn.ps1'), ps1);
+  // Another package's shim with "buildwithnexus" in its text.
+  const other = path.join(c.dir, 'other');
+  fs.mkdirSync(other);
+  const foreignCmd = cmd.replace(rel, 'node_modules\\buildwithnexus-fork\\bin\\buildwithnexus.js');
+  fs.writeFileSync(path.join(other, 'buildwithnexus.cmd'), foreignCmd);
+  const r = native.handoff(c.bin, { ...c.env, PATH: [other, prefix].join(';') },
+    { launcher: c.launcher, platform: 'win32' });
+  assert.equal(r.rewrote, true);
+  assert.equal(path.basename(r.dest), 'bwn.exe');
+  assert.equal(fs.readFileSync(path.join(prefix, 'bwn.cmd'), 'utf8'), `@echo off\r\n"${r.dest}" %*\r\n`);
+  const newPs1 = fs.readFileSync(path.join(prefix, 'bwn.ps1'), 'utf8');
+  assert.match(newPs1, /^#!\/usr\/bin\/env pwsh\r\n& '.*bwn\.exe' \$args\r\nexit \$LASTEXITCODE\r\n$/);
+  assert.doesNotMatch(newPs1, /node/);
+  assert.equal(fs.readFileSync(path.join(other, 'buildwithnexus.cmd'), 'utf8'), foreignCmd);
+  // Both names exist as copies of the same file.
+  assert.equal(fs.readFileSync(path.join(c.nativeBin, 'buildwithnexus.exe'), 'utf8'), fs.readFileSync(r.dest, 'utf8'));
 });
 
 test('the formula names this package version', () => {
