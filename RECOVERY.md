@@ -97,11 +97,15 @@ sandbox:
   by hand too.
 - **Non-UTF-8 and >2 MiB files** are guarded (restore refuses to clobber
   them) but not restorable from checkpoints — use git for those.
-- OS-level confinement is opt-in and partial. With `"sandbox": "auto"` or
-  `"require"`, shell commands run under `bwrap` on Linux or `sandbox-exec` on
-  macOS and can write only to the working directory and temp directories
-  (Windows and WSL have no backend). Reads, the network (unless
-  `"sandbox_network": false`), hooks, MCP servers and `start_server` are
-  not confined, and with the default `"off"` nothing is. Run untrusted tasks
-  in a container; see [SECURITY.md](SECURITY.md) and the Sandbox section of
-  the [README](README.md#sandbox).
+- OS-level confinement is on by default since 0.21 and partial. With the
+  default `"sandbox": "auto"`, shell commands are confined when a backend
+  works (otherwise bwn asks first); `"require"` refuses them when none does,
+  and `"off"` confines nothing. Linux uses `bwrap`; without it (and always
+  in WSL), bwn's own user-namespace backend, or Landlock and seccomp alone.
+  macOS uses `sandbox-exec`; Windows has none. Confined commands can write only to the
+  working directory and temp directories, credential files are hidden and
+  the network goes through a host checker. Other reads and the file tools
+  are not confined, and hooks and stdio MCP servers run outside it when set
+  `"sandbox": false`. Run untrusted tasks in a container; see
+  [SECURITY.md](SECURITY.md) and the Sandbox section of the
+  [README](README.md#sandbox).
