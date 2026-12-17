@@ -11,6 +11,23 @@ const test = require('node:test');
 const diag = require('./diagnose.js');
 const { target } = require('./resolve-binary.js');
 
+// No test may write outside its temp dirs. The launcher hands a verified
+// binary off to ~/.local/bin (%LOCALAPPDATA%\Programs\bwn on Windows) and
+// rewrites npm shims on PATH unless BWN_SKIP_HANDOFF=1, so every child this
+// suite starts inherits the skip and a throwaway HOME, set here once rather
+// than per helper. The `after` hook below checks nothing leaked into it.
+const SUITE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bwn-suite-home-'));
+process.env.BWN_SKIP_HANDOFF = '1';
+process.env.HOME = SUITE_HOME;
+process.env.USERPROFILE = SUITE_HOME;
+if (process.platform === 'win32') process.env.LOCALAPPDATA = path.join(SUITE_HOME, 'AppData', 'Local');
+test.after(() => {
+  const leaked = [path.join(SUITE_HOME, '.local', 'bin'), path.join(SUITE_HOME, 'AppData', 'Local', 'Programs', 'bwn')]
+    .filter((d) => fs.existsSync(d));
+  fs.rmSync(SUITE_HOME, { recursive: true, force: true });
+  assert.deepEqual(leaked, [], 'the launcher tests wrote a native handoff copy into HOME');
+});
+
 const REPO = path.join(__dirname, '..');
 const launcher = path.join(REPO, 'bin', 'buildwithnexus.js');
 const STUBS = path.join(__dirname, 'test-fixtures', 'stub-bin');
@@ -1077,7 +1094,7 @@ function launchAsync(pkg, args, env = {}, preload = []) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath,
       [...preload.flatMap((p) => ['-r', p]), path.join(pkg.root, 'bin', 'buildwithnexus.js'), ...args],
-      { env: { ...clean, NEXUS_HOME: pkg.home, BWN_ALLOW_BOOTSTRAP: '1', ...env } });
+      { env: { ...clean, NEXUS_HOME: pkg.home, BWN_ALLOW_BOOTSTRAP: '1', BWN_SKIP_HANDOFF: '1', ...env } });
     child.stdin.end();
     let stdout = '';
     let stderr = '';

@@ -6,6 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+- **npm publishing chains only from this repository's own releases.** The
+  publish workflow accepted any successful `release` run whose branch was
+  named `main` or started with `v`, whatever started it, and then checked
+  out and ran scripts from that run's commit. It now also requires the run
+  to come from a push or a manual dispatch in this repository (not a fork),
+  and before anything from the commit runs it checks that the commit is on
+  `main` or is the commit of the `v<version>` tag it names.
+
+### Fixed
+- **The npm launcher no longer replaces other installs of `bwn`.** Handing
+  the verified binary off to `~/.local/bin` (`%LOCALAPPDATA%\Programs\bwn`
+  on Windows) rewrote any `bwn` or `buildwithnexus` on PATH whose name or
+  text mentioned buildwithnexus, including a Homebrew link and hand-written
+  wrappers, and overwrote a newer copy from install.sh with an older npm
+  one. Only npm's own shims for this package are rewritten now, and the
+  copy is replaced only when a marker next to it
+  (`.buildwithnexus-npm-handoff.json`) shows the handoff wrote it, never
+  with an older version and not at all when nothing changed. On Windows the
+  `bwn.ps1` shim is rewritten as well, so PowerShell launches stop starting
+  Node every time.
+
 ## [0.23.0] - 2026-12-15
 
 ### Security
