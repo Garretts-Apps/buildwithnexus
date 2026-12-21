@@ -193,7 +193,7 @@ jobs:
       # soon as its own step ends. An existing release keeps its state, so
       # re-dispatching a shipped version does not hide it.
       - name: Create or update the draft release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -360,7 +360,7 @@ jobs:
 
       - name: Sign the exe (SignPath)
         if: contains(matrix.target, 'windows') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -491,7 +491,7 @@ jobs:
       # Asset upload only — the `release` job created the release and owns
       # the body (softprops leaves unspecified fields untouched).
       - name: Upload assets to release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -526,7 +526,7 @@ jobs:
           mv harness/buildwithnexus.cdx.json buildwithnexus.cdx.json
 
       - name: Upload the SBOM to the release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
