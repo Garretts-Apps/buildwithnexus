@@ -2539,7 +2539,12 @@ fn thinking_toggle_survives_lines_dropped_from_the_front() {
 #[test]
 fn thinking_lines_respect_the_line_cap() {
     let _turn = thinking_fixture();
-    for i in 0..super::screen::MAX_LINES + 50 {
+    super::screen::with(|s| {
+        for _ in 0..super::screen::MAX_LINES {
+            s.transcript.text.push("output".to_string());
+        }
+    });
+    for i in 0..5 {
         super::thinking_block::push_thinking_block_line(&format!("thought {i}"));
     }
     let n = super::screen::with(|s| s.transcript.text.len());
