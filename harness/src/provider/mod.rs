@@ -1811,6 +1811,8 @@ pub(crate) fn context_overflow(lower: &str) -> bool {
         || lower.contains("context window")
         || lower.contains("prompt is too long")
         || lower.contains("too many tokens")
+        || lower.contains("prompt needs")
+        || lower.contains("larger than the model's context window")
 }
 
 // "the prompt needs N tokens and the server holds M", from whichever numbers
