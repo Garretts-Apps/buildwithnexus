@@ -2432,57 +2432,133 @@ fn line_mode_output_is_cut_between_words() {
     assert_eq!(wrap_for_terminal(&link, 40), link);
 }
 
-#[test]
-fn thinking_block_groups_reasoning_without_work_prefix_and_collapses() {
-    use super::thinking_block::LineKind;
-    use crate::tui::{close_thinking_step, push_thinking_line, toggle_thinking_collapse};
-
-    push_thinking_line("WORK Now update the wind label");
-    push_thinking_line("The user wants me to show the diff");
-    close_thinking_step();
-
-    let (plain, kinds) = super::screen::with(|s| {
-        let t = &s.transcript.text;
-        (
-            t.lines
-                .iter()
-                .map(|l| super::strip_ansi(l))
-                .collect::<Vec<_>>(),
-            t.kinds.iter().copied().collect::<Vec<_>>(),
-        )
+// The screen is one per process: the thinking-block tests take turns and
+// start from an empty transcript.
+fn thinking_fixture() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    super::screen::with(|s| {
+        s.transcript.invalidate_stream_line();
+        s.transcript.text.clear();
+        s.thinking.reset();
     });
-    assert!(
-        plain
-            .iter()
-            .any(|l| l.contains('☷') && l.contains("thinking")),
-        "{plain:?}"
-    );
-    assert!(
-        plain
-            .iter()
-            .any(|l| l.contains("Now update the wind label")),
-        "{plain:?}"
-    );
-    assert!(!plain.iter().any(|l| l.contains("WORK ")), "{plain:?}");
-    assert!(matches!(kinds[0], LineKind::ThinkHeader(_)));
-    assert!(matches!(kinds[1], LineKind::ThinkBody(_)));
-    let header = plain
-        .iter()
-        .find(|l| l.contains('☷'))
-        .cloned()
-        .unwrap_or_default();
-    assert!(header.contains('▾'), "{header}");
+    turn
+}
 
-    assert!(toggle_thinking_collapse());
-    let after = super::screen::with(|s| {
+fn transcript_plain() -> Vec<String> {
+    super::screen::with(|s| {
         s.transcript
             .text
             .lines
             .iter()
             .map(|l| super::strip_ansi(l))
-            .find(|l| l.contains('☷'))
-            .unwrap_or_default()
+            .collect()
+    })
+}
+
+#[test]
+fn thinking_block_groups_reasoning_without_work_prefix_and_collapses() {
+    use super::thinking_block::{push_thinking_block_line, LineKind};
+    use crate::tui::{close_thinking_step, toggle_thinking_collapse};
+    let _turn = thinking_fixture();
+
+    push_thinking_block_line("Now update the wind label");
+    push_thinking_block_line("The user wants me to show the diff");
+    close_thinking_step();
+
+    let plain = transcript_plain();
+    let kinds =
+        super::screen::with(|s| s.transcript.text.kinds.iter().copied().collect::<Vec<_>>());
+    assert_eq!(plain.len(), 3, "{plain:?}");
+    assert!(
+        plain[0].contains('☷') && plain[0].contains("thinking"),
+        "{plain:?}"
+    );
+    assert!(plain[0].contains('▾'), "{plain:?}");
+    assert!(plain[1].contains("Now update the wind label"), "{plain:?}");
+    assert!(matches!(kinds[0], LineKind::ThinkHeader(_)));
+    assert!(matches!(kinds[1], LineKind::ThinkBody(_)));
+
+    assert!(toggle_thinking_collapse());
+    let after = transcript_plain();
+    assert!(
+        after[0].contains('▸') && after[0].contains("2 lines"),
+        "{after:?}"
+    );
+    // Collapsed, the block takes one row; open again, three.
+    let shown = |n: usize| {
+        super::screen::with(|s| {
+            let collapsed = s.thinking.collapsed.clone();
+            let kinds: Vec<LineKind> = s.transcript.text.kinds.iter().copied().collect();
+            let visible = move |i: usize| super::thinking_block::line_visible(kinds[i], &collapsed);
+            s.transcript.text.rows_range(0, n, &visible).len()
+        })
+    };
+    assert_eq!(shown(10), 1);
+    assert!(toggle_thinking_collapse());
+    assert_eq!(shown(10), 3);
+}
+
+#[test]
+fn thinking_push_strips_the_work_label() {
+    let _turn = thinking_fixture();
+    super::thinking_block::push_thinking_block_line(super::thinking_block::strip_work_label(
+        "WORK Now update the wind label",
+    ));
+    let plain = transcript_plain();
+    assert!(!plain.iter().any(|l| l.contains("WORK ")), "{plain:?}");
+}
+
+// Lines leave the front of the transcript at the line cap. The toggle must
+// find its header where it is now, and leave every other line alone.
+#[test]
+fn thinking_toggle_survives_lines_dropped_from_the_front() {
+    use super::thinking_block::push_thinking_block_line;
+    use crate::tui::{close_thinking_step, toggle_thinking_collapse};
+    let _turn = thinking_fixture();
+
+    super::screen::with(|s| s.transcript.text.push("old output".to_string()));
+    push_thinking_block_line("a thought");
+    close_thinking_step();
+    super::screen::with(|s| {
+        s.transcript.text.push("KEEP ME".to_string());
+        s.transcript.text.drain_front(1);
     });
-    assert!(after.contains('▸'), "{after}");
-    assert!(after.contains("2 lines"), "{after}");
+    assert!(toggle_thinking_collapse());
+    let plain = transcript_plain();
+    assert_eq!(plain.len(), 3, "{plain:?}");
+    assert!(plain[0].contains('▸'), "{plain:?}");
+    assert_eq!(plain[2], "KEEP ME");
+
+    // The header itself gone: nothing to toggle, nothing overwritten.
+    super::screen::with(|s| s.transcript.text.drain_front(2));
+    assert!(!toggle_thinking_collapse());
+    assert_eq!(transcript_plain(), ["KEEP ME"]);
+}
+
+#[test]
+fn thinking_lines_respect_the_line_cap() {
+    let _turn = thinking_fixture();
+    for i in 0..super::screen::MAX_LINES + 50 {
+        super::thinking_block::push_thinking_block_line(&format!("thought {i}"));
+    }
+    let n = super::screen::with(|s| s.transcript.text.len());
+    assert!(n <= super::screen::MAX_LINES, "{n}");
+}
+
+// Outside the full-screen view there is no transcript to fold: the line is
+// printed (here, captured) like any other streamed line.
+#[test]
+fn thinking_in_line_mode_is_printed_not_folded() {
+    let _turn = thinking_fixture();
+    capture_start();
+    crate::tui::push_thinking_line("WORK check the parser");
+    let got = capture_take();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let line = super::strip_ansi(&got[0]);
+    assert!(
+        line.contains("check the parser") && !line.contains("WORK"),
+        "{line}"
+    );
+    assert!(transcript_plain().is_empty());
 }

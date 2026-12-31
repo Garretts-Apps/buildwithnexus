@@ -229,6 +229,18 @@ impl TranscriptState {
         self.trim();
     }
 
+    /// Add a whole line of a kind other than plain output, with the same
+    /// bookkeeping as any other line: a scrolled-back view stays where it is
+    /// (unless the line is hidden, when nothing moved) and the cap holds.
+    pub fn push_kind(&mut self, line: String, kind: super::thinking_block::LineKind, shown: bool) {
+        let before = self.rows_if_scrolled();
+        self.text.push_with_kind(line, kind);
+        if shown {
+            self.pin_scroll(before);
+        }
+        self.trim();
+    }
+
     /// Put `rendered` in the open stream line, creating that line when none
     /// is open. False when the visible bytes did not change, so a repeated
     /// token does not rewrap or ask for a frame. Only this line is touched.

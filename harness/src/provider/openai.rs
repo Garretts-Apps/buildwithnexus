@@ -273,7 +273,10 @@ fn usage_of(prompt: u64, cached: Option<u64>, completion: u64) -> Usage {
 // (drops the trailing leaked chain-of-thought). Text without think tags is
 // returned untouched. The streaming path already routes these to on_thinking.
 // Nemotron and some OpenRouter models emit chain-of-thought in `content` as
-// lines prefixed `WORK ` (mirroring agent chrome) instead of `reasoning` fields.
+// lines prefixed `WORK ` (mirroring agent chrome) instead of `reasoning`
+// fields. Only the run of such lines that opens a reply is reasoning: once a
+// line of the answer has started, a later line beginning `WORK ` is the
+// answer's own text and is kept.
 pub(crate) const WORK_LINE_PREFIX: &str = "WORK ";
 
 pub(super) fn strip_work_lines(text: &str) -> String {
@@ -281,22 +284,36 @@ pub(super) fn strip_work_lines(text: &str) -> String {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
+    let (mut leading, mut dropped) = (true, false);
     for line in text.split_inclusive('\n') {
-        let body = line.strip_suffix('\n').unwrap_or(line);
-        if body.starts_with(WORK_LINE_PREFIX) {
-            continue;
+        if leading {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            if body.starts_with(WORK_LINE_PREFIX) {
+                dropped = true;
+                continue;
+            }
+            if !body.trim().is_empty() {
+                leading = false;
+            } else if dropped {
+                // The blank line that set the reasoning apart goes with it.
+                continue;
+            }
         }
         out.push_str(line);
     }
     out.trim_end().to_string()
 }
 
-// True when `s` is a strict prefix of `WORK_LINE_PREFIX` (a split chunk).
-fn could_be_work_line_prefix(s: &str) -> bool {
-    !s.is_empty() && WORK_LINE_PREFIX.starts_with(s)
-}
-
+// Splits streamed content into reasoning (`WORK ` lines that open the reply)
+// and answer text. A line is judged only once enough of it has arrived: at
+// most the five bytes of the prefix are held back for an answer line, and a
+// reasoning line is held until its newline, however the chunks fall.
 pub(super) struct WorkLineRouter {
+    // Still in the opening run where a `WORK ` line is reasoning.
+    leading: bool,
+    // A reasoning line has been taken: blank lines after it go too.
+    seen_thought: bool,
+    // At the start of a line, with `hold` as what has arrived of it.
     line_start: bool,
     hold: String,
     thoughts: Vec<String>,
@@ -305,6 +322,8 @@ pub(super) struct WorkLineRouter {
 impl WorkLineRouter {
     pub fn new() -> Self {
         Self {
+            leading: true,
+            seen_thought: false,
             line_start: true,
             hold: String::new(),
             thoughts: Vec::new(),
@@ -318,95 +337,76 @@ impl WorkLineRouter {
         }
     }
 
+    fn thought(&mut self, line: &str) {
+        self.seen_thought = true;
+        let thought = line.strip_prefix(WORK_LINE_PREFIX).unwrap_or(line);
+        if !thought.trim().is_empty() {
+            self.thoughts
+                .push(thought.trim_end_matches('\r').to_string());
+        }
+    }
+
     pub fn feed(&mut self, chunk: &str, on_text: &mut dyn FnMut(&str)) {
+        if !self.leading {
+            on_text(chunk);
+            return;
+        }
         let mut rest = chunk;
         while !rest.is_empty() {
-            if self.line_start {
-                if self.hold.is_empty() && rest.starts_with(WORK_LINE_PREFIX) {
-                    if let Some(nl) = rest.find('\n') {
-                        let thought = &rest[WORK_LINE_PREFIX.len()..nl];
-                        if !thought.is_empty() {
-                            self.thoughts.push(thought.to_string());
-                        }
-                        self.line_start = true;
-                        rest = &rest[nl + 1..];
-                        continue;
-                    }
-                    self.hold.push_str(rest);
-                    return;
-                }
-                if self.hold.is_empty() {
-                    let first = rest.chars().next().unwrap();
-                    if first == 'W' {
-                        if let Some(nl) = rest.find('\n') {
-                            let line = &rest[..nl];
-                            if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
-                                if !thought.is_empty() {
-                                    self.thoughts.push(thought.to_string());
-                                }
-                            } else {
-                                self.emit_answer_line(line, on_text);
-                            }
-                            self.line_start = true;
-                            rest = &rest[nl + 1..];
-                            continue;
-                        }
-                        if could_be_work_line_prefix(rest) || rest.starts_with(WORK_LINE_PREFIX) {
-                            self.hold.push_str(rest);
-                            return;
-                        }
-                    }
-                }
-            }
-            if !self.hold.is_empty() {
-                self.hold.push_str(rest);
-                self.flush_hold(on_text);
-                break;
-            }
-            if let Some(nl) = rest.find('\n') {
-                let (line, after) = rest.split_at(nl);
-                if self.line_start {
-                    if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
-                        if !thought.is_empty() {
-                            self.thoughts.push(thought.to_string());
-                        }
-                    } else {
-                        self.emit_answer_line(line, on_text);
-                    }
-                    self.line_start = true;
-                } else {
-                    on_text(line);
-                    on_text("\n");
-                }
-                rest = &after[1..];
-            } else {
+            if !self.leading {
                 on_text(rest);
-                self.line_start = false;
                 return;
             }
-        }
-    }
-
-    fn emit_answer_line(&self, line: &str, on_text: &mut dyn FnMut(&str)) {
-        on_text(line);
-        on_text("\n");
-    }
-
-    fn flush_hold(&mut self, on_text: &mut dyn FnMut(&str)) {
-        let line = std::mem::take(&mut self.hold);
-        if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
-            if !thought.is_empty() {
-                self.thoughts.push(thought.to_string());
+            let (piece, newline, after) = match rest.find('\n') {
+                Some(nl) => (&rest[..nl], true, &rest[nl + 1..]),
+                None => (rest, false, ""),
+            };
+            rest = after;
+            if !self.line_start {
+                // The rest of an answer line that has already started.
+                on_text(piece);
+                if newline {
+                    on_text("\n");
+                    self.line_start = true;
+                }
+                continue;
             }
-        } else {
+            self.hold.push_str(piece);
+            if self.hold.starts_with(WORK_LINE_PREFIX) {
+                if newline {
+                    let line = std::mem::take(&mut self.hold);
+                    self.thought(&line);
+                }
+                continue;
+            }
+            if !newline && WORK_LINE_PREFIX.starts_with(self.hold.as_str()) {
+                // Too little of the line to tell yet (this covers "").
+                continue;
+            }
+            let line = std::mem::take(&mut self.hold);
+            if !line.trim().is_empty() {
+                self.leading = false;
+            } else if newline && self.seen_thought {
+                continue;
+            }
             on_text(&line);
+            if newline {
+                on_text("\n");
+            } else {
+                self.line_start = false;
+            }
         }
-        self.line_start = false;
     }
 
     pub fn flush_end(&mut self, on_text: &mut dyn FnMut(&str)) {
-        if !self.hold.is_empty() {
-            self.flush_hold(on_text);
+        let line = std::mem::take(&mut self.hold);
+        if line.is_empty() {
+            return;
+        }
+        if self.leading && line.starts_with(WORK_LINE_PREFIX) {
+            self.thought(&line);
+        } else {
+            on_text(&line);
         }
     }
 }

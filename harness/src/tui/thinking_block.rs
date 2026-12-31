@@ -11,12 +11,17 @@ pub(super) enum LineKind {
     ThinkBody(u32),
 }
 
+// A block is found by its id on the transcript's lines, never by a line
+// index: lines leave the front at the line cap and a stream line can be
+// retracted, so an index kept here would come to name some other line.
 #[derive(Debug)]
 pub(super) struct ThinkingBlockMeta {
     pub id: u32,
-    pub header_line: usize,
     pub body_lines: usize,
 }
+
+// Only the newest block can be toggled, so older entries are dropped.
+const KEPT_BLOCKS: usize = 64;
 
 pub(super) struct ThinkingState {
     pub collapsed: HashSet<u32>,
@@ -35,11 +40,25 @@ impl ThinkingState {
         }
     }
 
+    /// The transcript was emptied: no block has lines any more. Ids go on
+    /// counting, so nothing can match a block from before.
+    pub(super) fn reset(&mut self) {
+        self.collapsed.clear();
+        self.blocks.clear();
+        self.open = None;
+    }
+
     fn alloc_id(&mut self) -> u32 {
         let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.next_id = self.next_id.wrapping_add(1);
         id
     }
+}
+
+fn header_index(text: &Transcript, id: u32) -> Option<usize> {
+    text.kinds
+        .iter()
+        .rposition(|k| *k == LineKind::ThinkHeader(id))
 }
 
 pub(super) fn strip_work_label(s: &str) -> &str {
@@ -67,64 +86,73 @@ pub fn push_thinking_line(content: &str) {
     if content.is_empty() {
         return;
     }
-    screen::with(|s| {
-        let id = if let Some(id) = s.thinking.open {
-            id
-        } else {
-            let id = s.thinking.alloc_id();
-            s.thinking.open = Some(id);
-            let header = thinking_header(0, false);
-            let idx = s.transcript.text.len();
-            s.transcript
-                .text
-                .push_with_kind(header, LineKind::ThinkHeader(id));
-            s.thinking.blocks.push(ThinkingBlockMeta {
-                id,
-                header_line: idx,
-                body_lines: 0,
-            });
-            id
-        };
-        let row = format!("    {}", render_md_dim_line(content));
-        s.transcript
-            .text
-            .push_with_kind(row, LineKind::ThinkBody(id));
-        if let Some(b) = s.thinking.blocks.iter_mut().find(|b| b.id == id) {
-            b.body_lines += 1;
-            let collapsed = s.thinking.collapsed.contains(&id);
-            let header = thinking_header(b.body_lines, collapsed);
-            s.transcript
-                .text
-                .set_kind(b.header_line, header, LineKind::ThinkHeader(id));
-        }
-    });
-    if ALT_SCREEN.load(Ordering::Relaxed) {
-        request_frame();
+    // Blocks live in the full-screen transcript. A captured run and line
+    // mode (--plain, a pipe) print each line as it comes, as before.
+    if capturing() || !ALT_SCREEN.load(Ordering::Relaxed) {
+        write_stream(&format!("  {} {}\n", dim("☷"), render_md_dim_line(content)));
+        return;
     }
+    push_thinking_block_line(content);
+    request_frame();
 }
 
-pub fn close_thinking_step() {
+pub(super) fn push_thinking_block_line(content: &str) {
     screen::with(|s| {
-        if let Some(id) = s.thinking.open.take() {
-            if let Some(b) = s.thinking.blocks.iter().find(|b| b.id == id) {
-                if b.body_lines == 0 {
-                    s.transcript.text.remove_with_kind(b.header_line);
-                    s.thinking.blocks.retain(|x| x.id != id);
-                    s.thinking.collapsed.remove(&id);
+        let id = match s.thinking.open {
+            Some(id) => id,
+            None => {
+                let id = s.thinking.alloc_id();
+                s.thinking.open = Some(id);
+                s.transcript
+                    .push_kind(thinking_header(0, false), LineKind::ThinkHeader(id), true);
+                s.thinking
+                    .blocks
+                    .push(ThinkingBlockMeta { id, body_lines: 0 });
+                if s.thinking.blocks.len() > KEPT_BLOCKS {
+                    s.thinking.blocks.remove(0);
                 }
+                id
+            }
+        };
+        let collapsed = s.thinking.collapsed.contains(&id);
+        let row = format!("    {}", render_md_dim_line(content));
+        s.transcript
+            .push_kind(row, LineKind::ThinkBody(id), !collapsed);
+        if let Some(b) = s.thinking.blocks.iter_mut().find(|b| b.id == id) {
+            b.body_lines += 1;
+            let header = thinking_header(b.body_lines, collapsed);
+            if let Some(i) = header_index(&s.transcript.text, id) {
+                s.transcript
+                    .text
+                    .set_kind(i, header, LineKind::ThinkHeader(id));
             }
         }
     });
 }
 
+pub fn close_thinking_step() {
+    screen::with(|s| s.thinking.open = None);
+}
+
 pub fn toggle_thinking_collapse() -> bool {
     let toggled = screen::with(|s| {
+        // The newest block whose header is still in the transcript.
+        while let Some(b) = s.thinking.blocks.last() {
+            if header_index(&s.transcript.text, b.id).is_some() {
+                break;
+            }
+            let id = b.id;
+            s.thinking.blocks.pop();
+            s.thinking.collapsed.remove(&id);
+        }
         let Some(block) = s.thinking.blocks.last() else {
             return false;
         };
-        let (id, body_lines, header_line) = (block.id, block.body_lines, block.header_line);
-        let collapsed = if s.thinking.collapsed.contains(&id) {
-            s.thinking.collapsed.remove(&id);
+        let (id, body_lines) = (block.id, block.body_lines);
+        let Some(i) = header_index(&s.transcript.text, id) else {
+            return false;
+        };
+        let collapsed = if s.thinking.collapsed.remove(&id) {
             false
         } else {
             s.thinking.collapsed.insert(id);
@@ -133,7 +161,7 @@ pub fn toggle_thinking_collapse() -> bool {
         let header = thinking_header(body_lines, collapsed);
         s.transcript
             .text
-            .set_kind(header_line, header, LineKind::ThinkHeader(id));
+            .set_kind(i, header, LineKind::ThinkHeader(id));
         true
     });
     if toggled {

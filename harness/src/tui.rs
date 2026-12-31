@@ -338,17 +338,6 @@ impl Transcript {
         }
     }
 
-    fn remove_with_kind(&mut self, i: usize) {
-        if i < self.lines.len() {
-            self.open = None;
-            self.lines.remove(i);
-            self.kinds.remove(i);
-            if let Some(rows) = self.wrapped.remove(i) {
-                self.rows -= rows.len();
-            }
-        }
-    }
-
     fn cur_width(&mut self) -> usize {
         if self.width == 0 {
             self.width = term_size().0 as usize;
@@ -2729,14 +2718,21 @@ fn build_output_frame(
     let sel = s.selection.current;
     let drawn_over = std::mem::replace(&mut s.images.dirty, false);
     let drawn = &s.images.drawn;
-    let kinds: Vec<thinking_block::LineKind> = s.transcript.text.kinds.iter().copied().collect();
-    let collapsed = s.thinking.collapsed.clone();
+    // The lines hidden by a collapsed block, copied out only when there is
+    // one: `view` below borrows the transcript for the rest of the frame.
+    let hidden: Vec<bool> = if s.thinking.collapsed.is_empty() {
+        Vec::new()
+    } else {
+        let collapsed = &s.thinking.collapsed;
+        let kinds = &s.transcript.text.kinds;
+        kinds
+            .iter()
+            .map(|k| !thinking_block::line_visible(*k, collapsed))
+            .collect()
+    };
     let view = &mut s.transcript;
     view.text.ensure_size(width, height);
-    let line_visible = move |i: usize| {
-        let kind = kinds.get(i).copied().unwrap_or_default();
-        thinking_block::line_visible(kind, &collapsed)
-    };
+    let line_visible = move |i: usize| !hidden.get(i).copied().unwrap_or(false);
     let total = view.text.visible_row_count(&line_visible);
     let max_offset = total.saturating_sub(rows);
     view.scroll_offset = view.scroll_offset.min(max_offset);
@@ -3664,6 +3660,7 @@ pub fn enter_alt(raw: bool) {
             s.transcript.scroll_offset = 0;
             s.transcript.invalidate_stream_line();
             s.transcript.text.clear();
+            s.thinking.reset();
         });
         let mut out = io::stdout();
         // Some terminals preserve the user's current scrollback viewport when
@@ -3794,7 +3791,10 @@ pub fn clear() {
             s.transcript.invalidate_stream_line();
         });
         free_images();
-        screen::with(|s| s.transcript.text.clear());
+        screen::with(|s| {
+            s.transcript.text.clear();
+            s.thinking.reset();
+        });
         {
             let _frame = render_lock();
             OUTPUT_DIRTY.store(false, Ordering::Relaxed);

@@ -1603,6 +1603,62 @@ fn openai_stream_routes_work_prefixed_content_lines_to_thinking() {
     assert_eq!(think_out, "Now update the label\nThe user wants a diff\n");
 }
 
+// (shown as the reply, shown as thinking, the reply kept) for content chunks.
+fn route_work_chunks(chunks: &[&str]) -> (String, String, String) {
+    let mut sse = String::new();
+    for c in chunks {
+        let delta = serde_json::json!({"choices": [{"delta": {"content": c}}]});
+        sse.push_str(&format!("data: {delta}\n"));
+    }
+    sse.push_str("data: [DONE]\n");
+    let (mut shown, mut thought) = (String::new(), String::new());
+    let reply = openai_stream(
+        Cursor::new(sse.into_bytes()),
+        &mut |t| shown.push_str(t),
+        &mut |t| thought.push_str(t),
+    )
+    .unwrap();
+    (shown, thought, reply.text)
+}
+
+// Providers send a token at a time: the line is judged whole, however cut.
+#[test]
+fn openai_stream_routes_a_work_line_split_into_tokens() {
+    let (shown, thought, kept) =
+        route_work_chunks(&["WORK", " Now", " update the label\n", "Answer\n"]);
+    assert_eq!(shown, "Answer\n");
+    assert_eq!(thought, "Now update the label\n");
+    assert_eq!(kept, "Answer");
+
+    let (shown, thought, kept) = route_work_chunks(&["W", "ORK plan\n\nThe answer is 4.\n"]);
+    assert_eq!(shown, "The answer is 4.\n");
+    assert_eq!(thought, "plan\n");
+    assert_eq!(kept, "The answer is 4.");
+
+    // One byte at a time, and a reasoning line with no newline at the end.
+    let text = "WORK one\nWORK two\nWorld peace.\nWORK three";
+    let bytes: Vec<String> = text.chars().map(String::from).collect();
+    let chunks: Vec<&str> = bytes.iter().map(String::as_str).collect();
+    let (shown, thought, kept) = route_work_chunks(&chunks);
+    assert_eq!(shown, "World peace.\nWORK three");
+    assert_eq!(thought, "one\ntwo\n");
+    assert_eq!(kept, "World peace.\nWORK three");
+}
+
+// Only the lines that open a reply are reasoning. A line of the answer that
+// happens to begin `WORK ` stays in the answer, shown and kept.
+#[test]
+fn openai_stream_keeps_an_answer_line_that_begins_with_work() {
+    let (shown, thought, kept) =
+        route_work_chunks(&["Status:\nWORK IN PROGRESS on the parser\nDone.\n"]);
+    assert_eq!(shown, "Status:\nWORK IN PROGRESS on the parser\nDone.\n");
+    assert_eq!(thought, "");
+    assert_eq!(kept, "Status:\nWORK IN PROGRESS on the parser\nDone.");
+
+    assert_eq!(strip_think("WORK plan\n\nHi\nWORK stays"), "Hi\nWORK stays");
+    assert_eq!(strip_think("Workers of the world"), "Workers of the world");
+}
+
 #[test]
 fn openai_stream_extracts_reasoning_and_think_tags() {
     let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reasoning...\"}}]}\n\
