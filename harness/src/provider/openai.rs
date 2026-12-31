@@ -272,9 +272,148 @@ fn usage_of(prompt: u64, cached: Option<u64>, completion: u64) -> Usage {
 // the non-streaming path. Handles multiple blocks and an unclosed `<think>`
 // (drops the trailing leaked chain-of-thought). Text without think tags is
 // returned untouched. The streaming path already routes these to on_thinking.
+// Nemotron and some OpenRouter models emit chain-of-thought in `content` as
+// lines prefixed `WORK ` (mirroring agent chrome) instead of `reasoning` fields.
+pub(crate) const WORK_LINE_PREFIX: &str = "WORK ";
+
+pub(super) fn strip_work_lines(text: &str) -> String {
+    if !text.contains(WORK_LINE_PREFIX) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        if body.starts_with(WORK_LINE_PREFIX) {
+            continue;
+        }
+        out.push_str(line);
+    }
+    out.trim_end().to_string()
+}
+
+// True when `s` is a strict prefix of `WORK_LINE_PREFIX` (a split chunk).
+fn could_be_work_line_prefix(s: &str) -> bool {
+    !s.is_empty() && WORK_LINE_PREFIX.starts_with(s)
+}
+
+pub(super) struct WorkLineRouter {
+    line_start: bool,
+    hold: String,
+    thoughts: Vec<String>,
+}
+
+impl WorkLineRouter {
+    pub fn new() -> Self {
+        Self {
+            line_start: true,
+            hold: String::new(),
+            thoughts: Vec::new(),
+        }
+    }
+
+    pub fn drain_thoughts(&mut self, on_thinking: &mut dyn FnMut(&str)) {
+        for line in self.thoughts.drain(..) {
+            on_thinking(&line);
+            on_thinking("\n");
+        }
+    }
+
+    pub fn feed(&mut self, chunk: &str, on_text: &mut dyn FnMut(&str)) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            if self.line_start {
+                if self.hold.is_empty() && rest.starts_with(WORK_LINE_PREFIX) {
+                    if let Some(nl) = rest.find('\n') {
+                        let thought = &rest[WORK_LINE_PREFIX.len()..nl];
+                        if !thought.is_empty() {
+                            self.thoughts.push(thought.to_string());
+                        }
+                        self.line_start = true;
+                        rest = &rest[nl + 1..];
+                        continue;
+                    }
+                    self.hold.push_str(rest);
+                    return;
+                }
+                if self.hold.is_empty() {
+                    let first = rest.chars().next().unwrap();
+                    if first == 'W' {
+                        if let Some(nl) = rest.find('\n') {
+                            let line = &rest[..nl];
+                            if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
+                                if !thought.is_empty() {
+                                    self.thoughts.push(thought.to_string());
+                                }
+                            } else {
+                                self.emit_answer_line(line, on_text);
+                            }
+                            self.line_start = true;
+                            rest = &rest[nl + 1..];
+                            continue;
+                        }
+                        if could_be_work_line_prefix(rest) || rest.starts_with(WORK_LINE_PREFIX) {
+                            self.hold.push_str(rest);
+                            return;
+                        }
+                    }
+                }
+            }
+            if !self.hold.is_empty() {
+                self.hold.push_str(rest);
+                self.flush_hold(on_text);
+                break;
+            }
+            if let Some(nl) = rest.find('\n') {
+                let (line, after) = rest.split_at(nl);
+                if self.line_start {
+                    if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
+                        if !thought.is_empty() {
+                            self.thoughts.push(thought.to_string());
+                        }
+                    } else {
+                        self.emit_answer_line(line, on_text);
+                    }
+                    self.line_start = true;
+                } else {
+                    on_text(line);
+                    on_text("\n");
+                }
+                rest = &after[1..];
+            } else {
+                on_text(rest);
+                self.line_start = false;
+                return;
+            }
+        }
+    }
+
+    fn emit_answer_line(&self, line: &str, on_text: &mut dyn FnMut(&str)) {
+        on_text(line);
+        on_text("\n");
+    }
+
+    fn flush_hold(&mut self, on_text: &mut dyn FnMut(&str)) {
+        let line = std::mem::take(&mut self.hold);
+        if let Some(thought) = line.strip_prefix(WORK_LINE_PREFIX) {
+            if !thought.is_empty() {
+                self.thoughts.push(thought.to_string());
+            }
+        } else {
+            on_text(&line);
+        }
+        self.line_start = false;
+    }
+
+    pub fn flush_end(&mut self, on_text: &mut dyn FnMut(&str)) {
+        if !self.hold.is_empty() {
+            self.flush_hold(on_text);
+        }
+    }
+}
+
 pub(super) fn strip_think(text: &str) -> String {
     if !text.contains("<think>") {
-        return text.to_string();
+        return strip_work_lines(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -290,7 +429,7 @@ pub(super) fn strip_think(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim().to_string()
+    strip_work_lines(&out)
 }
 
 pub(super) const STREAM_TRUNCATED: &str = "stream ended before completion";
@@ -558,6 +697,7 @@ pub(super) fn openai_stream(
     on_thinking: &mut dyn FnMut(&str),
 ) -> Result<Reply, String> {
     let mut text = String::new();
+    let mut work_router = WorkLineRouter::new();
     let mut in_think = false;
     let mut think_carry = String::new();
     let mut stop_reason: Option<String> = None;
@@ -622,9 +762,10 @@ pub(super) fn openai_stream(
                 &mut in_think,
                 &mut think_carry,
                 &mut text,
-                on_text,
+                &mut |s| work_router.feed(s, on_text),
                 on_thinking,
             );
+            work_router.drain_thoughts(on_thinking);
         }
         for tc in delta.tool_calls.into_iter().flatten() {
             let tc = tc.0.unwrap_or_default();
@@ -691,7 +832,11 @@ pub(super) fn openai_stream(
     if !stopped && stop_reason.is_none() {
         return Err(STREAM_TRUNCATED.to_string());
     }
-    flush_think_carry(&think_carry, in_think, &mut text, on_text);
+    flush_think_carry(&think_carry, in_think, &mut text, &mut |s| {
+        work_router.feed(s, on_text)
+    });
+    work_router.flush_end(on_text);
+    work_router.drain_thoughts(on_thinking);
     for (idx, extra) in &extras {
         if let Some(e) = pending.get(*idx) {
             keep_call_extra(&e.0, extra);
@@ -707,7 +852,7 @@ pub(super) fn openai_stream(
         })
         .collect();
     Ok(Reply {
-        text,
+        text: strip_work_lines(&text),
         calls,
         stop_reason,
         usage,

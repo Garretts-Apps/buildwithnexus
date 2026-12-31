@@ -52,6 +52,7 @@ pub mod capabilities;
 pub mod checkpoint;
 pub mod config;
 mod debug_panel;
+mod display_filter;
 pub mod egress;
 pub mod evidence;
 pub mod gcp;

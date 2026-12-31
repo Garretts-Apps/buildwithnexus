@@ -83,11 +83,12 @@ pub fn event(v: Value) {
 }
 
 pub fn assistant(text: &str) {
+    let text = crate::display_filter::strip_suggest_tokens(text);
     if text.trim().is_empty() {
         return;
     }
     match mode() {
-        Mode::Human => tui::line(&tui::render_md(text)),
+        Mode::Human => tui::line(&tui::render_md(&text)),
         Mode::Json => emit(json!({"type": "assistant", "text": text})),
     }
 }
@@ -590,7 +591,49 @@ fn char_emphasis(old: &str, new: &str) -> Option<((usize, usize), (usize, usize)
 // Paint structured rows into the final block: dual line-number gutter,
 // background-tinted add/del rows padded to the terminal edge, word-level
 // emphasis spans, dim context, centered gap markers.
-fn paint_diff_rows(rows: &[DiffRow]) -> String {
+fn wrap_diff_text(text: &str, max_cols: usize) -> Vec<String> {
+    if max_cols == 0 || text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let w = tui::str_width(word);
+        if cur_w + w > max_cols && !cur.is_empty() {
+            lines.push(cur);
+            cur = String::new();
+            cur_w = 0;
+        }
+        if w > max_cols && cur.is_empty() {
+            let mut i = 0;
+            while i < word.len() {
+                let mut end = (i + max_cols).min(word.len());
+                while end > i && !word.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end == i {
+                    end = word[i..]
+                        .chars()
+                        .next()
+                        .map(|c| i + c.len_utf8())
+                        .unwrap_or(word.len());
+                }
+                lines.push(word[i..end].to_string());
+                i = end;
+            }
+            continue;
+        }
+        cur.push_str(word);
+        cur_w += w;
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn paint_diff_rows_with_width(rows: &[DiffRow], width: usize) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -600,36 +643,46 @@ fn paint_diff_rows(rows: &[DiffRow]) -> String {
         .max()
         .unwrap_or(0);
     let w = max_no.max(1).to_string().len();
-    let width = tui::term_width();
     // "  {old:>w} {new:>w} │ " before content.
     let gutter_cols = 2 + w + 1 + w + 3;
-    let content_cols = width.saturating_sub(gutter_cols).max(8);
+    let _content_cols = width.saturating_sub(gutter_cols).max(8);
+    let blank_no = " ".repeat(w);
+    let cont_gutter = format!(
+        "  {} {} {}",
+        tui::dim(&blank_no),
+        tui::dim(&blank_no),
+        tui::dim("│ ")
+    );
 
     let fmt_no = |n: Option<usize>| match n {
         Some(n) => format!("{n:>w$}"),
         None => " ".repeat(w),
     };
-    let mut out = Vec::with_capacity(rows.len());
+    let mut out = Vec::new();
     for r in rows {
         match r.kind {
             DiffRowKind::Gap => {
                 out.push(tui::dim(&format!("  {:>pad$}", r.text, pad = w * 2 + 2)));
             }
             DiffRowKind::Ctx => {
-                out.push(format!(
+                let prefix = format!(
                     "  {} {} {}",
                     tui::dim(&fmt_no(r.old_no)),
                     tui::dim(&fmt_no(r.new_no)),
-                    tui::dim(&format!("│   {}", r.text)),
-                ));
+                    tui::dim("│   "),
+                );
+                let inner_cols = width.saturating_sub(tui::str_width(&tui::strip_ansi(&prefix)));
+                for (i, seg) in wrap_diff_text(&r.text, inner_cols).into_iter().enumerate() {
+                    if i == 0 {
+                        out.push(format!("{prefix}{}", tui::dim(&seg)));
+                    } else {
+                        out.push(format!("{cont_gutter}  {}", tui::dim(&seg)));
+                    }
+                }
             }
             DiffRowKind::Del | DiffRowKind::Add => {
                 let is_del = r.kind == DiffRowKind::Del;
                 let sign = if is_del { "- " } else { "+ " };
-                let pad_len = content_cols
-                    .saturating_sub(2 + tui::str_width(&r.text))
-                    .min(width);
-                let pad = " ".repeat(pad_len);
                 let span: fn(&str) -> String = if is_del {
                     tui::diff_del_span
                 } else {
@@ -640,25 +693,53 @@ fn paint_diff_rows(rows: &[DiffRow]) -> String {
                 } else {
                     tui::diff_add_emph_span
                 };
-                let body = match r.emph {
-                    Some((s, e)) if s < e && e <= r.text.len() => format!(
-                        "{}{}{}",
-                        span(&format!("{sign}{}", &r.text[..s])),
-                        emph_span(&r.text[s..e]),
-                        span(&format!("{}{pad}", &r.text[e..]))
-                    ),
-                    _ => span(&format!("{sign}{}{pad}", r.text)),
-                };
-                out.push(format!(
-                    "  {} {} {}{body}",
+                let head = format!(
+                    "  {} {} {}",
                     tui::dim(&fmt_no(r.old_no)),
                     tui::dim(&fmt_no(r.new_no)),
                     tui::dim("│ "),
-                ));
+                );
+                let inner_cols = width
+                    .saturating_sub(tui::str_width(&tui::strip_ansi(&head)))
+                    .saturating_sub(2);
+                let plain_parts = wrap_diff_text(&format!("{sign}{}", r.text), inner_cols);
+                for (i, part) in plain_parts.into_iter().enumerate() {
+                    let body = if i == 0 {
+                        match r.emph {
+                            Some((s, e)) if s < e && e <= r.text.len() => {
+                                let sign_len = sign.len();
+                                let ps = s + sign_len;
+                                let pe = e + sign_len;
+                                if pe <= part.len() && ps <= part.len() {
+                                    format!(
+                                        "{}{}{}",
+                                        span(&part[..ps]),
+                                        emph_span(&part[ps..pe]),
+                                        span(&part[pe..])
+                                    )
+                                } else {
+                                    span(&part)
+                                }
+                            }
+                            _ => span(&part),
+                        }
+                    } else {
+                        span(part.trim_start())
+                    };
+                    if i == 0 {
+                        out.push(format!("{head}{body}"));
+                    } else {
+                        out.push(format!("{cont_gutter}  {body}"));
+                    }
+                }
             }
         }
     }
     out.join("\n")
+}
+
+fn paint_diff_rows(rows: &[DiffRow]) -> String {
+    paint_diff_rows_with_width(rows, tui::term_width())
 }
 
 // Line-level diff ops: ('=', l) kept, ('-', l) removed, ('+', l) added. The
@@ -1157,6 +1238,30 @@ mod tests {
             assert!("héllo wörld".is_char_boundary(ee));
         }
         assert!(char_emphasis("", "").is_none());
+    }
+
+    #[test]
+    fn paint_diff_rows_wraps_at_narrow_width_without_losing_gutter() {
+        let old = "let wind_speed_unit = \"km/h\";\n";
+        let new = "let wind_label = \"kmh\";\nlet wind_speed_unit = \"km/h\";\n";
+        let (rows, _, _) = diff_rows(old, new);
+        let painted = paint_diff_rows_with_width(&rows, 59);
+        let plain = tui::strip_ansi(&painted);
+        assert!(plain.contains("wind_speed_unit"), "{plain}");
+        for line in plain.lines() {
+            assert!(
+                line.is_empty() || tui::str_width(line) <= 59,
+                "too wide: {line:?}"
+            );
+            if line.contains("wind_") && line.contains('│') {
+                assert!(line.starts_with("  "), "gutter lost: {line:?}");
+            }
+        }
+        let cont = plain
+            .lines()
+            .filter(|l| l.contains('│') && l.contains("wind_"))
+            .collect::<Vec<_>>();
+        assert!(cont.len() >= 2, "{plain}");
     }
 
     #[test]

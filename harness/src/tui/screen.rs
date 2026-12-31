@@ -44,6 +44,7 @@
 //   Once/OnceLock values and the
 //   editor's completion caches        write-once setup and pure caches.
 
+use super::thinking_block::ThinkingState;
 use super::{OpenInput, Placement, Selection, TaskDraft, Transcript, TypeAheadState};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -339,6 +340,7 @@ impl SelectionState {
 
 pub(super) struct Screen {
     pub transcript: TranscriptState,
+    pub thinking: ThinkingState,
     pub composer: Composer,
     pub images: ImageBook,
     pub selection: SelectionState,
@@ -350,6 +352,7 @@ impl Screen {
     pub(super) fn new() -> Self {
         Screen {
             transcript: TranscriptState::new(),
+            thinking: ThinkingState::new(),
             composer: Composer {
                 typeahead: TypeAheadState {
                     buf: Vec::new(),

@@ -1586,6 +1586,24 @@ fn drain_openai(sse: &str) -> Reply {
 }
 
 #[test]
+fn openai_stream_routes_work_prefixed_content_lines_to_thinking() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"WORK Now update the label\\n\"}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"content\":\"WORK The user wants a diff\\n\"}}]}\n\
+                   data: {\"choices\":[{\"delta\":{\"content\":\"Here is the answer\\n\"}}]}\n\
+                   data: [DONE]\n";
+    let mut text_out = String::new();
+    let mut think_out = String::new();
+    openai_stream(
+        Cursor::new(sse.as_bytes().to_vec()),
+        &mut |t| text_out.push_str(t),
+        &mut |t| think_out.push_str(t),
+    )
+    .unwrap();
+    assert_eq!(text_out, "Here is the answer\n");
+    assert_eq!(think_out, "Now update the label\nThe user wants a diff\n");
+}
+
+#[test]
 fn openai_stream_extracts_reasoning_and_think_tags() {
     let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reasoning...\"}}]}\n\
                    data: {\"choices\":[{\"delta\":{\"content\":\"<think>deep thought\"}}]}\n\

@@ -849,20 +849,20 @@ impl ThinkingStream {
     // markdown + newline. Writing whole lines (never mid-line cursor moves)
     // keeps the stream from repainting rows the user is already reading.
     pub(super) fn flush_line(&mut self) {
-        let content = self.line.trim_end().to_string();
+        let mut content = self.line.trim_end().to_string();
         self.line.clear();
+        if let Some(rest) = content.strip_prefix(crate::provider::WORK_LINE_PREFIX) {
+            content = rest.to_string();
+        }
         if content.is_empty() {
             return;
         }
-        tui::write_stream(&format!(
-            "  {} {}\n",
-            tui::dim("WORK"),
-            tui::render_md_dim_line(&content)
-        ));
+        tui::push_thinking_line(&content);
     }
 
     pub(super) fn finish(&mut self) {
         self.flush_line();
+        tui::close_thinking_step();
         tui::render_queued_composer();
     }
 }
@@ -918,6 +918,7 @@ pub(super) fn request_reply(
         None
     };
     let thinking = std::cell::RefCell::new(ThinkingStream::default());
+    let mut suggest = crate::display_filter::SuggestDisplayFilter::default();
     let mut streamed = false;
     let mut renderer = tui::StreamRenderer::new();
     let res = provider::stream(
@@ -930,7 +931,10 @@ pub(super) fn request_reply(
             }
             crate::debug_panel::model_token();
             thinking.borrow_mut().finish();
-            renderer.push(c);
+            let visible = suggest.drain(c);
+            if !visible.is_empty() {
+                renderer.push(&visible);
+            }
             // Drains typed keys and repaints the composer once.
             tui::poll_typeahead();
             streamed = true;
@@ -959,6 +963,10 @@ pub(super) fn request_reply(
             return Err(e);
         }
     };
+    let tail = suggest.finish();
+    if !tail.is_empty() {
+        renderer.push(&tail);
+    }
     renderer.flush();
     if streamed {
         report::assistant_end();

@@ -687,7 +687,11 @@ fn transcript_rows_range_matches_flattened_window() {
     // from the back in the bottom half, and both must agree with the flat rows.
     for start in 0..=total {
         for count in [0usize, 1, 4, total] {
-            let got: Vec<String> = t.rows_range(start, count).into_iter().cloned().collect();
+            let got: Vec<String> = t
+                .rows_range(start, count, &|_| true)
+                .into_iter()
+                .cloned()
+                .collect();
             let want: Vec<String> = flat.iter().skip(start).take(count).cloned().collect();
             assert_eq!(got, want, "start={start} count={count}");
         }
@@ -2426,4 +2430,59 @@ fn line_mode_output_is_cut_between_words() {
         "a".repeat(60)
     );
     assert_eq!(wrap_for_terminal(&link, 40), link);
+}
+
+#[test]
+fn thinking_block_groups_reasoning_without_work_prefix_and_collapses() {
+    use super::thinking_block::LineKind;
+    use crate::tui::{close_thinking_step, push_thinking_line, toggle_thinking_collapse};
+
+    push_thinking_line("WORK Now update the wind label");
+    push_thinking_line("The user wants me to show the diff");
+    close_thinking_step();
+
+    let (plain, kinds) = super::screen::with(|s| {
+        let t = &s.transcript.text;
+        (
+            t.lines
+                .iter()
+                .map(|l| super::strip_ansi(l))
+                .collect::<Vec<_>>(),
+            t.kinds.iter().copied().collect::<Vec<_>>(),
+        )
+    });
+    assert!(
+        plain
+            .iter()
+            .any(|l| l.contains('☷') && l.contains("thinking")),
+        "{plain:?}"
+    );
+    assert!(
+        plain
+            .iter()
+            .any(|l| l.contains("Now update the wind label")),
+        "{plain:?}"
+    );
+    assert!(!plain.iter().any(|l| l.contains("WORK ")), "{plain:?}");
+    assert!(matches!(kinds[0], LineKind::ThinkHeader(_)));
+    assert!(matches!(kinds[1], LineKind::ThinkBody(_)));
+    let header = plain
+        .iter()
+        .find(|l| l.contains('☷'))
+        .cloned()
+        .unwrap_or_default();
+    assert!(header.contains('▾'), "{header}");
+
+    assert!(toggle_thinking_collapse());
+    let after = super::screen::with(|s| {
+        s.transcript
+            .text
+            .lines
+            .iter()
+            .map(|l| super::strip_ansi(l))
+            .find(|l| l.contains('☷'))
+            .unwrap_or_default()
+    });
+    assert!(after.contains('▸'), "{after}");
+    assert!(after.contains("2 lines"), "{after}");
 }
