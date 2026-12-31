@@ -743,7 +743,10 @@ pub fn validate(p: &Provider) -> Result<Option<String>, String> {
     match complete(&probe, &[Msg::User("ping".into())], &[]) {
         Ok(_) => Ok(None),
         Err(e)
-            if p.protocol == Protocol::OpenAi && (e.contains("404") || e.contains("not found")) =>
+            if p.protocol == Protocol::OpenAi
+                && (e.contains("404")
+                    || e.contains("not found")
+                    || model_missing(&e.to_ascii_lowercase())) =>
         {
             if p.model != "local-model" && is_local_url(&p.base_url) {
                 let mut fallback_probe = probe;
@@ -1797,11 +1800,12 @@ fn rate_limit_reset_hint(body: &str) -> Option<String> {
 }
 
 fn model_missing(lower: &str) -> bool {
-    lower.contains("model")
-        && (lower.contains("not found")
-            || lower.contains("does not exist")
-            || lower.contains("not installed")
-            || lower.contains("no such model"))
+    lower.contains("does not know model")
+        || lower.contains("model")
+            && (lower.contains("not found")
+                || lower.contains("does not exist")
+                || lower.contains("not installed")
+                || lower.contains("no such model"))
 }
 
 pub(crate) fn context_overflow(lower: &str) -> bool {
