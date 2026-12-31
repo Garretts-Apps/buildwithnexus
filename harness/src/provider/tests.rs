@@ -321,6 +321,10 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         m.starts_with("the server failed after 3 retries — BWN_MAX_RETRIES"),
         "{m}"
     );
+    assert!(
+        busy_error(&m),
+        "fallback must recognize explained transient failures: {m}"
+    );
     let m = explained(503, r#"{"error":{"message":"Loading model"}}"#, &ollama);
     assert!(
         m.starts_with("the server is still loading tinycoder:7b after 14 retries"),
