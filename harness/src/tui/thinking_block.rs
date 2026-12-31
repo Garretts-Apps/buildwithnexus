@@ -28,6 +28,8 @@ pub(super) struct ThinkingState {
     pub blocks: Vec<ThinkingBlockMeta>,
     open: Option<u32>,
     next_id: u32,
+    // Alt+t: finished blocks stay open instead of folding to one line.
+    show_all: bool,
 }
 
 impl ThinkingState {
@@ -37,6 +39,7 @@ impl ThinkingState {
             blocks: Vec::new(),
             open: None,
             next_id: 0,
+            show_all: false,
         }
     }
 
@@ -68,17 +71,18 @@ pub(super) fn strip_work_label(s: &str) -> &str {
 
 fn thinking_header(body_lines: usize, collapsed: bool) -> String {
     let glyph = if collapsed { "▸" } else { "▾" };
+    if collapsed {
+        return dim(&format!(
+            "  {glyph} thought, {body_lines} line{}",
+            if body_lines == 1 { "" } else { "s" }
+        ));
+    }
     let tail = if body_lines == 0 {
         String::new()
-    } else if collapsed {
-        format!(
-            "  {glyph} {body_lines} line{}",
-            if body_lines == 1 { "" } else { "s" }
-        )
     } else {
-        format!("  {glyph}")
+        format!(" {glyph}")
     };
-    format!("  {} thinking{tail}", accent("☷"))
+    format!("  {} {}", accent("☷"), dim(&format!("thinking{tail}")))
 }
 
 pub fn push_thinking_line(content: &str) {
@@ -103,8 +107,23 @@ pub(super) fn push_thinking_block_line(content: &str) {
             None => {
                 let id = s.thinking.alloc_id();
                 s.thinking.open = Some(id);
-                s.transcript
-                    .push_kind(thinking_header(0, false), LineKind::ThinkHeader(id), true);
+                // The "· thinking" line a request announces itself with
+                // becomes the block's header: one line says it, not two.
+                let text = &mut s.transcript.text;
+                let announced = text.len().checked_sub(1).filter(|&i| {
+                    text.kinds[i] == LineKind::Normal
+                        && strip_ansi(&text.lines[i]).trim() == "· thinking"
+                });
+                match announced {
+                    Some(i) => {
+                        text.set_kind(i, thinking_header(0, false), LineKind::ThinkHeader(id))
+                    }
+                    None => s.transcript.push_kind(
+                        thinking_header(0, false),
+                        LineKind::ThinkHeader(id),
+                        true,
+                    ),
+                }
                 s.thinking
                     .blocks
                     .push(ThinkingBlockMeta { id, body_lines: 0 });
@@ -130,38 +149,57 @@ pub(super) fn push_thinking_block_line(content: &str) {
     });
 }
 
-pub fn close_thinking_step() {
-    screen::with(|s| s.thinking.open = None);
-}
-
-pub fn toggle_thinking_collapse() -> bool {
-    let toggled = screen::with(|s| {
-        // The newest block whose header is still in the transcript.
-        while let Some(b) = s.thinking.blocks.last() {
-            if header_index(&s.transcript.text, b.id).is_some() {
-                break;
-            }
-            let id = b.id;
-            s.thinking.blocks.pop();
-            s.thinking.collapsed.remove(&id);
-        }
-        let Some(block) = s.thinking.blocks.last() else {
-            return false;
-        };
-        let (id, body_lines) = (block.id, block.body_lines);
-        let Some(i) = header_index(&s.transcript.text, id) else {
-            return false;
-        };
-        let collapsed = if s.thinking.collapsed.remove(&id) {
-            false
-        } else {
-            s.thinking.collapsed.insert(id);
-            true
-        };
-        let header = thinking_header(body_lines, collapsed);
+fn set_header(s: &mut screen::Screen, id: u32) {
+    let Some(b) = s.thinking.blocks.iter().find(|b| b.id == id) else {
+        return;
+    };
+    let header = thinking_header(b.body_lines, s.thinking.collapsed.contains(&id));
+    if let Some(i) = header_index(&s.transcript.text, id) {
         s.transcript
             .text
             .set_kind(i, header, LineKind::ThinkHeader(id));
+    }
+}
+
+/// The step's reasoning is over: the block folds to its header, so the
+/// transcript keeps the answer and the work in view. Alt+t opens them.
+pub fn close_thinking_step() {
+    let folded = screen::with(|s| {
+        let Some(id) = s.thinking.open.take() else {
+            return false;
+        };
+        if s.thinking.show_all {
+            return false;
+        }
+        s.thinking.collapsed.insert(id);
+        set_header(s, id);
+        s.transcript.forget_painted();
+        true
+    });
+    if folded && ALT_SCREEN.load(Ordering::Relaxed) {
+        request_frame();
+    }
+}
+
+/// Alt+t: open every thinking block, or fold them all again.
+pub fn toggle_thinking_collapse() -> bool {
+    let toggled = screen::with(|s| {
+        s.thinking
+            .blocks
+            .retain(|b| header_index(&s.transcript.text, b.id).is_some());
+        if s.thinking.blocks.is_empty() {
+            return false;
+        }
+        s.thinking.show_all = !s.thinking.show_all;
+        let ids: Vec<u32> = s.thinking.blocks.iter().map(|b| b.id).collect();
+        for id in ids {
+            if s.thinking.show_all {
+                s.thinking.collapsed.remove(&id);
+            } else if s.thinking.open != Some(id) {
+                s.thinking.collapsed.insert(id);
+            }
+            set_header(s, id);
+        }
         true
     });
     if toggled {
