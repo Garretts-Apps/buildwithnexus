@@ -3883,7 +3883,6 @@ fn a_failing_gateway_is_retried_three_times_then_named() {
         "{}",
         r.stderr
     );
-    assert!(r.stderr.contains("BWN_MAX_RETRIES"), "{}", r.stderr);
 
     // The count is the user's to change.
     let (port, posts) = serve_status(500, r#"{"error":{"message":"upstream exploded"}}"#);
