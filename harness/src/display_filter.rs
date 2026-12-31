@@ -7,9 +7,12 @@ fn could_hold_suggest_partial(s: &str) -> bool {
 }
 
 fn hold_suffix_len(s: &str) -> usize {
-    (1..=s.len())
-        .rev()
-        .find(|&k| could_hold_suggest_partial(&s[s.len() - k..]))
+    s.char_indices()
+        .filter_map(|(i, _)| {
+            let suffix = &s[i..];
+            could_hold_suggest_partial(suffix).then_some(suffix.len())
+        })
+        .max()
         .unwrap_or(0)
 }
 
@@ -109,6 +112,16 @@ mod tests {
         let mut f = SuggestDisplayFilter::default();
         assert_eq!(f.drain("ok [SUGGEST:"), "ok ");
         assert_eq!(f.drain("BUILD] tail"), " tail");
+        assert_eq!(f.finish(), "");
+    }
+
+    #[test]
+    fn suggest_filter_holds_suffix_at_utf8_char_boundaries() {
+        let mut f = SuggestDisplayFilter::default();
+        let em = "\u{2014}"; // em dash (3 bytes)
+        let chunk = format!("done{em} [SUGGEST:");
+        assert_eq!(f.drain(&chunk), format!("done{em} "));
+        assert_eq!(f.drain("BUILD]"), "");
         assert_eq!(f.finish(), "");
     }
 }
