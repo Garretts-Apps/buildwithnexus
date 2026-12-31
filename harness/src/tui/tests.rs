@@ -2456,47 +2456,52 @@ fn transcript_plain() -> Vec<String> {
     })
 }
 
+// Open while the model reasons, one line once the step moves on, and Alt+t
+// opens every block or folds them again.
 #[test]
-fn thinking_block_groups_reasoning_without_work_prefix_and_collapses() {
+fn a_thinking_block_is_open_while_live_and_folds_when_the_step_ends() {
     use super::thinking_block::{push_thinking_block_line, LineKind};
     use crate::tui::{close_thinking_step, toggle_thinking_collapse};
     let _turn = thinking_fixture();
-
-    push_thinking_block_line("Now update the wind label");
-    push_thinking_block_line("The user wants me to show the diff");
-    close_thinking_step();
-
-    let plain = transcript_plain();
-    let kinds =
-        super::screen::with(|s| s.transcript.text.kinds.iter().copied().collect::<Vec<_>>());
-    assert_eq!(plain.len(), 3, "{plain:?}");
-    assert!(
-        plain[0].contains('☷') && plain[0].contains("thinking"),
-        "{plain:?}"
-    );
-    assert!(plain[0].contains('▾'), "{plain:?}");
-    assert!(plain[1].contains("Now update the wind label"), "{plain:?}");
-    assert!(matches!(kinds[0], LineKind::ThinkHeader(_)));
-    assert!(matches!(kinds[1], LineKind::ThinkBody(_)));
-
-    assert!(toggle_thinking_collapse());
-    let after = transcript_plain();
-    assert!(
-        after[0].contains('▸') && after[0].contains("2 lines"),
-        "{after:?}"
-    );
-    // Collapsed, the block takes one row; open again, three.
-    let shown = |n: usize| {
+    let shown = || {
         super::screen::with(|s| {
             let collapsed = s.thinking.collapsed.clone();
             let kinds: Vec<LineKind> = s.transcript.text.kinds.iter().copied().collect();
             let visible = move |i: usize| super::thinking_block::line_visible(kinds[i], &collapsed);
-            s.transcript.text.rows_range(0, n, &visible).len()
+            s.transcript.text.rows_range(0, 20, &visible).len()
         })
     };
-    assert_eq!(shown(10), 1);
+
+    // The request's own "· thinking" line becomes the header.
+    super::screen::with(|s| s.transcript.text.push(dim("  · thinking")));
+    push_thinking_block_line("Now update the wind label");
+    push_thinking_block_line("The user wants me to show the diff");
+    let plain = transcript_plain();
+    assert_eq!(plain.len(), 3, "{plain:?}");
+    assert!(
+        plain[0].contains('☷') && plain[0].contains('▾'),
+        "{plain:?}"
+    );
+    assert!(plain[1].contains("Now update the wind label"), "{plain:?}");
+    assert_eq!(shown(), 3);
+
+    close_thinking_step();
+    let plain = transcript_plain();
+    assert!(plain[0].contains("▸ thought, 2 lines"), "{plain:?}");
+    assert_eq!(shown(), 1);
+
+    // A second block; Alt+t opens both, and again folds both.
+    push_thinking_block_line("one more");
+    close_thinking_step();
+    assert_eq!(shown(), 2);
     assert!(toggle_thinking_collapse());
-    assert_eq!(shown(10), 3);
+    assert_eq!(shown(), 5);
+    // Opened by hand, a new block stays open when its step ends.
+    push_thinking_block_line("a third");
+    close_thinking_step();
+    assert_eq!(shown(), 7);
+    assert!(toggle_thinking_collapse());
+    assert_eq!(shown(), 3);
 }
 
 #[test]
@@ -2527,7 +2532,7 @@ fn thinking_toggle_survives_lines_dropped_from_the_front() {
     assert!(toggle_thinking_collapse());
     let plain = transcript_plain();
     assert_eq!(plain.len(), 3, "{plain:?}");
-    assert!(plain[0].contains('▸'), "{plain:?}");
+    assert!(plain[0].contains('▾'), "{plain:?}");
     assert_eq!(plain[2], "KEEP ME");
 
     // The header itself gone: nothing to toggle, nothing overwritten.

@@ -28,8 +28,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   body is in the trace.
 - **Reasoning sent as `WORK ` lines is shown as thinking.** Some models put
   their reasoning in the reply as lines starting `WORK `. The lines that open
-  a reply are now shown in a dimmed thinking block (Alt+t folds the latest),
-  and are kept out of the reply. The mode-switch tokens `[SUGGEST:BUILD]` and
+  a reply are now shown as thinking while the model reasons, fold to one dim
+  line when the step moves on (Alt+t opens them all), and are kept out of
+  the reply. The mode-switch tokens `[SUGGEST:BUILD]` and
   `[SUGGEST:PLAN]` are no longer shown.
 - **A long diff row wraps under its gutter** in a narrow terminal, keeping its
   tint and the emphasis on the changed span.
