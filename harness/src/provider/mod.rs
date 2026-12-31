@@ -635,6 +635,11 @@ fn busy_error(e: &str) -> bool {
     ]
     .iter()
     .any(|c| e.contains(c))
+        // `request` maps failures through `explain_failure` before fallback sees them.
+        || e.contains("the server failed")
+        || e.contains("rate-limited by the provider")
+        || e.contains("the server is still loading")
+        || e.contains("daily free-model limit")
 }
 
 fn with_fallback(
