@@ -90,7 +90,9 @@ fn set_focused(focused: bool) {
 mod marks;
 mod screen;
 mod thinking_block;
-pub use marks::{amend_marked, fence, line_marked, retract_from};
+pub use marks::{
+    amend_marked, fence, foldable, line_folded, line_marked, retract_from, toggle_output_fold,
+};
 pub use thinking_block::{close_thinking_step, push_thinking_line, toggle_thinking_collapse};
 
 mod notify;
@@ -938,6 +940,9 @@ fn typeahead_event(ev: Event, agent_running: bool) -> InterruptKind {
                     return raised;
                 }
                 KeyCode::Char('t') if alt && toggle_thinking_collapse() => {
+                    return raised;
+                }
+                KeyCode::Char('o') if alt && toggle_output_fold() => {
                     return raised;
                 }
                 _ => {}

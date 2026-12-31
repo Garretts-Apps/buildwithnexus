@@ -477,16 +477,18 @@ pub(super) fn repl(
             tui::line("");
             let vision = Vision::of(&provider);
             let (task, images) = extract_attachments(task.trim(), cwd, vision);
-            let r = run_mode_turn(
-                turn_mode,
-                &provider,
-                perm,
-                &task,
-                cwd,
-                images,
-                &mut transcript,
-                &sid,
-            );
+            let r = summarized(|| {
+                run_mode_turn(
+                    turn_mode,
+                    &provider,
+                    perm,
+                    &task,
+                    cwd,
+                    images,
+                    &mut transcript,
+                    &sid,
+                )
+            });
             switch_after_turn(r, &mut mode);
             tui::bell();
             continue;
@@ -964,27 +966,29 @@ pub(super) fn repl(
         );
         // Every mode reads and extends the one conversation, saved as the
         // session after each turn.
-        let r = if conversational {
-            let within = match mode {
-                Mode::Build => agent::ChatIn::Build,
-                Mode::Plan => agent::ChatIn::Plan,
-                Mode::Brainstorm => agent::ChatIn::Brainstorm,
-            };
-            agent::run_chat_turn(
-                &provider,
-                perm,
-                within,
-                cwd,
-                t,
-                std::mem::take(&mut image_data),
-                &mut transcript,
-                &sid,
-            )
-            .map(|()| None)
-        } else {
-            let images = std::mem::take(&mut image_data);
-            run_mode_turn(mode, &provider, perm, t, cwd, images, &mut transcript, &sid)
-        };
+        let r = summarized(|| {
+            if conversational {
+                let within = match mode {
+                    Mode::Build => agent::ChatIn::Build,
+                    Mode::Plan => agent::ChatIn::Plan,
+                    Mode::Brainstorm => agent::ChatIn::Brainstorm,
+                };
+                agent::run_chat_turn(
+                    &provider,
+                    perm,
+                    within,
+                    cwd,
+                    t,
+                    std::mem::take(&mut image_data),
+                    &mut transcript,
+                    &sid,
+                )
+                .map(|()| None)
+            } else {
+                let images = std::mem::take(&mut image_data);
+                run_mode_turn(mode, &provider, perm, t, cwd, images, &mut transcript, &sid)
+            }
+        });
         switch_after_turn(r, &mut mode);
         follow_reported_window(&mut provider, &transcript);
         tui::bell();
@@ -1185,6 +1189,21 @@ fn tick_background(perm: Permission, provider: &Provider, shown_active: &mut usi
         )));
     }
     *shown_active = active;
+}
+
+/// Runs a turn and closes it with what it did, in a line (nothing for a
+/// turn that only talked).
+fn summarized<T>(turn: impl FnOnce() -> T) -> T {
+    report::turn_begin();
+    let started = std::time::Instant::now();
+    let used = |u: &crate::usage::Snapshot| u.totals.prompt_tokens() + u.totals.output;
+    let before = used(&crate::usage::snapshot());
+    let r = turn();
+    let tokens = used(&crate::usage::snapshot()).saturating_sub(before);
+    if let Some(line) = report::turn_summary(started.elapsed(), tokens) {
+        tui::line(&tui::dim(&format!("  ✓ {line}")));
+    }
+    r
 }
 
 /// One turn of `turn_mode` in the session's conversation, whichever mode the

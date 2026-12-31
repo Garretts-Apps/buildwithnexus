@@ -769,7 +769,13 @@ cloud metadata address, listening ports), and asks to accept or stop.
 In a terminal it opens with a short form: the mode, the sandbox, the command
 network and every row marked `!` or `?` (up to eight rows; any left out are
 counted). `d` at the question shows every row, and the acceptance covers
-every row either way. Logs, `--json`, pipes and editors get every row. The
+every row either way. Logs, `--json`, pipes and editors get every row. When
+the check is already answered (by `--accept-posture`, or earlier for this
+session with nothing changed since), a terminal shows one line that counts
+and names the marked rows, and `/posture` shows every row at any time. A
+background run started with `/loop` or `/schedule` has no one to ask: the
+check is asked when the workflow is created, the run carries that answer,
+and no run starts before it. The
 question takes one key (`y`, `n` or `d`); anything else typed or pasted there
 is not shown and is not an answer. Setup's connection check, which sends one
 request and runs nothing, shows only where that request goes. `doctor`'s

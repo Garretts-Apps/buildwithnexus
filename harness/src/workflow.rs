@@ -1317,6 +1317,17 @@ mod tests {
             json!({"type": "result", "outcome": "success", "exit_code": 0}),
         )];
         assert_eq!(failure_reason(&ok, true), None);
+        // "failed" alone is no reason: the run's last words are.
+        let stopped = vec![
+            r#"{"type":"result","outcome":"failed","exit_code":1}"#.to_string(),
+            "[stderr] stopped at the posture check: no one to accept it".to_string(),
+        ];
+        assert_eq!(
+            failure_reason(&stopped, false).as_deref(),
+            Some("stopped at the posture check: no one to accept it")
+        );
+        let done = vec![r#"{"type":"result","outcome":"success","exit_code":0}"#.to_string()];
+        assert_eq!(failure_reason(&done, true), None);
     }
 
     #[test]

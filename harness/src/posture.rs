@@ -1664,6 +1664,29 @@ mod tests {
     }
 
     #[test]
+    fn an_answered_check_is_one_line_naming_what_is_marked() {
+        let rows = vec![
+            r("session", "mode", Level::Good, "ask"),
+            r("session", "decision log", Level::Warn, "trailers-only"),
+            r(
+                "network",
+                "cloud metadata 169.254.169.254:80",
+                Level::Warn,
+                "open",
+            ),
+        ];
+        let (level, line) = one_line(&rows);
+        assert_eq!(level, Level::Warn);
+        assert_eq!(
+            line,
+            "  access check: 2 marked ! (decision log, cloud metadata) · /posture"
+        );
+        let (level, line) = one_line(&rows[..1]);
+        assert_eq!(level, Level::Good);
+        assert!(line.contains("all 1 rows as they should be"), "{line}");
+    }
+
+    #[test]
     fn the_short_form_leads_with_mode_sandbox_and_network_then_what_is_flagged() {
         let mut rows = vec![
             r("session", "mode", Level::Good, "ask"),

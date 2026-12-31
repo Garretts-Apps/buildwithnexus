@@ -15,7 +15,48 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and before anything from the commit runs it checks that the commit is on
   `main` or is the commit of the `v<version>` tag it names.
 
+### Added
+- **A turn that did work closes with one line**: files changed, reads,
+  commands, time and tokens (`✓ 1 file changed · 2 reads · 1 command · 12s`).
+  A turn that only talked gets none.
+- **Long command output folds.** The last 12 lines are shown; up to 200
+  above them sit behind one line that Alt+o opens and folds again.
+- **`/posture`** shows every row of the access check at any time.
+- **A WSL 2 cell in CI** builds inside WSL and runs the invariant suite
+  there when the sandbox code changes, and weekly.
+
+### Changed
+- **A call says itself once.** A read names its file and carries its size
+  on the same line (`RD read weather.py · 8 lines`). An edit's header takes
+  its counts (`WR edit weather.py  +1 -1`) instead of a second line
+  with the full path. An approval prompt's legend and
+  answer go away once answered. Outside the full-screen view the lines are
+  as before.
+- **The footer names the permission mode in words** (`asks first`,
+  `edits allowed`, `read-only`, `auto-approve`). In capitals it read as a
+  second mode beside the prompt's `[BUILD]`.
+- **Shift+Tab no longer adds a line per mode switch** in the full-screen
+  view: the prompt and the banner show the mode.
+- **An access check that is already answered is one line** (by
+  `--accept-posture`, or earlier in the session with nothing changed since).
+  The question itself is unchanged.
+
 ### Fixed
+- **`/loop` and `/schedule` run.** Every background run stopped at the
+  access check with no one to answer it, and `/workflows` said only
+  `failed`. The check is now answered when the workflow is created, the run
+  inherits that answer, none starts before it, and a failed run says why.
+- **`/skills` and `/tools` no longer step across the screen.** Rows were
+  written without a carriage return and cut mid-colour.
+- **Options after a quoted task apply.** `bwn "fix the test" --model big`
+  sent `--model big` to the model as text. A task given as one quoted
+  argument now takes options after it, as `bwn run` does; an unquoted task
+  is still sent word for word, and bwn says which of its words were options
+  that did not apply.
+- **Ordinary words are tasks.** `bwn sun`, `fun`, `rub` and `runs` were
+  refused as mistypings of `run`. A lone word is now a mistyped command only
+  when two neighbouring letters are swapped (`rnu`) or it is close to a
+  command of six letters or more (`docter`).
 - **A sandbox that cannot start a command falls back, and says so.** Under
   WSL the namespace backend could pass its check and then fail every command
   with `failed to spawn: Operation not permitted`. The session now moves to

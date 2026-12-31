@@ -1,0 +1,92 @@
+name: WSL cell
+
+# The sandbox on a real WSL 2 kernel. The other cells run native Linux, where
+# the namespace backend that passes its check also starts commands; on WSL it
+# may pass the check and then fail to start one, which is the path that moves
+# the session down to Landlock (sandbox.rs, note_spawn_failure). This cell
+# builds inside WSL and runs the invariant suite there.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - harness/src/sandbox.rs
+      - harness/src/landlock.rs
+      - harness/src/tools.rs
+      - .github/workflows/wsl.yml
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: wsl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wsl:
+    name: WSL 2 (Ubuntu 24.04)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Keep LF line endings
+        shell: powershell
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: build-essential curl ca-certificates
+
+      - name: This is a WSL 2 kernel
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          uname -r
+          cat /proc/version
+          grep -qi microsoft /proc/version
+          # WSL 1 has no Linux kernel of its own: no namespaces, no Landlock.
+          uname -r | grep -qi 'microsoft-standard'
+
+      - name: Copy the source off the Windows drive and install Rust
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          rm -rf "$HOME/src"
+          mkdir -p "$HOME/src"
+          cp -r . "$HOME/src/"
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          . "$HOME/.cargo/env"
+          rustc --version
+
+      - name: Build
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          . "$HOME/.cargo/env"
+          cd "$HOME/src/harness"
+          cargo build --locked --bin buildwithnexus
+
+      - name: The backend in use
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          cd "$HOME/src/harness"
+          out="$(NEXUS_HOME="$HOME/bwn-home" ../target/debug/buildwithnexus doctor 2>&1 || true)"
+          echo "$out" | grep ' sandbox '
+
+      - name: Invariant tests
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          . "$HOME/.cargo/env"
+          cd "$HOME/src/harness"
+          cargo test --locked -- invariant_

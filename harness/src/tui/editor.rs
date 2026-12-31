@@ -1819,6 +1819,10 @@ pub(super) fn read_line_raw_prefill(
                 toggle_thinking_collapse();
                 redraw(prompt, start, &buf, cursor, &mut scroll);
             }
+            KeyCode::Char('o') if alt => {
+                toggle_output_fold();
+                redraw(prompt, start, &buf, cursor, &mut scroll);
+            }
             KeyCode::Up if alt => {
                 scroll_output(1);
                 redraw(prompt, start, &buf, cursor, &mut scroll);

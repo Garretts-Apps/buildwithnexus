@@ -2598,3 +2598,102 @@ fn browser_rows_are_one_per_item_and_clipped_by_columns() {
     let plain: Vec<String> = detail.iter().map(|r| strip_ansi(r)).collect();
     assert_eq!(&plain[3..], ["  /alpha", "  first line of alpha", "  more"]);
 }
+
+// A call's header is rewritten where it stands, and an answered prompt's
+// lines stop being shown, both found by kind after lines leave the front.
+#[test]
+fn a_marked_line_is_rewritten_and_a_fenced_run_is_taken_back() {
+    use super::marks::{amend_in, fence_in, mark_in, retract_in};
+    use super::thinking_block::{line_visible, LineKind};
+    let _turn = thinking_fixture();
+    let shown = || {
+        super::screen::with(|s| {
+            let none = std::collections::HashSet::new();
+            let t = &s.transcript.text;
+            t.lines
+                .iter()
+                .zip(t.kinds.iter())
+                .filter(|(_, k)| line_visible(**k, &none))
+                .map(|(l, _)| strip_ansi(l))
+                .collect::<Vec<_>>()
+        })
+    };
+    super::screen::with(|s| s.transcript.text.push("before".into()));
+    let head = super::screen::with(|s| mark_in(s, "  RD read a.rs"));
+    let asked = super::screen::with(fence_in);
+    super::screen::with(|s| {
+        s.transcript.text.push("  Y yes   N no".into());
+        s.transcript.text.push("  ASK y".into());
+    });
+    assert_eq!(shown().len(), 4);
+    // The oldest line leaves the front: both are still found.
+    super::screen::with(|s| s.transcript.text.drain_front(1));
+    assert!(super::screen::with(|s| retract_in(s, asked)));
+    assert_eq!(shown(), ["  RD read a.rs"]);
+    assert!(super::screen::with(|s| amend_in(
+        s,
+        head,
+        "  RD read a.rs  · 8 lines"
+    )));
+    assert_eq!(shown(), ["  RD read a.rs  · 8 lines"]);
+    // Once only, and a later line is shown as usual.
+    assert!(!super::screen::with(|s| amend_in(s, head, "again")));
+    assert!(!super::screen::with(|s| retract_in(s, asked)));
+    super::screen::with(|s| s.transcript.text.push("after".into()));
+    assert_eq!(shown().len(), 2);
+    assert!(super::screen::with(|s| s
+        .transcript
+        .text
+        .kinds
+        .iter()
+        .all(|k| matches!(k, LineKind::Normal | LineKind::Gone))));
+}
+
+#[test]
+fn the_footer_names_the_permission_mode_in_words() {
+    assert_eq!(super::permission_words("ask"), "asks first");
+    assert_eq!(super::permission_words("accept-edits"), "edits allowed");
+    assert_eq!(super::permission_words("readonly"), "read-only");
+    assert_eq!(super::permission_words("auto"), "auto-approve");
+}
+
+// A long command's earlier lines sit behind one line; Alt+o opens every
+// such run and folds them again.
+#[test]
+fn earlier_command_output_folds_behind_one_line_and_opens() {
+    use super::marks::{fold_in, toggle_out_in};
+    use super::thinking_block::line_visible;
+    let _turn = thinking_fixture();
+    let shown = || {
+        super::screen::with(|s| {
+            let t = &s.transcript.text;
+            t.lines
+                .iter()
+                .zip(t.kinds.iter())
+                .filter(|(_, k)| line_visible(**k, &s.thinking.collapsed))
+                .map(|(l, _)| strip_ansi(l))
+                .collect::<Vec<_>>()
+        })
+    };
+    super::screen::with(|s| s.thinking.out_open = false);
+    assert!(!super::screen::with(toggle_out_in), "nothing to open yet");
+    let earlier: Vec<String> = (1..=30).map(|i| format!("    line {i}")).collect();
+    super::screen::with(|s| {
+        fold_in(s, &earlier);
+        s.transcript.text.push("    last line".into());
+    });
+    assert_eq!(shown(), ["    ▸ 30 earlier lines · Alt+o", "    last line"]);
+    assert!(super::screen::with(toggle_out_in));
+    let open = shown();
+    assert_eq!(open.len(), 32, "{open:?}");
+    assert_eq!(open[0], "    ▾ 30 earlier lines");
+    assert_eq!(open[30], "    line 30");
+    // Opened by hand, the next run arrives open; folding folds both.
+    super::screen::with(|s| {
+        fold_in(s, &earlier[..1]);
+    });
+    assert_eq!(shown().len(), 34);
+    assert!(super::screen::with(toggle_out_in));
+    assert_eq!(shown().len(), 3);
+    super::screen::with(|s| s.thinking.out_open = false);
+}
