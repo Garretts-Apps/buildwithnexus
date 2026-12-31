@@ -1019,7 +1019,7 @@ impl Fail {
         match status {
             Some(c @ (401 | 403)) => Fail::KeyRejected(c),
             _ if lower.contains("key was rejected") => Fail::KeyRejected(401),
-            Some(404) => Fail::ModelMissing,
+            Some(404) | None if lower.contains("does not know model") => Fail::ModelMissing,
             Some(_)
                 if lower.contains("model")
                     && (lower.contains("not found") || lower.contains("does not exist")) =>
