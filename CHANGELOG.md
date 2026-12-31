@@ -16,6 +16,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `main` or is the commit of the `v<version>` tag it names.
 
 ### Fixed
+- **A sandbox that cannot start a command falls back, and says so.** Under
+  WSL the namespace backend could pass its check and then fail every command
+  with `failed to spawn: Operation not permitted`. The session now moves to
+  Landlock and seccomp alone and tries the command again; if that cannot
+  start either, no backend is left, so `auto` asks before running unconfined
+  and `require` refuses.
+- **A rate limit is one line.** A 429 no longer prints the provider's quota
+  text under the advice, and a provider's daily free-model limit is named as
+  that. Other errors still show the server's own message. The whole response
+  body is in the trace.
+- **Reasoning sent as `WORK ` lines is shown as thinking.** Some models put
+  their reasoning in the reply as lines starting `WORK `. The lines that open
+  a reply are now shown in a dimmed thinking block (Alt+t folds the latest),
+  and are kept out of the reply. The mode-switch tokens `[SUGGEST:BUILD]` and
+  `[SUGGEST:PLAN]` are no longer shown.
+- **A long diff row wraps under its gutter** in a narrow terminal, keeping its
+  tint and the emphasis on the changed span.
 - **The npm launcher no longer replaces other installs of `bwn`.** Handing
   the verified binary off to `~/.local/bin` (`%LOCALAPPDATA%\Programs\bwn`
   on Windows) rewrote any `bwn` or `buildwithnexus` on PATH whose name or

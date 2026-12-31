@@ -3878,11 +3878,8 @@ fn a_failing_gateway_is_retried_three_times_then_named() {
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
     assert_eq!(posts.load(Ordering::SeqCst), 4, "one try and three retries");
     assert_eq!(r.code, Some(1), "stderr: {}", r.stderr);
-    assert!(
-        r.stderr.contains("the server failed") && r.stderr.contains("BWN_MAX_RETRIES"),
-        "{}",
-        r.stderr
-    );
+    assert!(r.stderr.contains("upstream exploded"), "{}", r.stderr);
+    assert!(r.stderr.contains("BWN_MAX_RETRIES"), "{}", r.stderr);
 
     // The count is the user's to change.
     let (port, posts) = serve_status(500, r#"{"error":{"message":"upstream exploded"}}"#);
@@ -3930,6 +3927,11 @@ fn a_rejected_key_is_not_retried_and_points_at_login() {
         r.stderr.contains(
             "CUSTOM_API_KEY (from your environment) was rejected (HTTP 401). Check or unset it; `buildwithnexus login` only changes the stored key, which this variable overrides."
         ) && !r.stderr.contains("/login") && !r.stderr.contains("replaces it"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("HTTP 401: invalid api key"),
         "{}",
         r.stderr
     );

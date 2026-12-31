@@ -46,7 +46,7 @@ fn ctx<'a>(model: &'a str, has_key: bool, ollama: bool) -> FailureContext<'a> {
 }
 
 fn explained(code: u16, body: &str, c: &FailureContext) -> String {
-    status_advice(code, body, c)
+    explained_status(code, body, c)
 }
 
 #[test]
@@ -253,6 +253,7 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         m.starts_with("the API key was rejected by the provider — /login to replace it"),
         "{m}"
     );
+    assert!(m.ends_with("HTTP 401: invalid api key"), "{m}");
     assert!(explained(401, "{}", &ctx("m", false, false)).contains("wants an API key"));
 
     let ollama = ctx("tinycoder:7b", false, true);
@@ -321,6 +322,7 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         m.starts_with("the server failed after 3 retries — BWN_MAX_RETRIES"),
         "{m}"
     );
+    assert!(m.ends_with("HTTP 500: upstream exploded"), "{m}");
     assert!(
         busy_error(&m),
         "fallback must recognize explained transient failures: {m}"
@@ -349,8 +351,26 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         ollama_ctx: std::sync::OnceLock::new(),
         auth: Default::default(),
     };
+    assert!(!m.contains("HTTP 429"), "a rate limit is one line: {m}");
     let m = explain_failure(&p, "server error: free-models-per-day limit".into());
     assert!(m.contains("free-model"), "{m}");
+    let m = explain_failure(&p, "server error: Rate limit exceeded".into());
+    assert!(m.starts_with("rate-limited by the provider"), "{m}");
+    // A word that only contains "rate" or "limit" is not a rate limit, and
+    // an error with no advice keeps the server's words.
+    for e in [
+        "server error: failed to generate a completion",
+        "server error: context length limit exceeded",
+    ] {
+        assert_eq!(explain_failure(&p, e.into()), e);
+    }
+    // Any other refusal still shows what the server said.
+    let m = explained(
+        400,
+        r#"{"error":{"message":"tools[3].name is too long"}}"#,
+        &hosted,
+    );
+    assert!(m.ends_with("HTTP 400: tools[3].name is too long"), "{m}");
 }
 
 #[test]

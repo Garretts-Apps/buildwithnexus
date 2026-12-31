@@ -1586,8 +1586,11 @@ struct FailureContext<'a> {
     in_session: bool,
 }
 
-/// A failed request in the person's terms: one short line in the transcript.
-/// Full upstream bodies are kept in the trace for `/trace` and the debug panel.
+/// A failed request in the person's terms: what happened and what to do on
+/// the first line, the status and the server's own message, cut short, on
+/// the second. A rate limit has no second line: the first says it all and
+/// the server's text is a quota dump. The whole body goes to the trace.
+/// Errors that are not an HTTP status pass through unchanged.
 fn explain_failure(p: &Provider, e: String) -> String {
     let ctx = FailureContext {
         model: &p.model,
@@ -1606,54 +1609,69 @@ fn explain_failure(p: &Provider, e: String) -> String {
             return read_timeout_msg(&p.base_url);
         }
         if let Some(detail) = e.strip_prefix("server error: ") {
-            log_upstream_error(None, detail, &e);
-            return stream_failure_advice(detail, &ctx);
+            log_upstream_error(None, detail);
+            if let Some(advice) = stream_failure_advice(detail, &ctx) {
+                return advice;
+            }
         }
         return e;
     };
     if (300..400).contains(&code) {
         return e;
     }
-    log_upstream_error(Some(code), body, &e);
+    log_upstream_error(Some(code), body);
     match agent().proxy_route(&p.base_url) {
         Some(r) => match proxy_status(code, body, &r, &p.base_url) {
             Some(own) => own,
             None => format!(
-                "{} (sent through the proxy in {} ({}))",
-                status_advice(code, body, &ctx),
+                "{}\n  sent through the proxy in {} ({})",
+                explained_status(code, body, &ctx),
                 r.var,
                 r.shown
             ),
         },
-        None => status_advice(code, body, &ctx),
+        None => explained_status(code, body, &ctx),
     }
 }
 
-fn log_upstream_error(code: Option<u16>, body: &str, raw: &str) {
+// The advice, and under it the server's own words where they add something.
+fn explained_status(code: u16, body: &str, ctx: &FailureContext) -> String {
+    let advice = status_advice(code, body, ctx);
+    if code == 429 {
+        return advice;
+    }
+    format!("{advice}\n  HTTP {code}: {}", server_message(body))
+}
+
+fn log_upstream_error(code: Option<u16>, body: &str) {
     crate::trace::record(
         "provider_error",
         code.map_or_else(|| "provider error".into(), |c| format!("HTTP {c}")),
-        serde_json::json!({
-            "body": body,
-            "raw": raw,
-        }),
+        serde_json::json!({ "body": redact(body) }),
     );
     if crate::debug_panel::armed() {
-        crate::debug_panel::note_upstream_error(code, &server_message(body), raw);
+        crate::debug_panel::note_upstream_error(code, &server_message(body));
     }
 }
 
-fn stream_failure_advice(detail: &str, ctx: &FailureContext) -> String {
-    let synthetic = serde_json::json!({ "error": { "message": detail } });
-    let body = synthetic.to_string();
-    if detail.to_ascii_lowercase().contains("rate") || detail.to_ascii_lowercase().contains("limit")
-    {
-        if let Some(msg) = daily_free_model_limit_advice(&body) {
-            return msg;
-        }
-        return status_advice(429, &body, ctx);
+// A failure the server reported inside a stream, which carries no status. A
+// rate limit gets the same advice as a 429; anything else is left as it is.
+fn stream_failure_advice(detail: &str, ctx: &FailureContext) -> Option<String> {
+    let body = serde_json::json!({ "error": { "message": detail } }).to_string();
+    if let Some(msg) = daily_free_model_limit_advice(&body) {
+        return Some(msg);
     }
-    detail.chars().take(200).collect()
+    let lower = detail.to_ascii_lowercase();
+    [
+        "rate limit",
+        "rate-limit",
+        "rate_limit",
+        "ratelimit",
+        "too many requests",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+    .then(|| status_advice(429, &body, ctx))
 }
 
 // A status the proxy answered itself: 407, or a bare refusal with no body

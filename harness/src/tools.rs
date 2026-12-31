@@ -6130,24 +6130,26 @@ fn run_shell_command_keeping(
     head_keep: usize,
     tail_keep: usize,
 ) -> Result<CommandCapture, String> {
-    let ShellCommand { command, sandboxed } = shell_command(cmd, cwd)?;
-    match run_with_timeout_keeping(command, None, timeout, head_keep, tail_keep) {
-        Ok(cap) => Ok(cap),
-        Err(e) if sandboxed && crate::sandbox::is_command_spawn_denied(&e) => {
-            if crate::sandbox::mode() == crate::sandbox::Mode::Require {
-                return Err(crate::sandbox::spawn_failure_refused(&e));
+    // A sandbox that cannot start the command is moved down one backend
+    // (sandbox.rs) and the command tried again: at most twice, to Landlock
+    // alone and then to no backend, where `shell_command` refuses or, once
+    // the user has allowed unconfined running, runs it plain.
+    let mut tries = 0;
+    loop {
+        let ShellCommand { command, sandboxed } = shell_command(cmd, cwd)?;
+        match run_with_timeout_keeping(command, None, timeout, head_keep, tail_keep) {
+            Err(e) if sandboxed && tries < 2 && crate::sandbox::is_command_spawn_denied(&e) => {
+                tries += 1;
+                if let Some(notice) = crate::sandbox::note_spawn_failure(&e) {
+                    if crate::report::is_json() {
+                        eprintln!("{}", notice.trim_start());
+                    } else {
+                        crate::tui::line(&crate::tui::dim(&notice));
+                    }
+                }
             }
-            crate::sandbox::disable_after_spawn_failure(&e);
-            if !crate::report::is_json() {
-                crate::tui::line(&crate::tui::dim(&crate::sandbox::spawn_failure_notice(&e)));
-            }
-            let retry = shell_command(cmd, cwd)?;
-            if retry.sandboxed {
-                return Err(crate::sandbox::spawn_failure_refused(&e));
-            }
-            run_with_timeout_keeping(retry.command, None, timeout, head_keep, tail_keep)
+            other => return other,
         }
-        Err(e) => Err(e),
     }
 }
 

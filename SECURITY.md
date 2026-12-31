@@ -615,7 +615,10 @@ backend, a user and mount namespace with Landlock and seccomp inside, where
 the kernel allows unprivileged user namespaces (Ubuntu 24.04's AppArmor
 restriction and `kernel.unprivileged_userns_clone=0` block them); and
 Landlock and seccomp alone. WSL skips bubblewrap and starts at the namespace
-backend. `sandbox-exec` (Seatbelt) on macOS. Windows has none: commands there are refused until you allow them to
+backend. If the namespace backend passes its check but then cannot start a
+command (WSL can refuse the mount setup for a workspace), the session moves to
+Landlock and seccomp alone and says so; if that cannot start a command either,
+no backend is left and the rule for no backend applies. `sandbox-exec` (Seatbelt) on macOS. Windows has none: commands there are refused until you allow them to
 run unconfined for the session, and the posture check and `doctor` say so.
 
 After that, wherever no backend confines commands (Windows, or a machine with

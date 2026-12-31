@@ -678,20 +678,17 @@ pub fn note_retry() {
     bump();
 }
 
-/// Full upstream provider error text for the debug panel only (not the transcript).
-pub fn note_upstream_error(code: Option<u16>, summary: &str, raw: &str) {
+/// A provider error, as one event line. The full body is in the trace.
+pub fn note_upstream_error(code: Option<u16>, summary: &str) {
     if !armed() {
         return;
     }
     let title = match code {
-        Some(c) => format!("HTTP {c}: {summary}"),
-        None => summary.to_string(),
+        Some(c) => format!("upstream HTTP {c}: {summary}"),
+        None => format!("upstream: {summary}"),
     };
-    push_event(
-        &mut store().view,
-        &format!("upstream {} chars", raw.len().min(9_999)),
-    );
-    let _ = title;
+    let title: String = title.chars().take(120).collect();
+    push_event(&mut store().view, &title);
     bump();
 }
 
