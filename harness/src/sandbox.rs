@@ -464,6 +464,17 @@ fn state_after_failure(in_use: Option<Backend>, landlock_works: bool) -> u8 {
     }
 }
 
+fn landlock_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::landlock::available().is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The usable backend, if any. Probed once; `bwrap` that is installed but
 /// cannot create namespaces (unprivileged user namespaces disabled) counts as
 /// unavailable, so `auto` falls back and `require` refuses.
@@ -599,7 +610,7 @@ pub fn is_command_spawn_denied(err: &str) -> bool {
 /// changed nothing (another thread already recorded it).
 pub fn note_spawn_failure(reason: &str) -> Option<String> {
     let was = backend();
-    let next = state_after_failure(was, crate::landlock::available().is_ok());
+    let next = state_after_failure(was, landlock_available());
     let before = SPAWN_STATE.fetch_max(next, Ordering::Relaxed);
     if before >= next {
         return None;
