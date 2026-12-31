@@ -549,7 +549,7 @@ fn detect_linux() -> Result<Backend, String> {
         probe_external("bwrap", bwrap_probe_args(), Backend::Bwrap)
     };
     match bwrap {
-        Ok(b) => verify_backend_spawn(b).map(|()| b),
+        Ok(b) => confirm_backend_spawn(b).map(|()| b),
         Err(bwrap_err) => match crate::landlock::available() {
             Ok(()) => {
                 let mut candidates = Vec::new();
@@ -567,7 +567,7 @@ fn detect_linux() -> Result<Backend, String> {
                     candidates.push(Backend::Landlock);
                 }
                 for b in candidates {
-                    if verify_backend_spawn(b).is_ok() {
+                    if confirm_backend_spawn(b).is_ok() {
                         return Ok(b);
                     }
                 }
@@ -578,6 +578,16 @@ fn detect_linux() -> Result<Backend, String> {
             Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
         },
     }
+}
+
+/// Production-shaped spawn check when sandboxing may run; skipped when the
+/// session is `off` so startup stays light (for example forbidden bench runs).
+#[cfg(target_os = "linux")]
+fn confirm_backend_spawn(backend: Backend) -> Result<(), String> {
+    if mode() == Mode::Off {
+        return Ok(());
+    }
+    verify_backend_spawn(backend)
 }
 
 /// Run `true` through the sandbox launcher the same way shell commands do
