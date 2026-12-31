@@ -946,10 +946,8 @@ fn typeahead_event(ev: Event, agent_running: bool) -> InterruptKind {
                     render_footer();
                     return raised;
                 }
-                KeyCode::Char('t') if alt => {
-                    if toggle_thinking_collapse() {
-                        return raised;
-                    }
+                KeyCode::Char('t') if alt && toggle_thinking_collapse() => {
+                    return raised;
                 }
                 _ => {}
             }
