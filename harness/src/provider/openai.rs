@@ -429,7 +429,7 @@ pub(super) fn strip_think(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    strip_work_lines(&out)
+    strip_work_lines(&out).trim().to_string()
 }
 
 pub(super) const STREAM_TRUNCATED: &str = "stream ended before completion";
