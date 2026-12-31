@@ -1806,6 +1806,11 @@ pub(super) fn read_line_raw_prefill(
                 scroll_page_down();
                 redraw(prompt, start, &buf, cursor, &mut scroll);
             }
+            // The same fold key as while the agent works (`typeahead_event`).
+            KeyCode::Char('t') if alt => {
+                toggle_thinking_collapse();
+                redraw(prompt, start, &buf, cursor, &mut scroll);
+            }
             KeyCode::Up if alt => {
                 scroll_output(1);
                 redraw(prompt, start, &buf, cursor, &mut scroll);

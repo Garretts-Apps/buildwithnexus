@@ -436,15 +436,60 @@ fn probe() -> &'static Result<Backend, String> {
     PROBE.get_or_init(detect)
 }
 
+// What a failed start of a sandboxed command has cost this session. The
+// probe can pass where a real command cannot start: under WSL a user and
+// mount namespace often opens at `/` and is refused once the workspace is
+// set up. One failure moves the namespace backend down to Landlock alone,
+// which needs no namespace; a failure of anything else leaves no backend,
+// and then the ordinary no-backend rules apply (`auto` asks before running
+// unconfined, `require` refuses). It only ever goes down.
+const SPAWN_OK: u8 = 0;
+const SPAWN_LANDLOCK_ONLY: u8 = 1;
+const SPAWN_NONE: u8 = 2;
+static SPAWN_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(SPAWN_OK);
+
+fn backend_after(probed: Option<Backend>, state: u8) -> Option<Backend> {
+    match state {
+        SPAWN_OK => probed,
+        SPAWN_LANDLOCK_ONLY => Some(Backend::Landlock),
+        _ => None,
+    }
+}
+
+// The state after the backend in use failed to start a command.
+fn state_after_failure(in_use: Option<Backend>, landlock_works: bool) -> u8 {
+    match in_use {
+        Some(Backend::Userns) if landlock_works => SPAWN_LANDLOCK_ONLY,
+        _ => SPAWN_NONE,
+    }
+}
+
+fn landlock_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::landlock::available().is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The usable backend, if any. Probed once; `bwrap` that is installed but
 /// cannot create namespaces (unprivileged user namespaces disabled) counts as
 /// unavailable, so `auto` falls back and `require` refuses.
 pub fn backend() -> Option<Backend> {
-    probe().as_ref().ok().copied()
+    backend_after(
+        probe().as_ref().ok().copied(),
+        SPAWN_STATE.load(Ordering::Relaxed),
+    )
 }
 
-/// Why no backend is usable (None when one is).
+/// Why no backend is usable, when none is.
 pub fn backend_error() -> Option<&'static str> {
+    if SPAWN_STATE.load(Ordering::Relaxed) == SPAWN_NONE {
+        return Some("a sandboxed command could not be started here");
+    }
     probe().as_ref().err().map(String::as_str)
 }
 
@@ -544,12 +589,65 @@ fn detect_linux() -> Result<Backend, String> {
         Ok(b) => Ok(b),
         Err(bwrap_err) => match crate::landlock::available() {
             // Without bubblewrap, bwn's own mount namespace closes the gaps
-            // Landlock alone leaves, where user namespaces are allowed.
+            // Landlock alone leaves, where user namespaces are allowed. If
+            // it then cannot start a command, `note_spawn_failure` moves
+            // the session to Landlock alone.
             Ok(()) if crate::userns::available().is_ok() => Ok(Backend::Userns),
             Ok(()) => Ok(Backend::Landlock),
             Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
         },
     }
+}
+
+/// A sandboxed child could not be started (`EPERM` from namespace setup, etc.).
+pub fn is_command_spawn_denied(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    l.contains("failed to spawn") && (l.contains("operation not permitted") || l.contains("eperm"))
+}
+
+/// The backend in use could not start a command: move the session to the
+/// next one down, and say what it now runs with. None when this failure
+/// changed nothing (another thread already recorded it).
+pub fn note_spawn_failure(reason: &str) -> Option<String> {
+    let was = backend();
+    let next = state_after_failure(was, landlock_available());
+    let before = SPAWN_STATE.fetch_max(next, Ordering::Relaxed);
+    if before >= next {
+        return None;
+    }
+    crate::trace::record(
+        "sandbox",
+        "a sandboxed command could not be started",
+        serde_json::json!({ "reason": reason, "backend": was.map(Backend::label) }),
+    );
+    Some(spawn_failure_notice(reason, backend()))
+}
+
+// One line for the transcript: what failed and what the session runs with.
+fn spawn_failure_notice(reason: &str, now: Option<Backend>) -> String {
+    let why = spawn_failure_reason(reason);
+    match now {
+        Some(b) => format!(
+            "  sandbox: could not start a sandboxed command ({why}) — commands now run under {} for this session, without the mount namespace",
+            b.label()
+        ),
+        None => format!(
+            "  sandbox: could not start a sandboxed command ({why}) — no sandbox works here now; commands are refused until you allow them to run unconfined for this session, or restart with --sandbox off"
+        ),
+    }
+}
+
+fn spawn_failure_reason(reason: &str) -> String {
+    if crate::tools::is_wsl() {
+        return "WSL refused the sandbox setup".to_string();
+    }
+    if reason
+        .to_ascii_lowercase()
+        .contains("operation not permitted")
+    {
+        return "operation not permitted".to_string();
+    }
+    reason.chars().take(120).collect()
 }
 
 // ── argv / profile construction (pure, unit-tested) ───────────────────────────
@@ -3013,5 +3111,60 @@ print("unix", kind(socket.AF_UNIX, socket.SOCK_STREAM))
         assert!(to_proxy.status.success(), "{to_proxy:?}");
         let to_other = run(format!("nc -z -G 2 127.0.0.1 {op}"));
         assert!(!to_other.status.success(), "{to_other:?}");
+    }
+
+    #[test]
+    fn sandbox_command_spawn_denied_recognizes_eperm() {
+        assert!(is_command_spawn_denied(
+            "failed to spawn: Operation not permitted (os error 1)"
+        ));
+        assert!(!is_command_spawn_denied("command timed out after 120s"));
+    }
+
+    #[test]
+    fn a_failed_start_moves_down_one_backend_and_never_up() {
+        // The namespace backend falls to Landlock alone where that works.
+        let s = state_after_failure(Some(Backend::Userns), true);
+        assert_eq!(
+            backend_after(Some(Backend::Userns), s),
+            Some(Backend::Landlock)
+        );
+        // Anything else, or no Landlock, leaves no backend: the no-backend
+        // rules then decide (auto asks, require refuses).
+        for (in_use, landlock) in [
+            (Some(Backend::Userns), false),
+            (Some(Backend::Landlock), true),
+            (Some(Backend::Bwrap), true),
+            (None, true),
+        ] {
+            let s = state_after_failure(in_use, landlock);
+            assert_eq!(backend_after(in_use, s), None, "{in_use:?}");
+            assert_eq!(
+                decide(Mode::Auto, backend_after(in_use, s)),
+                Decision::NeedsException
+            );
+            assert_eq!(
+                decide(Mode::Require, backend_after(in_use, s)),
+                Decision::Refused
+            );
+        }
+        assert_eq!(
+            backend_after(Some(Backend::Bwrap), SPAWN_OK),
+            Some(Backend::Bwrap)
+        );
+    }
+
+    #[test]
+    fn the_spawn_failure_notice_says_what_the_session_runs_with() {
+        let n = spawn_failure_notice(
+            "Operation not permitted (os error 1)",
+            Some(Backend::Landlock),
+        );
+        assert!(n.contains("landlock+seccomp"), "{n}");
+        let n = spawn_failure_notice("Operation not permitted (os error 1)", None);
+        assert!(
+            n.contains("refused until you allow") && n.contains("--sandbox off"),
+            "{n}"
+        );
     }
 }

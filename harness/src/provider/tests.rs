@@ -46,11 +46,7 @@ fn ctx<'a>(model: &'a str, has_key: bool, ollama: bool) -> FailureContext<'a> {
 }
 
 fn explained(code: u16, body: &str, c: &FailureContext) -> String {
-    format!(
-        "{}\n  HTTP {code}: {}",
-        status_advice(code, body, c),
-        server_message(body)
-    )
+    explained_status(code, body, c)
 }
 
 #[test]
@@ -327,6 +323,10 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         "{m}"
     );
     assert!(m.ends_with("HTTP 500: upstream exploded"), "{m}");
+    assert!(
+        busy_error(&m),
+        "fallback must recognize explained transient failures: {m}"
+    );
     let m = explained(503, r#"{"error":{"message":"Loading model"}}"#, &ollama);
     assert!(
         m.starts_with("the server is still loading tinycoder:7b after 14 retries"),
@@ -335,6 +335,42 @@ fn statuses_map_to_what_happened_and_what_to_do() {
     assert!(
         explained(429, "{}", &hosted).starts_with("rate-limited by the provider after 3 retries")
     );
+    let or_body = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day","metadata":{"resets_at":"2026-01-01T00:00:00Z"}}}"#;
+    let m = explained(429, or_body, &hosted);
+    assert!(m.contains("daily free-model limit"), "{m}");
+    assert!(m.contains("resets"), "{m}");
+    let p = Provider {
+        protocol: Protocol::OpenAi,
+        base_url: "https://openrouter.ai/api/v1".into(),
+        api_key: Some("k".into()),
+        model: "meta-llama/llama-3.3-70b-instruct:free".into(),
+        context_tokens: 8_192,
+        temperature: None,
+        max_tokens: None,
+        effort: Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    assert!(!m.contains("HTTP 429"), "a rate limit is one line: {m}");
+    let m = explain_failure(&p, "server error: free-models-per-day limit".into());
+    assert!(m.contains("free-model"), "{m}");
+    let m = explain_failure(&p, "server error: Rate limit exceeded".into());
+    assert!(m.starts_with("rate-limited by the provider"), "{m}");
+    // A word that only contains "rate" or "limit" is not a rate limit, and
+    // an error with no advice keeps the server's words.
+    for e in [
+        "server error: failed to generate a completion",
+        "server error: context length limit exceeded",
+    ] {
+        assert_eq!(explain_failure(&p, e.into()), e);
+    }
+    // Any other refusal still shows what the server said.
+    let m = explained(
+        400,
+        r#"{"error":{"message":"tools[3].name is too long"}}"#,
+        &hosted,
+    );
+    assert!(m.ends_with("HTTP 400: tools[3].name is too long"), "{m}");
 }
 
 #[test]
