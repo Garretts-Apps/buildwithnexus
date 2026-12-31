@@ -2055,6 +2055,7 @@ use anthropic::*;
 use borrowed::*;
 use ollama::*;
 pub use ollama::{ollama_ctx, startup_problem};
+pub(crate) use openai::WORK_LINE_PREFIX;
 use openai::*;
 use wire::*;
 

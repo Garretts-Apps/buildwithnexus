@@ -87,7 +87,14 @@ pub fn assistant(text: &str) {
         return;
     }
     match mode() {
-        Mode::Human => tui::line(&tui::render_md(text)),
+        // The mode-switch tokens are for bwn, not the reader. A program
+        // reading the JSON events still gets the reply as the model wrote it.
+        Mode::Human => {
+            let shown = crate::display_filter::strip_suggest_tokens(text);
+            if !shown.trim().is_empty() {
+                tui::line(&tui::render_md(&shown));
+            }
+        }
         Mode::Json => emit(json!({"type": "assistant", "text": text})),
     }
 }
@@ -587,10 +594,55 @@ fn char_emphasis(old: &str, new: &str) -> Option<((usize, usize), (usize, usize)
 
 // ── painting ─────────────────────────────────────────────────────────────────
 
+// Cuts one row's text into pieces of at most `max_cols` columns, between
+// words where it can. The pieces joined give the text back unchanged.
+fn wrap_diff_text(text: &str, max_cols: usize) -> Vec<String> {
+    if max_cols == 0 || text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let w = tui::str_width(word);
+        if cur_w + w > max_cols && !cur.is_empty() {
+            lines.push(cur);
+            cur = String::new();
+            cur_w = 0;
+        }
+        if w > max_cols && cur.is_empty() {
+            let mut i = 0;
+            while i < word.len() {
+                let mut end = (i + max_cols).min(word.len());
+                while end > i && !word.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end == i {
+                    end = word[i..]
+                        .chars()
+                        .next()
+                        .map(|c| i + c.len_utf8())
+                        .unwrap_or(word.len());
+                }
+                lines.push(word[i..end].to_string());
+                i = end;
+            }
+            continue;
+        }
+        cur.push_str(word);
+        cur_w += w;
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
 // Paint structured rows into the final block: dual line-number gutter,
 // background-tinted add/del rows padded to the terminal edge, word-level
-// emphasis spans, dim context, centered gap markers.
-fn paint_diff_rows(rows: &[DiffRow]) -> String {
+// emphasis spans, dim context, centered gap markers. A row wider than the
+// terminal continues on rows of its own under an empty gutter.
+fn paint_diff_rows_with_width(rows: &[DiffRow], width: usize) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -600,36 +652,44 @@ fn paint_diff_rows(rows: &[DiffRow]) -> String {
         .max()
         .unwrap_or(0);
     let w = max_no.max(1).to_string().len();
-    let width = tui::term_width();
     // "  {old:>w} {new:>w} │ " before content.
-    let gutter_cols = 2 + w + 1 + w + 3;
-    let content_cols = width.saturating_sub(gutter_cols).max(8);
+    let blank_no = " ".repeat(w);
+    let cont_gutter = format!(
+        "  {} {} {}",
+        tui::dim(&blank_no),
+        tui::dim(&blank_no),
+        tui::dim("│ ")
+    );
 
     let fmt_no = |n: Option<usize>| match n {
         Some(n) => format!("{n:>w$}"),
         None => " ".repeat(w),
     };
-    let mut out = Vec::with_capacity(rows.len());
+    let mut out = Vec::new();
     for r in rows {
         match r.kind {
             DiffRowKind::Gap => {
                 out.push(tui::dim(&format!("  {:>pad$}", r.text, pad = w * 2 + 2)));
             }
             DiffRowKind::Ctx => {
-                out.push(format!(
+                let prefix = format!(
                     "  {} {} {}",
                     tui::dim(&fmt_no(r.old_no)),
                     tui::dim(&fmt_no(r.new_no)),
-                    tui::dim(&format!("│   {}", r.text)),
-                ));
+                    tui::dim("│   "),
+                );
+                let inner_cols = width.saturating_sub(tui::str_width(&tui::strip_ansi(&prefix)));
+                for (i, seg) in wrap_diff_text(&r.text, inner_cols).into_iter().enumerate() {
+                    if i == 0 {
+                        out.push(format!("{prefix}{}", tui::dim(&seg)));
+                    } else {
+                        out.push(format!("{cont_gutter}  {}", tui::dim(&seg)));
+                    }
+                }
             }
             DiffRowKind::Del | DiffRowKind::Add => {
                 let is_del = r.kind == DiffRowKind::Del;
                 let sign = if is_del { "- " } else { "+ " };
-                let pad_len = content_cols
-                    .saturating_sub(2 + tui::str_width(&r.text))
-                    .min(width);
-                let pad = " ".repeat(pad_len);
                 let span: fn(&str) -> String = if is_del {
                     tui::diff_del_span
                 } else {
@@ -640,25 +700,67 @@ fn paint_diff_rows(rows: &[DiffRow]) -> String {
                 } else {
                     tui::diff_add_emph_span
                 };
-                let body = match r.emph {
-                    Some((s, e)) if s < e && e <= r.text.len() => format!(
-                        "{}{}{}",
-                        span(&format!("{sign}{}", &r.text[..s])),
-                        emph_span(&r.text[s..e]),
-                        span(&format!("{}{pad}", &r.text[e..]))
-                    ),
-                    _ => span(&format!("{sign}{}{pad}", r.text)),
-                };
-                out.push(format!(
-                    "  {} {} {}{body}",
+                let head = format!(
+                    "  {} {} {}",
                     tui::dim(&fmt_no(r.old_no)),
                     tui::dim(&fmt_no(r.new_no)),
                     tui::dim("│ "),
-                ));
+                );
+                let head_cols = tui::str_width(&tui::strip_ansi(&head));
+                // Two columns less than the room after the gutter, so a
+                // continuation row can sit two columns in.
+                let inner_cols = width.saturating_sub(head_cols + 2).max(8);
+                let whole = format!("{sign}{}", r.text);
+                let emph = match r.emph {
+                    Some((s, e)) if s < e && e <= r.text.len() => {
+                        Some((s + sign.len(), e + sign.len()))
+                    }
+                    _ => None,
+                };
+                let mut at = 0usize; // byte offset of this piece in `whole`
+                for (i, part) in wrap_diff_text(&whole, inner_cols).into_iter().enumerate() {
+                    let part_at = at;
+                    at += part.len();
+                    // A continuation row drops the spaces it was cut at.
+                    let shown = if i == 0 {
+                        part.as_str()
+                    } else {
+                        part.trim_start()
+                    };
+                    let shown_at = part_at + (part.len() - shown.len());
+                    let indent = if i == 0 { 0 } else { 2 };
+                    let pad = " "
+                        .repeat(width.saturating_sub(head_cols + indent + tui::str_width(shown)));
+                    // The part of the emphasis span that falls in this piece.
+                    let local = emph.and_then(|(s, e)| {
+                        let s = s.max(shown_at).min(shown_at + shown.len()) - shown_at;
+                        let e = e.max(shown_at).min(shown_at + shown.len()) - shown_at;
+                        (s < e && shown.is_char_boundary(s) && shown.is_char_boundary(e))
+                            .then_some((s, e))
+                    });
+                    let body = match local {
+                        Some((s, e)) => format!(
+                            "{}{}{}",
+                            span(&shown[..s]),
+                            emph_span(&shown[s..e]),
+                            span(&format!("{}{pad}", &shown[e..]))
+                        ),
+                        None => span(&format!("{shown}{pad}")),
+                    };
+                    if i == 0 {
+                        out.push(format!("{head}{body}"));
+                    } else {
+                        out.push(format!("{cont_gutter}  {body}"));
+                    }
+                }
             }
         }
     }
     out.join("\n")
+}
+
+fn paint_diff_rows(rows: &[DiffRow]) -> String {
+    paint_diff_rows_with_width(rows, tui::term_width())
 }
 
 // Line-level diff ops: ('=', l) kept, ('-', l) removed, ('+', l) added. The
@@ -1157,6 +1259,61 @@ mod tests {
             assert!("héllo wörld".is_char_boundary(ee));
         }
         assert!(char_emphasis("", "").is_none());
+    }
+
+    #[test]
+    fn paint_diff_rows_wraps_at_narrow_width_without_losing_gutter() {
+        let old = "let wind_speed_unit = \"km/h\";\n";
+        let new = "let wind_label = \"kmh\";\nlet wind_speed_unit = \"km/h\";\n";
+        let (rows, _, _) = diff_rows(old, new);
+        let painted = paint_diff_rows_with_width(&rows, 59);
+        let plain = tui::strip_ansi(&painted);
+        assert!(plain.contains("wind_speed_unit"), "{plain}");
+        for line in plain.lines() {
+            assert!(
+                line.is_empty() || tui::str_width(line) <= 59,
+                "too wide: {line:?}"
+            );
+            if line.contains("wind_") && line.contains('│') {
+                assert!(line.starts_with("  "), "gutter lost: {line:?}");
+            }
+        }
+        let cont = plain
+            .lines()
+            .filter(|l| l.contains('│') && l.contains("wind_"))
+            .collect::<Vec<_>>();
+        assert!(cont.len() >= 2, "{plain}");
+    }
+
+    // A wrapped changed row keeps its tint to the terminal edge on every
+    // row, and the emphasis on the changed span wherever the wrap put it.
+    #[test]
+    fn paint_diff_rows_keeps_tint_and_emphasis_on_wrapped_rows() {
+        let old = "let greeting = \"hello there, how are you today, old friend\";\n";
+        let new = "let greeting = \"hello there, how are you today, new friend\";\n";
+        let (rows, _, _) = diff_rows(old, new);
+        let painted = paint_diff_rows_with_width(&rows, 40);
+        let plain = tui::strip_ansi(&painted);
+        for line in plain.lines() {
+            assert_eq!(tui::str_width(line), 40, "not to the edge: {line:?}");
+        }
+        assert!(
+            painted.contains(&tui::diff_del_emph_span("old")),
+            "{painted:?}"
+        );
+        assert!(
+            painted.contains(&tui::diff_add_emph_span("new")),
+            "{painted:?}"
+        );
+        let joined: String = plain
+            .lines()
+            .filter_map(|l| l.split_once('│').map(|(_, t)| t.trim().to_string()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains("old friend") && joined.contains("new friend"),
+            "{plain}"
+        );
     }
 
     #[test]

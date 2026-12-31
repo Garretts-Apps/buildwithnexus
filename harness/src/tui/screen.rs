@@ -44,6 +44,7 @@
 //   Once/OnceLock values and the
 //   editor's completion caches        write-once setup and pure caches.
 
+use super::thinking_block::ThinkingState;
 use super::{OpenInput, Placement, Selection, TaskDraft, Transcript, TypeAheadState};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -228,6 +229,18 @@ impl TranscriptState {
         self.trim();
     }
 
+    /// Add a whole line of a kind other than plain output, with the same
+    /// bookkeeping as any other line: a scrolled-back view stays where it is
+    /// (unless the line is hidden, when nothing moved) and the cap holds.
+    pub fn push_kind(&mut self, line: String, kind: super::thinking_block::LineKind, shown: bool) {
+        let before = self.rows_if_scrolled();
+        self.text.push_with_kind(line, kind);
+        if shown {
+            self.pin_scroll(before);
+        }
+        self.trim();
+    }
+
     /// Put `rendered` in the open stream line, creating that line when none
     /// is open. False when the visible bytes did not change, so a repeated
     /// token does not rewrap or ask for a frame. Only this line is touched.
@@ -339,6 +352,7 @@ impl SelectionState {
 
 pub(super) struct Screen {
     pub transcript: TranscriptState,
+    pub thinking: ThinkingState,
     pub composer: Composer,
     pub images: ImageBook,
     pub selection: SelectionState,
@@ -350,6 +364,7 @@ impl Screen {
     pub(super) fn new() -> Self {
         Screen {
             transcript: TranscriptState::new(),
+            thinking: ThinkingState::new(),
             composer: Composer {
                 typeahead: TypeAheadState {
                     buf: Vec::new(),

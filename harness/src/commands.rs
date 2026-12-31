@@ -2340,6 +2340,7 @@ pub(super) fn help_lines() -> Vec<String> {
             ("↑↓  Ctrl+R", "history · search history"),
             ("Tab", "complete commands and @paths"),
             ("1-9 ↑↓ Enter", "in a picker: move to a row, Enter picks it"),
+            ("Alt+t", "collapse or expand the latest thinking block"),
         ]),
     ));
     sections.push((

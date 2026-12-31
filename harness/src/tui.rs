@@ -88,6 +88,8 @@ fn set_focused(focused: bool) {
 }
 
 mod screen;
+mod thinking_block;
+pub use thinking_block::{close_thinking_step, push_thinking_line, toggle_thinking_collapse};
 
 mod notify;
 use notify::*;
@@ -156,7 +158,8 @@ struct Selection {
 struct Transcript {
     lines: VecDeque<String>,
     wrapped: VecDeque<Vec<String>>, // parallel to `lines`, wrapped at `width`
-    rows: usize,                    // sum of `wrapped[i].len()`
+    kinds: VecDeque<thinking_block::LineKind>,
+    rows: usize, // sum of `wrapped[i].len()`
     // Rows ever dropped from the front (the line cap, a clear). With it a
     // row has a number that does not change as older lines go: row `r` of
     // `wrapped` is row `dropped + r` of everything shown this session. A
@@ -225,7 +228,8 @@ pub mod bench {
     /// `rows` rows at the bottom (the view follows the newest output).
     pub fn bottom_window(c: &WrapCache, rows: usize) -> usize {
         let total = c.0.total_rows();
-        c.0.rows_range(total.saturating_sub(rows), rows).len()
+        c.0.rows_range(total.saturating_sub(rows), rows, &|_| true)
+            .len()
     }
 
     /// One line wrapped from scratch.
@@ -299,11 +303,38 @@ impl Transcript {
         Transcript {
             lines: VecDeque::new(),
             wrapped: VecDeque::new(),
+            kinds: VecDeque::new(),
             rows: 0,
             dropped: 0,
             width: 0,
             height: 0,
             open: None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn push_with_kind(&mut self, s: String, kind: thinking_block::LineKind) {
+        self.kinds.push_back(kind);
+        let w = self.cur_width();
+        let rows = wrap_ansi_line(&s, w);
+        self.rows += rows.len();
+        self.wrapped.push_back(rows);
+        self.lines.push_back(s);
+    }
+
+    fn set_kind(&mut self, i: usize, s: String, kind: thinking_block::LineKind) {
+        if i >= self.lines.len() {
+            return;
+        }
+        let w = self.cur_width();
+        self.open = None;
+        self.replace_rows(i, wrap_ansi_line(&s, w));
+        self.lines[i] = s;
+        if let Some(k) = self.kinds.get_mut(i) {
+            *k = kind;
         }
     }
 
@@ -314,11 +345,8 @@ impl Transcript {
         self.width
     }
 
-    fn len(&self) -> usize {
-        self.lines.len()
-    }
-
     fn push(&mut self, s: String) {
+        self.kinds.push_back(thinking_block::LineKind::Normal);
         let w = self.cur_width();
         let rows = wrap_ansi_line(&s, w);
         self.rows += rows.len();
@@ -379,6 +407,7 @@ impl Transcript {
         if i < self.lines.len() {
             self.open = None;
             self.lines.remove(i);
+            self.kinds.remove(i);
             if let Some(rows) = self.wrapped.remove(i) {
                 self.rows -= rows.len();
             }
@@ -389,6 +418,7 @@ impl Transcript {
         let n = n.min(self.lines.len());
         self.open = None;
         self.lines.drain(0..n);
+        self.kinds.drain(0..n);
         for rows in self.wrapped.drain(0..n) {
             self.rows -= rows.len();
             self.dropped += rows.len();
@@ -399,6 +429,7 @@ impl Transcript {
         self.open = None;
         self.lines.clear();
         self.wrapped.clear();
+        self.kinds.clear();
         self.dropped += self.rows;
         self.rows = 0;
     }
@@ -438,12 +469,27 @@ impl Transcript {
     // without materializing the full flattened transcript. The line holding
     // row `start` is found from whichever end is nearer, so following the
     // newest output costs the lines on screen, not the lines kept.
-    fn rows_range(&self, start: usize, count: usize) -> Vec<&String> {
+    fn rows_range(
+        &self,
+        start: usize,
+        count: usize,
+        visible_line: &impl Fn(usize) -> bool,
+    ) -> Vec<&String> {
         let mut out = Vec::with_capacity(count);
         let (mut first, mut skipped) = (0usize, 0usize);
-        if start > self.rows / 2 {
-            let mut row = self.rows;
+        let visible_rows = |i: usize, w: &[String]| if visible_line(i) { w.len() } else { 0 };
+        let visible_total = self
+            .wrapped
+            .iter()
+            .enumerate()
+            .map(|(i, w)| visible_rows(i, w))
+            .sum::<usize>();
+        if start > visible_total / 2 {
+            let mut row = visible_total;
             for (i, w) in self.wrapped.iter().enumerate().rev() {
+                if !visible_line(i) {
+                    continue;
+                }
                 row -= w.len();
                 if row <= start {
                     (first, skipped) = (i, row);
@@ -451,9 +497,12 @@ impl Transcript {
                 }
             }
         }
-        for w in self.wrapped.range(first..) {
+        for (i, w) in self.wrapped.iter().enumerate().skip(first) {
             if out.len() >= count {
                 break;
+            }
+            if !visible_line(i) {
+                continue;
             }
             if skipped + w.len() <= start {
                 skipped += w.len();
@@ -469,6 +518,14 @@ impl Transcript {
             skipped += w.len();
         }
         out
+    }
+
+    fn visible_row_count(&self, visible_line: &impl Fn(usize) -> bool) -> usize {
+        self.wrapped
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| visible_line(i).then_some(w.len()))
+            .sum()
     }
 }
 
@@ -876,6 +933,9 @@ fn typeahead_event(ev: Event, agent_running: bool) -> InterruptKind {
                     scroll_to_bottom();
                     clear_composer();
                     render_footer();
+                    return raised;
+                }
+                KeyCode::Char('t') if alt && toggle_thinking_collapse() => {
                     return raised;
                 }
                 _ => {}
@@ -2658,9 +2718,22 @@ fn build_output_frame(
     let sel = s.selection.current;
     let drawn_over = std::mem::replace(&mut s.images.dirty, false);
     let drawn = &s.images.drawn;
+    // The lines hidden by a collapsed block, copied out only when there is
+    // one: `view` below borrows the transcript for the rest of the frame.
+    let hidden: Vec<bool> = if s.thinking.collapsed.is_empty() {
+        Vec::new()
+    } else {
+        let collapsed = &s.thinking.collapsed;
+        let kinds = &s.transcript.text.kinds;
+        kinds
+            .iter()
+            .map(|k| !thinking_block::line_visible(*k, collapsed))
+            .collect()
+    };
     let view = &mut s.transcript;
     view.text.ensure_size(width, height);
-    let total = view.text.total_rows();
+    let line_visible = move |i: usize| !hidden.get(i).copied().unwrap_or(false);
+    let total = view.text.visible_row_count(&line_visible);
     let max_offset = total.saturating_sub(rows);
     view.scroll_offset = view.scroll_offset.min(max_offset);
     let start = total.saturating_sub(rows + view.scroll_offset);
@@ -2671,7 +2744,7 @@ fn build_output_frame(
         visible_rows,
         ..
     } = view;
-    let visible = text.rows_range(start, rows);
+    let visible = text.rows_range(start, rows, &line_visible);
     let full = drawn_over || painted.len() != rows || visible_rows.len() != rows;
     if full {
         painted.clear();
@@ -3003,7 +3076,15 @@ fn scroll_output(delta: isize) {
         view.scroll_offset = if delta.is_negative() {
             view.scroll_offset.saturating_sub(delta.unsigned_abs())
         } else {
-            let max_offset = view.text.total_rows().saturating_sub(rows);
+            let collapsed = &s.thinking.collapsed;
+            let line_visible = |i: usize| {
+                let kind = view.text.kinds.get(i).copied().unwrap_or_default();
+                thinking_block::line_visible(kind, collapsed)
+            };
+            let max_offset = view
+                .text
+                .visible_row_count(&line_visible)
+                .saturating_sub(rows);
             view.scroll_offset
                 .saturating_add(delta as usize)
                 .min(max_offset)
@@ -3579,6 +3660,7 @@ pub fn enter_alt(raw: bool) {
             s.transcript.scroll_offset = 0;
             s.transcript.invalidate_stream_line();
             s.transcript.text.clear();
+            s.thinking.reset();
         });
         let mut out = io::stdout();
         // Some terminals preserve the user's current scrollback viewport when
@@ -3709,7 +3791,10 @@ pub fn clear() {
             s.transcript.invalidate_stream_line();
         });
         free_images();
-        screen::with(|s| s.transcript.text.clear());
+        screen::with(|s| {
+            s.transcript.text.clear();
+            s.thinking.reset();
+        });
         {
             let _frame = render_lock();
             OUTPUT_DIRTY.store(false, Ordering::Relaxed);
