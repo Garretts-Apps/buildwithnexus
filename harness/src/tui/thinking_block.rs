@@ -9,6 +9,12 @@ pub(super) enum LineKind {
     Normal,
     ThinkHeader(u32),
     ThinkBody(u32),
+    /// A line that may be rewritten later (`marks::amend_marked`).
+    Mark(u32),
+    /// The invisible start of a run of lines that goes away when answered.
+    Fence(u32),
+    /// Taken back: an answered prompt's legend and echo.
+    Gone,
 }
 
 // A block is found by its id on the transcript's lines, never by a line
@@ -212,6 +218,7 @@ pub fn toggle_thinking_collapse() -> bool {
 pub(super) fn line_visible(kind: LineKind, collapsed: &HashSet<u32>) -> bool {
     match kind {
         LineKind::ThinkBody(id) => !collapsed.contains(&id),
+        LineKind::Fence(_) | LineKind::Gone => false,
         _ => true,
     }
 }

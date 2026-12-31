@@ -153,6 +153,13 @@ pub fn accept_by_flag() {
     ACCEPT_FLAG.store(true, Ordering::Relaxed);
 }
 
+/// Whether someone has answered the check in this process: a session
+/// accepted it, or the flag did. A background run this session starts is
+/// covered by that answer, since its policy can only narrow the session's.
+pub fn answered() -> bool {
+    accepted_by_flag() || ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 fn accepted_by_flag() -> bool {
     ACCEPT_FLAG.load(Ordering::Relaxed)
         || std::env::var("BWN_ACCEPT_POSTURE").is_ok_and(|v| !v.is_empty() && v != "0")
@@ -933,6 +940,51 @@ pub fn summary(rows: &[Row]) -> Vec<(Level, String)> {
     out
 }
 
+/// The whole check in a line, for a session that has already answered it.
+fn one_line(rows: &[Row]) -> (Level, String) {
+    let marked: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.level != Level::Good)
+        .map(|r| {
+            r.item
+                .split(|c: char| c.is_ascii_digit())
+                .next()
+                .unwrap_or("")
+                .trim()
+        })
+        .collect();
+    if marked.is_empty() {
+        return (
+            Level::Good,
+            format!(
+                "  access check: all {} rows as they should be · /posture",
+                rows.len()
+            ),
+        );
+    }
+    (
+        Level::Warn,
+        format!(
+            "  access check: {} marked ! ({}) · /posture",
+            marked.len(),
+            marked.join(", ")
+        ),
+    )
+}
+
+/// `/posture`: every row, as the question's `d` shows them.
+pub fn show(perm: crate::agent::Permission, cwd: &Path, base_url: &str) {
+    let rows = gather(perm, cwd, base_url);
+    let mut levels = rows.iter().map(|r| r.level);
+    for l in render(&rows) {
+        let level = l.starts_with("    ").then(|| levels.next()).flatten();
+        match level {
+            Some(Level::Good) | None => crate::report::info(&l),
+            Some(_) => crate::report::notice(&l),
+        }
+    }
+}
+
 /// The session rows that differ from the ones accepted before.
 fn changed_rows(before: &[Row], now: &[Row]) -> Vec<(Level, String)> {
     let key = |r: &Row| (r.item.clone(), r.key.clone());
@@ -1136,7 +1188,12 @@ pub fn ensure(
     if changed {
         crate::report::notice("  what this session can reach changed since you accepted it:");
     }
+    // Already answered (the flag, or this session earlier and nothing has
+    // changed): a person at a terminal gets one line, and /posture for the
+    // rows. The question, when there is one, still shows the short form.
+    let answered = stored(sid).as_deref() == Some(fp.as_str()) || accepted_by_flag();
     match (&before, brief) {
+        (None, true) if answered && !setup => emit(&[one_line(&rows)]),
         (_, false) => emit(&full),
         (_, true) if setup => emit(&setup_lines(&rows)),
         (Some(b), true) => {

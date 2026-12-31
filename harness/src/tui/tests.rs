@@ -2572,3 +2572,29 @@ fn thinking_in_line_mode_is_printed_not_folded() {
     );
     assert!(transcript_plain().is_empty());
 }
+
+// The browser is drawn in raw mode: every row is its own string (written
+// with a carriage return), clipped by columns with its colour intact.
+#[test]
+fn browser_rows_are_one_per_item_and_clipped_by_columns() {
+    let items = vec![
+        (
+            "/alpha".to_string(),
+            "first line of alpha\nmore".to_string(),
+        ),
+        ("/beta".to_string(), "x".repeat(200)),
+    ];
+    let rows = super::browser_rows("skills", &items, 1, false, 40, 20);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(rows.iter().all(|r| !r.contains('\n')), "{rows:?}");
+    let plain: Vec<String> = rows.iter().map(|r| strip_ansi(r)).collect();
+    assert!(
+        plain[3].contains("/alpha  first line of alpha"),
+        "{plain:?}"
+    );
+    assert!(plain[4].starts_with("› /beta"), "{plain:?}");
+    assert!(plain.iter().all(|r| str_width(r) <= 39), "{plain:?}");
+    let detail = super::browser_rows("skills", &items, 0, true, 40, 20);
+    let plain: Vec<String> = detail.iter().map(|r| strip_ansi(r)).collect();
+    assert_eq!(&plain[3..], ["  /alpha", "  first line of alpha", "  more"]);
+}

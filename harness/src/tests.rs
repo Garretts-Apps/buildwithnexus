@@ -2199,8 +2199,11 @@ fn a_lone_near_miss_of_a_command_is_a_typo_and_other_words_are_tasks() {
     assert_eq!(near_subcommand("docter"), Some("doctor"));
     assert_eq!(near_subcommand("sesions"), Some("sessions"));
     assert_eq!(near_subcommand("udpate"), Some("update"));
+    assert_eq!(near_subcommand("rnu"), Some("run"));
+    assert_eq!(near_subcommand("paln"), Some("plan"));
     for task in [
-        "bogus", "explain", "fix", "doctor", "refactor", "hello", "test",
+        "bogus", "explain", "fix", "doctor", "refactor", "hello", "test", "sun", "fun", "rub",
+        "ruin", "runs", "built", "guild", "logic", "plane", "plans",
     ] {
         assert_eq!(near_subcommand(task), None, "{task}");
     }
@@ -2229,4 +2232,20 @@ fn a_run_time_reads_as_a_person_would_say_it() {
     assert_eq!(took(Duration::from_micros(288_150)), "288ms");
     assert_eq!(took(Duration::from_millis(4_230)), "4.2s");
     assert_eq!(took(Duration::from_secs(187)), "3m 07s");
+}
+
+// A quoted bare task takes options after it, as `run` does; an unquoted one
+// is sent word for word and the options inside it are named.
+#[test]
+fn options_after_a_bare_task_apply_when_it_is_quoted_and_are_named_when_not() {
+    let (opts, rest) = cli(&["fix the test", "--model", "big"]).unwrap();
+    assert_eq!(opts.model.as_deref(), Some("big"));
+    assert_eq!(rest, ["fix the test"]);
+    assert!(opts.options_in_task.is_empty());
+
+    let (opts, rest) = cli(&["explain", "what", "--plain", "does", "--model=big"]).unwrap();
+    assert_eq!(opts.model, None);
+    assert_eq!(rest.len(), 5);
+    assert_eq!(opts.options_in_task, ["--plain", "--model"]);
+    assert!(opts.unknown_flags.is_empty());
 }

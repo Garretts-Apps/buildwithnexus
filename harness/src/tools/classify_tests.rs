@@ -122,8 +122,8 @@ bash: mut=true canon=run_command cmd=Some("ls")
   noread: call=true edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="run: ls -la" al="run: ls -la"
 read: mut=false canon=read_file cmd=None
   empty: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="read" al="read"
-  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=Some("/bwn-char-proj/src/a.rs") et=None oc=None pv="read" al="read"
-  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=Some("/bwn-char-outside/f.txt") et=None oc=None pv="read" al="read"
+  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=Some("/bwn-char-proj/src/a.rs") et=None oc=None pv="read src/a.rs" al="read src/a.rs"
+  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=Some("/bwn-char-outside/f.txt") et=None oc=None pv="read /bwn-char-outside/f.txt" al="read /bwn-char-outside/f.txt"
   noread: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="read" al="read"
 write: mut=true canon=write_file cmd=None
   empty: call=true edit=true net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="write ?" al="write ?"
@@ -152,8 +152,8 @@ grep: mut=false canon=grep_files cmd=None
   noread: call=false edit=false net=None tp=Some("/bwn-char-proj/.") tps=["/bwn-char-proj/."] rt=None et=None oc=None pv="grep: ?" al="grep: ?"
 list: mut=false canon=list_dir cmd=None
   empty: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="list" al="list"
-  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=None et=None oc=None pv="list" al="list"
-  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=None et=None oc=None pv="list" al="list"
+  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=None et=None oc=None pv="list src/a.rs" al="list src/a.rs"
+  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=None et=None oc=None pv="list /bwn-char-outside/f.txt" al="list /bwn-char-outside/f.txt"
   noread: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="list" al="list"
 webfetch: mut=false canon=fetch_url cmd=None
   empty: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="GET ?" al="GET ?"
@@ -237,8 +237,8 @@ python_tool: mut=true canon=python_tool cmd=None
   noread: call=true edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="python tool: ?" al="python tool: ?"
 read_file: mut=false canon=read_file cmd=None
   empty: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="read_file" al="read_file"
-  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=Some("/bwn-char-proj/src/a.rs") et=None oc=None pv="read_file" al="read_file"
-  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=Some("/bwn-char-outside/f.txt") et=None oc=None pv="read_file" al="read_file"
+  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=Some("/bwn-char-proj/src/a.rs") et=None oc=None pv="read src/a.rs" al="read src/a.rs"
+  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=Some("/bwn-char-outside/f.txt") et=None oc=None pv="read /bwn-char-outside/f.txt" al="read /bwn-char-outside/f.txt"
   noread: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="read_file" al="read_file"
 read_many_files: mut=false canon=read_many_files cmd=None
   empty: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="read_many_files" al="read_many_files"
@@ -247,8 +247,8 @@ read_many_files: mut=false canon=read_many_files cmd=None
   noread: call=false edit=false net=None tp=None tps=[] rt=None et=None oc=None pv="read_many_files" al="read_many_files"
 list_dir: mut=false canon=list_dir cmd=None
   empty: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="list_dir" al="list_dir"
-  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=None et=None oc=None pv="list_dir" al="list_dir"
-  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=None et=None oc=None pv="list_dir" al="list_dir"
+  view: call=false edit=false net=None tp=Some("/bwn-char-proj/src/a.rs") tps=["/bwn-char-proj/src/a.rs"] rt=None et=None oc=None pv="list src/a.rs" al="list src/a.rs"
+  create: call=false edit=false net=None tp=Some("/bwn-char-outside/f.txt") tps=["/bwn-char-outside/f.txt"] rt=None et=None oc=None pv="list /bwn-char-outside/f.txt" al="list /bwn-char-outside/f.txt"
   noread: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="list_dir" al="list_dir"
 list_tree: mut=false canon=list_tree cmd=None
   empty: call=false edit=false net=None tp=Some("/bwn-char-proj/") tps=["/bwn-char-proj/"] rt=None et=None oc=None pv="list_tree" al="list_tree"

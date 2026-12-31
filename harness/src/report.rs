@@ -158,6 +158,29 @@ thread_local! {
 thread_local! {
     static LAST_HEADER: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    // The same header as a line the result can be written onto (its mark
+    // and its text), so a read says its size and an edit its counts on the
+    // line that announced it instead of on another.
+    static HEADER_LINE: std::cell::RefCell<Option<(u32, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Writes `tail` onto the call's header line. False when there is no such
+// line to write on (line mode, a pipe, a header already used).
+fn amend_header(tail: &str) -> bool {
+    HEADER_LINE
+        .take()
+        .is_some_and(|(id, head)| tui::amend_marked(id, &format!("{head}  {}", tui::dim(tail))))
+}
+
+/// `path` as the user thinks of it: relative to the project folder when it
+/// is inside it.
+fn shown_path(path: &str) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    match std::path::Path::new(path).strip_prefix(&cwd) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => path.to_string(),
+    }
 }
 
 /// Whether the line directly above is the header of the call named `label`;
@@ -244,7 +267,8 @@ pub fn tool_call(name: &str, preview: &str, input: &Value) {
         "question" => ("ASK", tui::yellow(preview)),
         _ => ("--", tui::dim(preview)),
     };
-    tui::line(&format!("  {} {}", tui::accent(icon), head));
+    let header = format!("  {} {}", tui::accent(icon), head);
+    HEADER_LINE.set(tui::line_marked(&header).map(|id| (id, header)));
     LAST_HEADER.set(Some(preview.to_string()));
 
     // Inline diff for edits/writes — the user sees exactly what will change
@@ -304,6 +328,7 @@ pub fn tool_result(name: &str, content: &str, is_error: bool) {
     }
     if is_error {
         show_held_preview();
+        HEADER_LINE.take();
     }
     take_held_preview();
     if (name == "finish" || name == "exit_plan" || name == "ExitPlanMode") && !is_error {
@@ -345,7 +370,10 @@ pub fn tool_result(name: &str, content: &str, is_error: bool) {
         "read" | "read_file" | "list" | "list_dir" | "glob" | "find_paths" | "find_files"
         | "grep" | "grep_files" | "list_python_tools" => {
             let n = content.lines().count();
-            tui::line(&tui::dim(&format!("    ↳ {n} line{}", plural(n))));
+            let size = format!("{n} line{}", plural(n));
+            if !amend_header(&format!("· {size}")) {
+                tui::line(&tui::dim(&format!("    ↳ {size}")));
+            }
         }
         // write_file / edit_file / finish: the call header (+ diff) already said it.
         _ => {}
@@ -389,15 +417,19 @@ pub fn diff(path: &str, old: &str, new: &str) {
     } else {
         ("edit", format!("+{added} -{removed}"))
     };
-    // The path is an OSC 8 file:// link — click opens the file in the OS
-    // default app on supporting terminals.
-    tui::line(&format!(
-        "  {} {}  {}",
-        tui::accent("⏺"),
-        tui::file_link(path, &tui::bold(&format!("{verb} {path}"))),
-        tui::dim(&stat)
-    ));
-    // Approved after its preview was shown: the stat line confirms it.
+    // The call's own header takes the counts; where there is none to
+    // write on, a line of its own says it. The path is an OSC 8 file://
+    // link — click opens the file in the OS default app on supporting
+    // terminals.
+    if !amend_header(&stat) {
+        tui::line(&format!(
+            "  {} {}  {}",
+            tui::accent("⏺"),
+            tui::file_link(path, &tui::bold(&format!("{verb} {}", shown_path(path)))),
+            tui::dim(&stat)
+        ));
+    }
+    // Approved after its preview was shown: the counts confirm it.
     if take_held_preview() {
         return;
     }

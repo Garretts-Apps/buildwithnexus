@@ -366,6 +366,10 @@ pub(super) fn repl(
                 tui::line(&tui::red(
                     "  usage: /schedule <delay> <task>  e.g. /schedule 5m cargo test",
                 ));
+            } else if let Err(e) = crate::posture::before_turn(&sid, perm, cwd, &provider.base_url)
+            {
+                // The background run has no one to ask: the check is answered here.
+                tui::line(&tui::red(&format!("  not scheduled: {e}")));
             } else if let Some(fire_at) = workflow::parse_delay(delay_str) {
                 let id = workflow::enqueue(
                     task,
@@ -408,6 +412,10 @@ pub(super) fn repl(
                 tui::line(&tui::red(
                     "  usage: /loop <interval> <task>  e.g. /loop 30m cargo test",
                 ));
+            } else if let Err(e) = crate::posture::before_turn(&sid, perm, cwd, &provider.base_url)
+            {
+                // The background run has no one to ask: the check is answered here.
+                tui::line(&tui::red(&format!("  not scheduled: {e}")));
             } else if let Some(secs) = workflow::parse_interval_secs(interval_str) {
                 let id = workflow::enqueue(
                     task,
@@ -708,6 +716,10 @@ pub(super) fn repl(
             }
             "/memory" => {
                 handle_memory(&provider, perm, cwd, &mut transcript, &sid);
+                continue;
+            }
+            "/posture" => {
+                crate::posture::show(perm, cwd, &provider.base_url);
                 continue;
             }
             "/skills" => {

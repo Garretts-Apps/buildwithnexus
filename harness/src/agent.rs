@@ -871,12 +871,29 @@ fn confirm_with(
         "permission_prompt",
         &format!("approval needed: {}", trace::preview(label, 120)),
     );
+    // Right under the call's own header, or under the diff that header
+    // opens, the action line would only repeat it.
+    let announced = report::header_is_just_above(label);
     // What a write or edit would change, right above the question.
     report::show_held_preview();
+    // The legend, the answer and any "not an answer" notes go away once
+    // answered: the header and its result say what happened.
+    let asked = tui::fence();
+    let answer = confirm_answer(label, tool_key, cwd, &mut ask, announced);
+    tui::retract_from(asked);
+    answer
+}
+
+fn confirm_answer(
+    label: &str,
+    tool_key: &str,
+    cwd: &Path,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+    announced: bool,
+) -> Option<String> {
     // Action on its own line; the key legend stays short so the prompt never
     // wraps mid-legend on a normal-width terminal.
-    // Right under the call's own header it would only repeat it.
-    if !report::header_is_just_above(label) {
+    if !announced {
         tui::line(&format!(
             "  {} {}",
             tui::accent("⌞"),

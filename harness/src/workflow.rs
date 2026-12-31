@@ -746,10 +746,14 @@ fn failure_reason(lines: &[String], exit_ok: bool) -> Option<String> {
         return Some(format!("blocked: {d}"));
     }
     let outcome = field("result", "outcome").pop();
-    if let Some(o) = outcome.as_deref().filter(|o| *o != "success") {
+    // "failed" alone says nothing: the run's own last words say why.
+    if let Some(o) = outcome
+        .as_deref()
+        .filter(|o| *o != "success" && *o != "failed")
+    {
         return Some(o.replace('_', " "));
     }
-    if exit_ok {
+    if exit_ok && outcome.as_deref() != Some("failed") {
         return None;
     }
     let error = field("error", "message").pop().or_else(|| {
@@ -836,7 +840,14 @@ pub fn tick() -> Vec<String> {
 
     // Start due workflows while there is a free slot.
     let mut started_or_failed = false;
-    let to_start = startable(&m.workflows, m.active.len(), max_concurrent(), now);
+    // A background run has no one to answer the access check, so none
+    // starts before this session's check is answered (the first message
+    // or /loop and /schedule themselves ask it).
+    let to_start = if cfg!(test) || crate::posture::answered() {
+        startable(&m.workflows, m.active.len(), max_concurrent(), now)
+    } else {
+        Vec::new()
+    };
     for idx in to_start {
         let Ok(bin) = std::env::current_exe() else {
             break;
@@ -848,6 +859,7 @@ pub fn tick() -> Vec<String> {
         let buf2 = buf.clone();
         let child_res = Command::new(&bin)
             .args(child_args(ctx.as_ref(), &task))
+            .env("BWN_ACCEPT_POSTURE", "1")
             // The task is an argument: a headless run reads a pipe on stdin
             // as more input, and the session's own terminal is not its own.
             .stdin(Stdio::null())

@@ -87,8 +87,10 @@ fn set_focused(focused: bool) {
     screen::with(|s| s.flags.focused = focused);
 }
 
+mod marks;
 mod screen;
 mod thinking_block;
+pub use marks::{amend_marked, fence, line_marked, retract_from};
 pub use thinking_block::{close_thinking_step, push_thinking_line, toggle_thinking_collapse};
 
 mod notify;
@@ -2500,7 +2502,7 @@ fn queue_footer(out: &mut impl Write) {
             dim(&tps)
         )
     } else if footer.is_empty() {
-        format!("{}{}", model_badge, bold("ASK"))
+        format!("{}{}", model_badge, text(permission_words("ask")))
     } else {
         format!("{model_badge}{footer}")
     };
@@ -2689,8 +2691,20 @@ pub fn cursor_show() {
     write_cursor_seq(cursor_show_seq());
 }
 
+/// The permission mode in words. In capitals it read as a second mode
+/// beside the prompt's `[BUILD]`, and `ASK` as something to do.
+fn permission_words(mode: &str) -> &str {
+    match mode {
+        "ask" => "asks first",
+        "accept-edits" => "edits allowed",
+        "readonly" => "read-only",
+        "auto" => "auto-approve",
+        other => other,
+    }
+}
+
 pub fn set_permission_mode(mode: &str) {
-    let footer = format!("{}  {}", bold(&mode.to_ascii_uppercase()), dim("F12 debug"));
+    let footer = format!("{}  {}", text(permission_words(mode)), dim("F12 debug"));
     screen::with(|s| s.status.footer = footer);
     render_footer();
 }
@@ -2720,7 +2734,7 @@ fn build_output_frame(
     let drawn = &s.images.drawn;
     // The lines hidden by a collapsed block, copied out only when there is
     // one: `view` below borrows the transcript for the rest of the frame.
-    let hidden: Vec<bool> = if s.thinking.collapsed.is_empty() {
+    let hidden: Vec<bool> = if s.thinking.collapsed.is_empty() && !marks::any_hidden() {
         Vec::new()
     } else {
         let collapsed = &s.thinking.collapsed;
@@ -3484,6 +3498,12 @@ fn refresh_banner_mode(mode: &str) {
 pub fn show_mode_change(mode: &str) {
     refresh_banner_mode(mode);
     render_output();
+    // The full-screen view shows the mode on the prompt and in the banner
+    // row just repainted; a line per switch only pushes the work up.
+    if ALT_SCREEN.load(Ordering::Relaxed) {
+        clear_composer();
+        return;
+    }
     line(&format!(
         "  {} mode → {}",
         dim("⟳ switching"),
@@ -3879,25 +3899,33 @@ fn draw_browser(title: &str, items: &[(String, String)], selected: usize, detail
     let (width, height) = term_size();
     let mut out = io::stdout();
     let _ = queue!(out, MoveTo(0, 0), Clear(ClearType::All));
-    let _ = writeln!(out, "{}", accent(&format!("  {title}")));
-    let _ = writeln!(
-        out,
-        "{}",
-        dim("  ↑↓/jk navigate · Enter inspect · ← back · Esc/q close")
-    );
-    let _ = writeln!(out);
+    // Raw mode: a bare newline moves down without returning to column 0.
+    for row in browser_rows(title, items, selected, detail, width, height) {
+        let _ = write!(out, "{row}\r\n");
+    }
+    let _ = out.flush();
+}
 
+fn browser_rows(
+    title: &str,
+    items: &[(String, String)],
+    selected: usize,
+    detail: bool,
+    width: u16,
+    height: u16,
+) -> Vec<String> {
+    let cols = width.saturating_sub(1) as usize;
+    let mut rows = vec![
+        accent(&format!("  {title}")),
+        dim("  ↑↓/jk navigate · Enter inspect · ← back · Esc/q close"),
+        String::new(),
+    ];
     let body_rows = height.saturating_sub(4) as usize;
     if detail {
         if let Some((name, text)) = items.get(selected) {
-            let _ = writeln!(out, "  {}", bold(name));
-            let max = body_rows.saturating_sub(1);
-            for line in text.lines().take(max) {
-                let clipped: String = line
-                    .chars()
-                    .take(width.saturating_sub(4) as usize)
-                    .collect();
-                let _ = writeln!(out, "  {clipped}");
+            rows.push(format!("  {}", bold(name)));
+            for line in text.lines().take(body_rows.saturating_sub(1)) {
+                rows.push(format!("  {line}"));
             }
         }
     } else {
@@ -3909,12 +3937,10 @@ fn draw_browser(title: &str, items: &[(String, String)], selected: usize, detail
                 dim(" ")
             };
             let first = detail.lines().next().unwrap_or("");
-            let row = format!("{marker} {}  {}", bold(name), dim(first));
-            let clipped: String = row.chars().take(width.saturating_sub(1) as usize).collect();
-            let _ = writeln!(out, "{clipped}");
+            rows.push(format!("{marker} {}  {}", bold(name), dim(first)));
         }
     }
-    let _ = out.flush();
+    rows.iter().map(|r| clip_ansi_line(r, cols)).collect()
 }
 
 // Clip to at most `max_cols` display columns (not chars): emoji/CJK count as

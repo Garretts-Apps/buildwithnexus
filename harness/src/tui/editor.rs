@@ -224,6 +224,14 @@ pub const COMMANDS: &[SlashCommand] = &[
     ),
     cmd(
         MODES,
+        "/posture",
+        &[],
+        "",
+        "what this session can reach, row by row",
+        &[],
+    ),
+    cmd(
+        MODES,
         "/model",
         &[],
         "[name | <url> <model>]",
