@@ -4790,15 +4790,7 @@ fn run_with_timeout_keeping(
     // command that opens /dev/tty itself (sudo, an ssh password prompt) fail
     // at once with "no tty" instead of stopping in the background until the
     // timeout. setsid(2) is async-signal-safe, as pre_exec requires.
-    #[cfg(unix)]
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    attach_command_session_leader(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {e}"))?;
     if let Some(payload) = stdin_payload {
         if let Some(mut stdin) = child.stdin.take() {
@@ -5182,9 +5174,9 @@ pub fn record_baseline(plan: &CheckPlan, cwd: &Path) {
         .iter()
         .filter(|c| plan.baseline.contains(&c.label))
     {
-        let Ok(cap) = shell_command(&c.cmd, cwd).and_then(|command| {
-            run_with_timeout_keeping(command, None, CHECK_TIMEOUT, BASELINE_KEEP, BASELINE_KEEP)
-        }) else {
+        let Ok(cap) =
+            run_shell_command_keeping(&c.cmd, cwd, CHECK_TIMEOUT, BASELINE_KEEP, BASELINE_KEEP)
+        else {
             continue;
         };
         if cap.timed_out {
@@ -5492,8 +5484,7 @@ fn is_test_code(path: &str) -> bool {
 
 // A command word that runs here: `probe` (its arguments) exits 0.
 fn runs_here(cwd: &Path, probe: &str) -> bool {
-    shell_command(probe, cwd)
-        .and_then(|c| run_with_timeout(c, None, Duration::from_secs(30)))
+    run_shell_command(probe, cwd, Duration::from_secs(30))
         .is_ok_and(|cap| cap.code == Some(0) && !cap.timed_out)
 }
 
@@ -6077,12 +6068,42 @@ fn package_json_script_bodies(cwd: &Path) -> std::collections::BTreeMap<String, 
         .unwrap_or_default()
 }
 
-// The platform shell for `cmd` in `cwd`, wrapped in the OS sandbox when the
-// session's sandbox policy confines it (sandbox.rs). Err = policy refuses.
-fn shell_command(cmd: &str, cwd: &Path) -> Result<Command, String> {
-    if let Some(c) = crate::sandbox::wrap(cmd, cwd)? {
-        return Ok(c);
+struct ShellCommand {
+    command: Command,
+    sandboxed: bool,
+}
+
+#[cfg(unix)]
+pub(crate) fn attach_command_session_leader(cmd: &mut Command) {
+    // SAFETY: setsid(2) is async-signal-safe, as pre_exec requires.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(cmd, || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn attach_command_session_leader(_cmd: &mut Command) {}
+
+/// Spawn a command the same way [`run_with_timeout`] does, for sandbox probes.
+pub(crate) fn spawn_command_probe(mut cmd: Command) -> Result<(), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    attach_command_session_leader(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {e}"))?;
+    match child.wait() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("sandbox probe exited {}", s)),
+        Err(e) => Err(format!("failed to spawn: {e}")),
+    }
+}
+
+fn plain_shell_command(cmd: &str, cwd: &Path) -> Command {
     let mut command = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", cmd]);
@@ -6093,9 +6114,55 @@ fn shell_command(cmd: &str, cwd: &Path) -> Result<Command, String> {
         c
     };
     command.current_dir(cwd);
-    // Provider keys stay with the agent: an approved `env` must not show them.
     crate::sandbox::scrub_credentials(&mut command);
-    Ok(command)
+    command
+}
+
+// The platform shell for `cmd` in `cwd`, wrapped in the OS sandbox when the
+// session's sandbox policy confines it (sandbox.rs). Err = policy refuses.
+fn shell_command(cmd: &str, cwd: &Path) -> Result<ShellCommand, String> {
+    if let Some(c) = crate::sandbox::wrap(cmd, cwd)? {
+        return Ok(ShellCommand {
+            command: c,
+            sandboxed: true,
+        });
+    }
+    Ok(ShellCommand {
+        command: plain_shell_command(cmd, cwd),
+        sandboxed: false,
+    })
+}
+
+fn run_shell_command(cmd: &str, cwd: &Path, timeout: Duration) -> Result<CommandCapture, String> {
+    run_shell_command_keeping(cmd, cwd, timeout, CAPTURE_KEEP, CAPTURE_KEEP)
+}
+
+fn run_shell_command_keeping(
+    cmd: &str,
+    cwd: &Path,
+    timeout: Duration,
+    head_keep: usize,
+    tail_keep: usize,
+) -> Result<CommandCapture, String> {
+    let ShellCommand { command, sandboxed } = shell_command(cmd, cwd)?;
+    match run_with_timeout_keeping(command, None, timeout, head_keep, tail_keep) {
+        Ok(cap) => Ok(cap),
+        Err(e) if sandboxed && crate::sandbox::is_command_spawn_denied(&e) => {
+            if crate::sandbox::mode() == crate::sandbox::Mode::Require {
+                return Err(crate::sandbox::spawn_failure_refused(&e));
+            }
+            crate::sandbox::disable_after_spawn_failure(&e);
+            if !crate::report::is_json() {
+                crate::tui::line(&crate::tui::dim(&crate::sandbox::spawn_failure_notice(&e)));
+            }
+            let retry = shell_command(cmd, cwd)?;
+            if retry.sandboxed {
+                return Err(crate::sandbox::spawn_failure_refused(&e));
+            }
+            run_with_timeout_keeping(retry.command, None, timeout, head_keep, tail_keep)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // Script names declared in package.json (empty on any read/parse failure).
@@ -6313,9 +6380,7 @@ fn run_checks(checks: &[WorkCheck], cwd: &Path, required: bool) -> Outcome {
         } else {
             CAPTURE_KEEP
         };
-        let cap = match shell_command(&c.cmd, cwd)
-            .and_then(|command| run_with_timeout_keeping(command, None, CHECK_TIMEOUT, keep, keep))
-        {
+        let cap = match run_shell_command_keeping(&c.cmd, cwd, CHECK_TIMEOUT, keep, keep) {
             Ok(cap) => cap,
             Err(e) => {
                 any_fail = true;
@@ -7863,9 +7928,7 @@ fn run_tool(name: &str, input: &Value, cwd: &Path) -> Outcome {
             if cmd.is_empty() {
                 return err("command argument is required and cannot be empty");
             }
-            match shell_command(cmd, cwd)
-                .and_then(|command| run_with_timeout(command, None, COMMAND_TIMEOUT))
-            {
+            match run_shell_command(cmd, cwd, COMMAND_TIMEOUT) {
                 Ok(cap) => command_outcome(cap, COMMAND_TIMEOUT),
                 Err(e) => err(e),
             }

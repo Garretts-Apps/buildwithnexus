@@ -436,10 +436,18 @@ fn probe() -> &'static Result<Backend, String> {
     PROBE.get_or_init(detect)
 }
 
+/// Set when a sandboxed command could not be spawned (for example user or
+/// mount namespaces blocked under WSL). The backend is treated as unusable
+/// for the rest of the session so `auto` can fall back after one clear notice.
+static SANDBOX_SPAWN_BROKEN: AtomicBool = AtomicBool::new(false);
+
 /// The usable backend, if any. Probed once; `bwrap` that is installed but
 /// cannot create namespaces (unprivileged user namespaces disabled) counts as
 /// unavailable, so `auto` falls back and `require` refuses.
 pub fn backend() -> Option<Backend> {
+    if SANDBOX_SPAWN_BROKEN.load(Ordering::Relaxed) {
+        return None;
+    }
     probe().as_ref().ok().copied()
 }
 
@@ -541,15 +549,96 @@ fn detect_linux() -> Result<Backend, String> {
         probe_external("bwrap", bwrap_probe_args(), Backend::Bwrap)
     };
     match bwrap {
-        Ok(b) => Ok(b),
+        Ok(b) => verify_backend_spawn(b).map(|()| b),
         Err(bwrap_err) => match crate::landlock::available() {
-            // Without bubblewrap, bwn's own mount namespace closes the gaps
-            // Landlock alone leaves, where user namespaces are allowed.
-            Ok(()) if crate::userns::available().is_ok() => Ok(Backend::Userns),
-            Ok(()) => Ok(Backend::Landlock),
+            Ok(()) => {
+                let mut candidates = Vec::new();
+                // On WSL, prefer Landlock alone: user-namespace mounts often
+                // probe fine at `/` but fail when the workspace is set up.
+                if crate::tools::is_wsl() {
+                    candidates.push(Backend::Landlock);
+                    if crate::userns::available().is_ok() {
+                        candidates.push(Backend::Userns);
+                    }
+                } else if crate::userns::available().is_ok() {
+                    candidates.push(Backend::Userns);
+                    candidates.push(Backend::Landlock);
+                } else {
+                    candidates.push(Backend::Landlock);
+                }
+                for b in candidates {
+                    if verify_backend_spawn(b).is_ok() {
+                        return Ok(b);
+                    }
+                }
+                Err(format!(
+                    "{bwrap_err}; built-in sandbox backends installed but could not start an isolated command here (common on WSL or as root)"
+                ))
+            }
             Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
         },
     }
+}
+
+/// Run `true` through the sandbox launcher the same way shell commands do
+/// (including the session leader hook), so a probe failure matches production.
+#[cfg(target_os = "linux")]
+fn verify_backend_spawn(backend: Backend) -> Result<(), String> {
+    let cwd = std::env::temp_dir();
+    let cmd = command_for(backend, "true", &cwd)?;
+    crate::tools::spawn_command_probe(cmd)
+}
+
+/// A sandboxed child could not be started (`EPERM` from namespace setup, etc.).
+pub fn is_command_spawn_denied(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    l.contains("failed to spawn") && (l.contains("operation not permitted") || l.contains("eperm"))
+}
+
+/// After a spawn failure, stop using the sandbox backend for this session.
+pub fn disable_after_spawn_failure(reason: &str) {
+    if !SANDBOX_SPAWN_BROKEN.swap(true, Ordering::Relaxed) {
+        let detail = reason.to_string();
+        crate::trace::record(
+            "sandbox",
+            "isolated command spawn failed",
+            serde_json::json!({ "reason": detail }),
+        );
+    }
+}
+
+/// One dim line for the transcript when isolation cannot start.
+pub fn spawn_failure_notice(reason: &str) -> String {
+    let why = spawn_failure_reason(reason);
+    format!(
+        "  sandbox: could not start an isolated command ({why}) — isolated runs are unavailable here; to run without isolation for this session, allow it when asked, or restart with --sandbox off"
+    )
+}
+
+/// Refusal when `sandbox` is `require` and isolation cannot start.
+pub fn spawn_failure_refused(reason: &str) -> String {
+    let why = spawn_failure_reason(reason);
+    format!(
+        "sandbox: could not start an isolated command ({why}) — sandbox mode is require, so commands cannot run here without a working isolate. Run without --sandbox require, or from an environment that allows user/mount namespaces"
+    )
+}
+
+fn spawn_failure_reason(reason: &str) -> String {
+    if crate::tools::is_wsl() {
+        return "WSL blocked the sandbox setup".to_string();
+    }
+    if reason
+        .to_ascii_lowercase()
+        .contains("operation not permitted")
+    {
+        return "operation not permitted".to_string();
+    }
+    reason.chars().take(120).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn reset_spawn_broken_for_test() {
+    SANDBOX_SPAWN_BROKEN.store(false, Ordering::Relaxed);
 }
 
 // ── argv / profile construction (pure, unit-tested) ───────────────────────────
@@ -3013,5 +3102,21 @@ print("unix", kind(socket.AF_UNIX, socket.SOCK_STREAM))
         assert!(to_proxy.status.success(), "{to_proxy:?}");
         let to_other = run(format!("nc -z -G 2 127.0.0.1 {op}"));
         assert!(!to_other.status.success(), "{to_other:?}");
+    }
+
+    #[test]
+    fn sandbox_command_spawn_denied_recognizes_eperm() {
+        assert!(is_command_spawn_denied(
+            "failed to spawn: Operation not permitted (os error 1)"
+        ));
+        assert!(!is_command_spawn_denied("command timed out after 120s"));
+    }
+
+    #[test]
+    fn sandbox_spawn_failure_notice_names_recovery() {
+        reset_spawn_broken_for_test();
+        let n = spawn_failure_notice("Operation not permitted (os error 1)");
+        assert!(n.contains("sandbox"));
+        assert!(n.contains("--sandbox off"));
     }
 }

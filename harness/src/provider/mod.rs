@@ -1578,9 +1578,8 @@ struct FailureContext<'a> {
     in_session: bool,
 }
 
-/// A failed request in the person's terms: what happened and what to do on
-/// the first line, the status and the server's own message on the second.
-/// Errors that are not an HTTP status pass through unchanged.
+/// A failed request in the person's terms: one short line in the transcript.
+/// Full upstream bodies are kept in the trace for `/trace` and the debug panel.
 fn explain_failure(p: &Provider, e: String) -> String {
     let ctx = FailureContext {
         model: &p.model,
@@ -1598,28 +1597,55 @@ fn explain_failure(p: &Provider, e: String) -> String {
         if e.starts_with("stream read failed") && e.contains("timed out") {
             return read_timeout_msg(&p.base_url);
         }
+        if let Some(detail) = e.strip_prefix("server error: ") {
+            log_upstream_error(None, detail, &e);
+            return stream_failure_advice(detail, &ctx);
+        }
         return e;
     };
     if (300..400).contains(&code) {
         return e;
     }
+    log_upstream_error(Some(code), body, &e);
     match agent().proxy_route(&p.base_url) {
         Some(r) => match proxy_status(code, body, &r, &p.base_url) {
             Some(own) => own,
             None => format!(
-                "{}\n  HTTP {code}: {}\n  sent through the proxy in {} ({})",
+                "{} (sent through the proxy in {} ({}))",
                 status_advice(code, body, &ctx),
-                server_message(body),
                 r.var,
                 r.shown
             ),
         },
-        None => format!(
-            "{}\n  HTTP {code}: {}",
-            status_advice(code, body, &ctx),
-            server_message(body)
-        ),
+        None => status_advice(code, body, &ctx),
     }
+}
+
+fn log_upstream_error(code: Option<u16>, body: &str, raw: &str) {
+    crate::trace::record(
+        "provider_error",
+        code.map_or_else(|| "provider error".into(), |c| format!("HTTP {c}")),
+        serde_json::json!({
+            "body": body,
+            "raw": raw,
+        }),
+    );
+    if crate::debug_panel::armed() {
+        crate::debug_panel::note_upstream_error(code, &server_message(body), raw);
+    }
+}
+
+fn stream_failure_advice(detail: &str, ctx: &FailureContext) -> String {
+    let synthetic = serde_json::json!({ "error": { "message": detail } });
+    let body = synthetic.to_string();
+    if detail.to_ascii_lowercase().contains("rate") || detail.to_ascii_lowercase().contains("limit")
+    {
+        if let Some(msg) = daily_free_model_limit_advice(&body) {
+            return msg;
+        }
+        return status_advice(429, &body, ctx);
+    }
+    detail.chars().take(200).collect()
 }
 
 // A status the proxy answered itself: 407, or a bare refusal with no body
@@ -1704,10 +1730,12 @@ fn status_advice(code: u16, body: &str, ctx: &FailureContext) -> String {
         ),
         400 | 413 if context_overflow(&lower) => overflow_advice(body),
         413 => "the request is too large for the server — attach less, or /compact".to_string(),
-        429 => format!(
-            "rate-limited by the provider{} — wait a minute and try again (BWN_MAX_RETRIES sets the retries)",
-            retried(retries_for(code, body))
-        ),
+        429 => daily_free_model_limit_advice(body).unwrap_or_else(|| {
+            format!(
+                "rate-limited by the provider{} — wait a minute and try again (BWN_MAX_RETRIES sets the retries)",
+                retried(retries_for(code, body))
+            )
+        }),
         _ if out_of_memory(body) => memory_advice(body, ctx.model, ctx.in_session),
         503 if lower.contains("loading") => format!(
             "the server is still loading {}{} — wait for it to finish, then send again",
@@ -1720,6 +1748,52 @@ fn status_advice(code: u16, body: &str, ctx: &FailureContext) -> String {
         ),
         _ => "the server refused the request".to_string(),
     }
+}
+
+fn daily_free_model_limit_advice(body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("free-models-per-day")
+        && !lower.contains("free models per day")
+        && !(lower.contains("free") && lower.contains("per day"))
+    {
+        return None;
+    }
+    let mut msg = "the provider's daily free-model limit was reached".to_string();
+    if let Some(when) = rate_limit_reset_hint(body) {
+        msg.push_str(" — ");
+        msg.push_str(&when);
+    } else {
+        msg.push_str(" — try again tomorrow or use a paid model");
+    }
+    Some(msg)
+}
+
+fn rate_limit_reset_hint(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let meta = v
+        .get("error")
+        .and_then(|e| e.get("metadata"))
+        .or_else(|| v.get("metadata"));
+    if let Some(meta) = meta {
+        for key in ["retry_after", "resets_at", "reset_at", "reset"] {
+            if let Some(s) = meta.get(key).and_then(|x| x.as_str()) {
+                if !s.is_empty() {
+                    return Some(format!("resets {s}"));
+                }
+            }
+        }
+        if let Some(secs) = meta.get("retry_after").and_then(|x| x.as_u64()) {
+            return Some(format!("try again in {}s", secs.min(86_400)));
+        }
+    }
+    if let Some(h) = retry_after_ms(
+        v.get("error")
+            .and_then(|e| e.get("retry_after"))
+            .and_then(|x| x.as_str()),
+    ) {
+        return Some(format!("try again in {:.0}s", h as f64 / 1000.0));
+    }
+    None
 }
 
 fn model_missing(lower: &str) -> bool {

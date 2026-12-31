@@ -46,11 +46,7 @@ fn ctx<'a>(model: &'a str, has_key: bool, ollama: bool) -> FailureContext<'a> {
 }
 
 fn explained(code: u16, body: &str, c: &FailureContext) -> String {
-    format!(
-        "{}\n  HTTP {code}: {}",
-        status_advice(code, body, c),
-        server_message(body)
-    )
+    status_advice(code, body, c)
 }
 
 #[test]
@@ -257,7 +253,6 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         m.starts_with("the API key was rejected by the provider — /login to replace it"),
         "{m}"
     );
-    assert!(m.ends_with("HTTP 401: invalid api key"), "{m}");
     assert!(explained(401, "{}", &ctx("m", false, false)).contains("wants an API key"));
 
     let ollama = ctx("tinycoder:7b", false, true);
@@ -326,7 +321,6 @@ fn statuses_map_to_what_happened_and_what_to_do() {
         m.starts_with("the server failed after 3 retries — BWN_MAX_RETRIES"),
         "{m}"
     );
-    assert!(m.ends_with("HTTP 500: upstream exploded"), "{m}");
     let m = explained(503, r#"{"error":{"message":"Loading model"}}"#, &ollama);
     assert!(
         m.starts_with("the server is still loading tinycoder:7b after 14 retries"),
@@ -335,6 +329,24 @@ fn statuses_map_to_what_happened_and_what_to_do() {
     assert!(
         explained(429, "{}", &hosted).starts_with("rate-limited by the provider after 3 retries")
     );
+    let or_body = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day","metadata":{"resets_at":"2026-01-01T00:00:00Z"}}}"#;
+    let m = explained(429, or_body, &hosted);
+    assert!(m.contains("daily free-model limit"), "{m}");
+    assert!(m.contains("resets"), "{m}");
+    let p = Provider {
+        protocol: Protocol::OpenAi,
+        base_url: "https://openrouter.ai/api/v1".into(),
+        api_key: Some("k".into()),
+        model: "meta-llama/llama-3.3-70b-instruct:free".into(),
+        context_tokens: 8_192,
+        temperature: None,
+        max_tokens: None,
+        effort: Effort::Off,
+        ollama_ctx: std::sync::OnceLock::new(),
+        auth: Default::default(),
+    };
+    let m = explain_failure(&p, "server error: free-models-per-day limit".into());
+    assert!(m.contains("free-model"), "{m}");
 }
 
 #[test]

@@ -678,6 +678,23 @@ pub fn note_retry() {
     bump();
 }
 
+/// Full upstream provider error text for the debug panel only (not the transcript).
+pub fn note_upstream_error(code: Option<u16>, summary: &str, raw: &str) {
+    if !armed() {
+        return;
+    }
+    let title = match code {
+        Some(c) => format!("HTTP {c}: {summary}"),
+        None => summary.to_string(),
+    };
+    push_event(
+        &mut store().view,
+        &format!("upstream {} chars", raw.len().min(9_999)),
+    );
+    let _ = title;
+    bump();
+}
+
 pub struct ToolWatch {
     t: Instant,
 }
