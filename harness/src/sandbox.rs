@@ -543,40 +543,43 @@ fn detect() -> Result<Backend, String> {
 /// (private `/tmp`, read-only `.git`). Landlock also covers WSL.
 #[cfg(target_os = "linux")]
 fn detect_linux() -> Result<Backend, String> {
-    let bwrap = if crate::tools::is_wsl() {
-        Err("bubblewrap is not used inside WSL".to_string())
+    let bwrap_err = if crate::tools::is_wsl() {
+        "bubblewrap is not used inside WSL".to_string()
     } else {
-        probe_external("bwrap", bwrap_probe_args(), Backend::Bwrap)
-    };
-    match bwrap {
-        Ok(b) => confirm_backend_spawn(b).map(|()| b),
-        Err(bwrap_err) => match crate::landlock::available() {
-            Ok(()) => {
-                let mut candidates = Vec::new();
-                // On WSL, prefer Landlock alone: user-namespace mounts often
-                // probe fine at `/` but fail when the workspace is set up.
-                if crate::tools::is_wsl() {
-                    candidates.push(Backend::Landlock);
-                    if crate::userns::available().is_ok() {
-                        candidates.push(Backend::Userns);
-                    }
-                } else if crate::userns::available().is_ok() {
-                    candidates.push(Backend::Userns);
-                    candidates.push(Backend::Landlock);
-                } else {
-                    candidates.push(Backend::Landlock);
-                }
-                for b in candidates {
-                    if confirm_backend_spawn(b).is_ok() {
-                        return Ok(b);
-                    }
-                }
-                Err(format!(
-                    "{bwrap_err}; built-in sandbox backends installed but could not start an isolated command here (common on WSL or as root)"
-                ))
+        match probe_external("bwrap", bwrap_probe_args(), Backend::Bwrap) {
+            Ok(b) if confirm_backend_spawn(b).is_ok() => return Ok(b),
+            Ok(_) => {
+                "bubblewrap is installed but could not run an isolated command here".into()
             }
-            Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
-        },
+            Err(e) => e,
+        }
+    };
+    match crate::landlock::available() {
+        Ok(()) => {
+            let mut candidates = Vec::new();
+            // On WSL, prefer Landlock alone: user-namespace mounts often
+            // probe fine at `/` but fail when the workspace is set up.
+            if crate::tools::is_wsl() {
+                candidates.push(Backend::Landlock);
+                if crate::userns::available().is_ok() {
+                    candidates.push(Backend::Userns);
+                }
+            } else if crate::userns::available().is_ok() {
+                candidates.push(Backend::Userns);
+                candidates.push(Backend::Landlock);
+            } else {
+                candidates.push(Backend::Landlock);
+            }
+            for b in candidates {
+                if confirm_backend_spawn(b).is_ok() {
+                    return Ok(b);
+                }
+            }
+            Err(format!(
+                "{bwrap_err}; built-in sandbox backends installed but could not start an isolated command here (common on WSL or as root)"
+            ))
+        }
+        Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
     }
 }
 

@@ -6091,15 +6091,25 @@ pub(crate) fn attach_command_session_leader(_cmd: &mut Command) {}
 
 /// Spawn a command the same way [`run_with_timeout`] does, for sandbox probes.
 pub(crate) fn spawn_command_probe(mut cmd: Command) -> Result<(), String> {
+    const PROBE_WAIT: Duration = Duration::from_secs(10);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     attach_command_session_leader(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {e}"))?;
-    match child.wait() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("sandbox probe exited {}", s)),
-        Err(e) => Err(format!("failed to spawn: {e}")),
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => return Err(format!("sandbox probe exited {}", s)),
+            Ok(None) if started.elapsed() >= PROBE_WAIT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("sandbox probe timed out".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("failed to spawn: {e}")),
+        }
     }
 }
 
