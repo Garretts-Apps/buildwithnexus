@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-01
+
 ### Security
 - **npm publishing chains only from this repository's own releases.** The
   publish workflow accepted any successful `release` run whose branch was
@@ -2664,7 +2666,8 @@ pipeline. Every finding below is fixed and covered by a test.
   `.env.example`, which described code that no longer exists, and stopped
   tracking the `.omc/` tool state directory.
 
-[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Garretts-Apps/buildwithnexus/compare/v0.20.0...v0.21.0
