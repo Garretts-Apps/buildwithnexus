@@ -1292,6 +1292,14 @@ fn send_raw_blocking(
                 ));
             }
             Err(e) => {
+                // The person already moved on: whatever the connection did
+                // after that is not news. On Windows a server that closes
+                // while the request is in flight reads as an aborted
+                // connection (os error 10053), which is not retried and so
+                // reached here as a connection failure.
+                if abandoned.load(Ordering::Relaxed) {
+                    return Err("interrupted".to_string());
+                }
                 if let Some(hint) = crate::net::cert_error_hint(&e) {
                     return Err(format!(
                         "connection failed: {}\n{hint}",

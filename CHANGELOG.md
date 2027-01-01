@@ -59,6 +59,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused as mistypings of `run`. A lone word is now a mistyped command only
   when two neighbouring letters are swapped (`rnu`) or it is close to a
   command of six letters or more (`docter`).
+- **An interrupted request says `interrupted`.** On Windows, a server that
+  closed the connection just as the request was interrupted was reported
+  as a connection failure.
 - **Under WSL 2 the sandbox is chosen by starting a command in it.** The
   namespace backend's check passed there and then nothing could start:
   commands, hooks and stdio MCP servers all failed with `Operation not
