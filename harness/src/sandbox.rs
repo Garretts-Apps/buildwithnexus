@@ -540,7 +540,7 @@ fn detect() -> Result<Backend, String> {
             #[cfg(target_os = "linux")]
             "userns" => {
                 return crate::landlock::available()
-                    .and_then(|()| crate::userns::available())
+                    .and_then(|()| crate::landlock::userns_starts())
                     .map(|()| Backend::Userns)
             }
             #[cfg(target_os = "linux")]
@@ -589,10 +589,11 @@ fn detect_linux() -> Result<Backend, String> {
         Ok(b) => Ok(b),
         Err(bwrap_err) => match crate::landlock::available() {
             // Without bubblewrap, bwn's own mount namespace closes the gaps
-            // Landlock alone leaves, where user namespaces are allowed. If
-            // it then cannot start a command, `note_spawn_failure` moves
-            // the session to Landlock alone.
-            Ok(()) if crate::userns::available().is_ok() => Ok(Backend::Userns),
+            // Landlock alone leaves, where a command really starts in it
+            // (under WSL 2 the namespace can be entered and then nothing
+            // starts). If a later command still cannot start,
+            // `note_spawn_failure` moves the session to Landlock alone.
+            Ok(()) if crate::landlock::userns_starts().is_ok() => Ok(Backend::Userns),
             Ok(()) => Ok(Backend::Landlock),
             Err(land) => Err(format!("{bwrap_err}; Landlock is also unavailable: {land}")),
         },

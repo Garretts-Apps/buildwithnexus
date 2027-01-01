@@ -402,6 +402,34 @@ pub fn command_in(
     build(cmd, &cwd, extra, net, userns, hidden)
 }
 
+/// Whether a command really starts inside the namespace backend: the
+/// namespace check passes, and `sh -c :` built the way every sandboxed
+/// command is (namespace, Landlock, seccomp, exec) runs. On WSL 2 the
+/// namespace check alone passes and then every start fails with EPERM, so
+/// the check alone said "confined" for a backend that could run nothing
+/// (commands, hooks and MCP servers alike).
+pub fn userns_starts() -> Result<(), String> {
+    static RESULT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    RESULT
+        .get_or_init(|| {
+            crate::userns::available()?;
+            let dir = std::env::temp_dir();
+            let dir = dir.canonicalize().unwrap_or(dir);
+            let mut probe = build(":", &dir, &[], Net::Off, true, Vec::new())?;
+            let null = std::process::Stdio::null;
+            match probe.stdin(null()).stdout(null()).stderr(null()).status() {
+                Ok(s) if s.success() => Ok(()),
+                Ok(s) => Err(format!(
+                    "a command started in the namespace sandbox ended with {s}"
+                )),
+                Err(e) => Err(format!(
+                    "a command cannot start in the namespace sandbox here ({e})"
+                )),
+            }
+        })
+        .clone()
+}
+
 /// [`command_in`] with the credential stores given rather than looked up
 /// under the user's home (tests use a fake home).
 #[cfg(test)]

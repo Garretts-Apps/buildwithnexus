@@ -57,6 +57,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused as mistypings of `run`. A lone word is now a mistyped command only
   when two neighbouring letters are swapped (`rnu`) or it is close to a
   command of six letters or more (`docter`).
+- **Under WSL 2 the sandbox is chosen by starting a command in it.** The
+  namespace backend's check passed there and then nothing could start:
+  commands, hooks and stdio MCP servers all failed with `Operation not
+  permitted`, while `doctor` said commands were confined. The check now
+  starts one command the way every sandboxed command starts, and bwn uses
+  Landlock and seccomp alone when that fails. Found by the new WSL 2 cell
+  on its first run.
 - **A sandbox that cannot start a command falls back, and says so.** Under
   WSL the namespace backend could pass its check and then fail every command
   with `failed to spawn: Operation not permitted`. The session now moves to

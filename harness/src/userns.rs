@@ -319,7 +319,10 @@ pub(crate) mod tests {
 
     impl Cell {
         fn new(tag: &str) -> Option<Cell> {
-            let usable = crate::landlock::available().and_then(|()| super::available());
+            // Entering the namespace is not enough: under WSL 2 that works
+            // and no command then starts.
+            let usable =
+                crate::landlock::available().and_then(|()| crate::landlock::userns_starts());
             if let Err(e) = usable {
                 // The CI cell for this backend must not pass by skipping.
                 assert!(
