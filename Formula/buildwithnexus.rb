@@ -1,28 +1,28 @@
 class Buildwithnexus < Formula
   desc "Agentic AI coding CLI"
   homepage "https://buildwithnexus.dev"
-  version "0.23.0"
+  version "0.24.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-aarch64-apple-darwin"
-      sha256 "630277f55ca19f85be6b993048cb8f083503d4276159eec07123821776907f9f"
+      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.24.0/buildwithnexus-aarch64-apple-darwin"
+      sha256 "d2f7aaa77d0345af1fa2ad2217803fc2c5af2b0ea21b55ceb17d35b5a9b56f5e"
     end
     on_intel do
-      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-x86_64-apple-darwin"
-      sha256 "4790817b448dea64be22373c0008613c59afe2fdc67b6d8be609e9f53892b41e"
+      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.24.0/buildwithnexus-x86_64-apple-darwin"
+      sha256 "e295c0b1bec569efb0605be19d301f13ff434f046be4ba0cae3630378536057b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-aarch64-unknown-linux-gnu"
-      sha256 "2092cc79219b2ba6a1d986fdd5e041428c14a3b36f37839b0fbf8c624e3c9e6b"
+      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.24.0/buildwithnexus-aarch64-unknown-linux-gnu"
+      sha256 "26fd58db963556c717751d265f954ae3fb4db1fe813f0349d35e4c2415388d89"
     end
     on_intel do
-      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-x86_64-unknown-linux-gnu"
-      sha256 "600376f7859530841fca718177b2ca1c7c35a2bb42220941c4f8da353445990e"
+      url "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.24.0/buildwithnexus-x86_64-unknown-linux-gnu"
+      sha256 "d873960dd2d253ceda0a4d8e3113786390afa39ee34dd439bf7ea39cfb9273fc"
     end
   end
 

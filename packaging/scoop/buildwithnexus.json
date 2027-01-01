@@ -1,12 +1,12 @@
 {
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Agentic AI coding CLI",
   "homepage": "https://buildwithnexus.dev",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.23.0/buildwithnexus-x86_64-pc-windows-msvc.exe",
-      "hash": "c150d7e9dcff8f2ed04db1b92adda60a5d49455e461b47c7e36acbfc0f248408"
+      "url": "https://github.com/Garretts-Apps/buildwithnexus/releases/download/v0.24.0/buildwithnexus-x86_64-pc-windows-msvc.exe",
+      "hash": "2ad5aa631a8c56d36b995ca5a01b856f430b84379e1179545670a8debdf567a2"
     }
   },
   "bin": [
