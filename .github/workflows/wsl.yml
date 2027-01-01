@@ -12,6 +12,8 @@ on:
     paths:
       - harness/src/sandbox.rs
       - harness/src/landlock.rs
+      - harness/src/userns.rs
+      - harness/tests/integration.rs
       - harness/src/tools.rs
       - .github/workflows/wsl.yml
   workflow_dispatch:
@@ -44,7 +46,9 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-          additional-packages: build-essential curl ca-certificates
+          # git, node and npm from the distro: without them the tests would
+          # reach the Windows ones through WSL's path sharing.
+          additional-packages: build-essential curl ca-certificates git nodejs npm
 
       - name: This is a WSL 2 kernel
         shell: wsl-bash {0}
@@ -56,37 +60,43 @@ jobs:
           # WSL 1 has no Linux kernel of its own: no namespaces, no Landlock.
           uname -r | grep -qi 'microsoft-standard'
 
+      # People use WSL as an ordinary user, and root changes what the
+      # sandbox can and cannot do, so everything below runs as one.
       - name: Copy the source off the Windows drive and install Rust
         shell: wsl-bash {0}
         run: |
           set -eu
-          rm -rf "$HOME/src"
-          mkdir -p "$HOME/src"
-          cp -r . "$HOME/src/"
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-          rustc --version
+          id dev >/dev/null 2>&1 || useradd -m -s /bin/bash dev
+          rm -rf /home/dev/src
+          mkdir -p /home/dev/src
+          cp -r . /home/dev/src/
+          chown -R dev:dev /home/dev/src
+          su - dev -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable'
+          su - dev -c '. "$HOME/.cargo/env" && rustc --version && git --version && node --version'
 
       - name: Build
         shell: wsl-bash {0}
         run: |
           set -eu
-          . "$HOME/.cargo/env"
-          cd "$HOME/src/harness"
-          cargo build --locked --bin buildwithnexus
+          su - dev -c '. "$HOME/.cargo/env" && cd "$HOME/src/harness" && cargo build --locked --bin buildwithnexus'
 
-      - name: The backend in use
+      - name: Commands are confined, and by which backend
         shell: wsl-bash {0}
         run: |
           set -eu
-          cd "$HOME/src/harness"
-          out="$(NEXUS_HOME="$HOME/bwn-home" ../target/debug/buildwithnexus doctor 2>&1 || true)"
-          echo "$out" | grep ' sandbox '
+          su - dev -c 'cd "$HOME/src/harness" && NEXUS_HOME="$HOME/bwn-home" ../target/debug/buildwithnexus doctor 2>&1 || true' > /tmp/doctor.txt
+          grep ' sandbox ' /tmp/doctor.txt
+          grep ' sandbox ' /tmp/doctor.txt | grep -q 'commands confined'
 
+      # The library tests find the backend themselves, as a session does.
+      # The integration suite is told which one that was, the way the other
+      # cells tell it, so a test for what Landlock alone does not claim
+      # (a read-only .git) is left out here as it is in the landlock cell.
       - name: Invariant tests
         shell: wsl-bash {0}
         run: |
           set -eu
-          . "$HOME/.cargo/env"
-          cd "$HOME/src/harness"
-          cargo test --locked -- invariant_
+          if grep ' sandbox ' /tmp/doctor.txt | grep -q 'namespace+'; then backend=userns; else backend=landlock; fi
+          echo "backend: $backend"
+          su - dev -c '. "$HOME/.cargo/env" && cd "$HOME/src/harness" && cargo test --locked --lib -- invariant_'
+          su - dev -c ". \"\$HOME/.cargo/env\" && cd \"\$HOME/src/harness\" && BWN_TEST_SANDBOX_BACKEND=$backend cargo test --locked --test integration -- invariant_"
