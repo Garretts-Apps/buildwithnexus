@@ -1791,6 +1791,12 @@ fn raw_preview(name: &str, input: &Value) -> String {
     match name {
         "write" | "write_file" => format!("write {}", path_arg(input).unwrap_or("?")),
         "edit" | "edit_file" => format!("edit {}", path_arg(input).unwrap_or("?")),
+        "read" | "read_file" if path_arg(input).is_some() => {
+            format!("read {}", path_arg(input).unwrap_or("?"))
+        }
+        "list" | "list_dir" if path_arg(input).is_some() => {
+            format!("list {}", path_arg(input).unwrap_or("."))
+        }
         "multi_edit" => format!("multi-edit {}", input["path"].as_str().unwrap_or("?")),
         "patch" | "apply_patch" => "apply patch".to_string(),
         "create_dir" => format!("mkdir {}", input["path"].as_str().unwrap_or("?")),

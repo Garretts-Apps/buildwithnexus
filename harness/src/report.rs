@@ -158,6 +158,19 @@ thread_local! {
 thread_local! {
     static LAST_HEADER: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    // The same header as a line the result can be written onto (its mark
+    // and its text), so a read says its size and an edit its counts on the
+    // line that announced it instead of on another.
+    static HEADER_LINE: std::cell::RefCell<Option<(u32, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Writes `tail` onto the call's header line. False when there is no such
+// line to write on (line mode, a pipe, a header already used).
+fn amend_header(tail: &str) -> bool {
+    HEADER_LINE
+        .take()
+        .is_some_and(|(id, head)| tui::amend_marked(id, &format!("{head}  {}", tui::dim(tail))))
 }
 
 /// Whether the line directly above is the header of the call named `label`;
@@ -188,7 +201,77 @@ fn take_held_preview() -> bool {
         .is_some_and(|(_, shown)| shown)
 }
 
+// What one turn did, for the line that closes it.
+#[derive(Default)]
+struct TurnWork {
+    files: std::collections::BTreeSet<String>,
+    reads: usize,
+    commands: usize,
+    other: usize,
+}
+
+static TURN_WORK: std::sync::Mutex<Option<TurnWork>> = std::sync::Mutex::new(None);
+
+/// Starts counting a turn's work.
+pub fn turn_begin() {
+    *TURN_WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some(TurnWork::default());
+}
+
+fn count_call(name: &str) {
+    let mut work = TURN_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(w) = work.as_mut() else {
+        return;
+    };
+    match name {
+        "read" | "read_file" | "list" | "list_dir" | "glob" | "find_paths" | "find_files"
+        | "grep" | "grep_files" => w.reads += 1,
+        "bash" | "run_command" | "python_tool" => w.commands += 1,
+        "write" | "write_file" | "edit" | "edit_file" | "multi_edit" | "patch" | "apply_patch"
+        | "finish" | "exit_plan" | "ExitPlanMode" => {}
+        _ => w.other += 1,
+    }
+}
+
+/// The turn in a line: `1 file changed · 2 reads · 1 command · 12s · 3.4k
+/// tokens`. None for a turn that only talked: the reply is its own summary.
+pub fn turn_summary(elapsed: std::time::Duration, tokens: u64) -> Option<String> {
+    let w = TURN_WORK.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    turn_line(&w, elapsed, tokens)
+}
+
+fn turn_line(w: &TurnWork, elapsed: std::time::Duration, tokens: u64) -> Option<String> {
+    let count = |n: usize, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let mut parts: Vec<String> = [
+        count(w.files.len(), "file changed", "files changed"),
+        count(w.reads, "read", "reads"),
+        count(w.commands, "command", "commands"),
+        count(w.other, "other call", "other calls"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let secs = elapsed.as_secs();
+    parts.push(if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    });
+    if tokens > 0 {
+        parts.push(format!(
+            "{} tokens",
+            crate::provider::short_tokens(tokens as usize)
+        ));
+    }
+    Some(parts.join(" · "))
+}
+
 pub fn tool_call(name: &str, preview: &str, input: &Value) {
+    count_call(name);
     if has_sink() {
         to_sink(json!({"type": "tool_call", "name": name, "input": input, "title": preview}));
         return;
@@ -244,7 +327,8 @@ pub fn tool_call(name: &str, preview: &str, input: &Value) {
         "question" => ("ASK", tui::yellow(preview)),
         _ => ("--", tui::dim(preview)),
     };
-    tui::line(&format!("  {} {}", tui::accent(icon), head));
+    let header = format!("  {} {}", tui::accent(icon), head);
+    HEADER_LINE.set(tui::line_marked(&header).map(|id| (id, header)));
     LAST_HEADER.set(Some(preview.to_string()));
 
     // Inline diff for edits/writes — the user sees exactly what will change
@@ -273,6 +357,9 @@ pub fn tool_call(name: &str, preview: &str, input: &Value) {
     }
 }
 
+const OUTPUT_SHOWN: usize = 12; // a command's last lines, always shown
+const OUTPUT_KEPT: usize = 200; // the lines above them kept to unfold
+
 // First `max` lines (head); appends a "+N more" marker when clipped.
 fn clip_head(s: &str, max: usize) -> Vec<String> {
     let lines: Vec<&str> = s.lines().collect();
@@ -280,18 +367,6 @@ fn clip_head(s: &str, max: usize) -> Vec<String> {
     if lines.len() > max {
         out.push(format!("…(+{} more lines)", lines.len() - max));
     }
-    out
-}
-
-// Last `max` lines (tail) — for command output, where the exit line and the most
-// recent output matter most.
-fn clip_tail(s: &str, max: usize) -> Vec<String> {
-    let lines: Vec<&str> = s.lines().collect();
-    if lines.len() <= max {
-        return lines.iter().map(|l| l.to_string()).collect();
-    }
-    let mut out = vec![format!("…(+{} earlier lines)", lines.len() - max)];
-    out.extend(lines[lines.len() - max..].iter().map(|l| l.to_string()));
     out
 }
 
@@ -304,6 +379,7 @@ pub fn tool_result(name: &str, content: &str, is_error: bool) {
     }
     if is_error {
         show_held_preview();
+        HEADER_LINE.take();
     }
     take_held_preview();
     if (name == "finish" || name == "exit_plan" || name == "ExitPlanMode") && !is_error {
@@ -322,10 +398,24 @@ pub fn tool_result(name: &str, content: &str, is_error: bool) {
     }
     match name {
         "bash" | "run_command" | "python_tool" => {
-            let rows: Vec<String> = clip_tail(content, 12)
-                .into_iter()
-                .map(|l| tui::dim(&format!("    {l}")))
-                .collect();
+            // The last lines are shown; the ones above them fold behind
+            // one line that Alt+o opens (up to OUTPUT_KEPT of them), or
+            // are counted where the screen cannot fold.
+            let lines: Vec<&str> = content.lines().collect();
+            let paint = |l: &&str| tui::dim(&format!("    {l}"));
+            let cut = lines.len().saturating_sub(OUTPUT_SHOWN);
+            let kept = cut.saturating_sub(OUTPUT_KEPT);
+            let earlier: Vec<String> = lines[kept..cut].iter().map(paint).collect();
+            let fold = tui::foldable();
+            let lost = if fold { kept } else { cut };
+            if lost > 0 {
+                tui::line(&tui::dim(&format!("    …(+{lost} earlier lines)")));
+            }
+            if fold {
+                tui::line_folded(&earlier);
+            }
+            let mut rows: Vec<String> = Vec::new();
+            rows.extend(lines[cut..].iter().map(paint));
             if !rows.is_empty() {
                 tui::line(&rows.join("\n"));
             }
@@ -345,7 +435,10 @@ pub fn tool_result(name: &str, content: &str, is_error: bool) {
         "read" | "read_file" | "list" | "list_dir" | "glob" | "find_paths" | "find_files"
         | "grep" | "grep_files" | "list_python_tools" => {
             let n = content.lines().count();
-            tui::line(&tui::dim(&format!("    ↳ {n} line{}", plural(n))));
+            let size = format!("{n} line{}", plural(n));
+            if !amend_header(&format!("· {size}")) {
+                tui::line(&tui::dim(&format!("    ↳ {size}")));
+            }
         }
         // write_file / edit_file / finish: the call header (+ diff) already said it.
         _ => {}
@@ -383,21 +476,28 @@ pub fn diff(path: &str, old: &str, new: &str) {
         &*tui::sanitize_terminal(old),
         &*tui::sanitize_terminal(new),
     );
+    if let Some(w) = TURN_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        w.files.insert(path.to_string());
+    }
     let (rows, added, removed) = diff_rows(old, new);
     let (verb, stat) = if old.is_empty() {
         ("write", format!("+{added}"))
     } else {
         ("edit", format!("+{added} -{removed}"))
     };
-    // The path is an OSC 8 file:// link — click opens the file in the OS
-    // default app on supporting terminals.
-    tui::line(&format!(
-        "  {} {}  {}",
-        tui::accent("⏺"),
-        tui::file_link(path, &tui::bold(&format!("{verb} {path}"))),
-        tui::dim(&stat)
-    ));
-    // Approved after its preview was shown: the stat line confirms it.
+    // The call's own header takes the counts; where there is none to
+    // write on, a line of its own says it. The path is an OSC 8 file://
+    // link — click opens the file in the OS default app on supporting
+    // terminals.
+    if !amend_header(&stat) {
+        tui::line(&format!(
+            "  {} {}  {}",
+            tui::accent("⏺"),
+            tui::file_link(path, &tui::bold(&format!("{verb} {path}"))),
+            tui::dim(&stat)
+        ));
+    }
+    // Approved after its preview was shown: the counts confirm it.
     if take_held_preview() {
         return;
     }
@@ -1144,29 +1244,32 @@ mod tests {
         assert_eq!(clipped[3], "…(+4 more lines)");
     }
 
-    #[test]
-    fn test_clip_tail_short_and_exact() {
-        assert_eq!(clip_tail("", 5), Vec::<String>::new());
-        assert_eq!(clip_tail("one\ntwo", 5), vec!["one", "two"]);
-        assert_eq!(clip_tail("a\nb\nc", 3), vec!["a", "b", "c"]);
-    }
-
-    #[test]
-    fn test_clip_tail_truncation() {
-        let input = "1\n2\n3\n4\n5\n6\n7";
-        let clipped = clip_tail(input, 3);
-        assert_eq!(clipped.len(), 4);
-        assert_eq!(clipped[0], "…(+4 earlier lines)");
-        assert_eq!(clipped[1], "5");
-        assert_eq!(clipped[2], "6");
-        assert_eq!(clipped[3], "7");
-    }
-
     fn texts(rows: &[DiffRow], kind: DiffRowKind) -> Vec<String> {
         rows.iter()
             .filter(|r| r.kind == kind)
             .map(|r| r.text.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_turn_that_did_work_closes_with_one_line_and_talk_with_none() {
+        use std::time::Duration;
+        let mut w = TurnWork::default();
+        assert_eq!(turn_line(&w, Duration::from_secs(3), 500), None);
+        w.files.insert("a.rs".into());
+        w.reads = 2;
+        w.commands = 1;
+        assert_eq!(
+            turn_line(&w, Duration::from_secs(72), 3_400).as_deref(),
+            Some("1 file changed · 2 reads · 1 command · 1m 12s · 3.4k tokens")
+        );
+        w.files.insert("b.rs".into());
+        w.reads = 0;
+        w.commands = 0;
+        assert_eq!(
+            turn_line(&w, Duration::from_secs(4), 0).as_deref(),
+            Some("2 files changed · 4s")
+        );
     }
 
     #[test]

@@ -1,0 +1,102 @@
+name: WSL cell
+
+# The sandbox on a real WSL 2 kernel. The other cells run native Linux, where
+# the namespace backend that passes its check also starts commands; on WSL it
+# may pass the check and then fail to start one, which is the path that moves
+# the session down to Landlock (sandbox.rs, note_spawn_failure). This cell
+# builds inside WSL and runs the invariant suite there.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - harness/src/sandbox.rs
+      - harness/src/landlock.rs
+      - harness/src/userns.rs
+      - harness/tests/integration.rs
+      - harness/src/tools.rs
+      - .github/workflows/wsl.yml
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: wsl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wsl:
+    name: WSL 2 (Ubuntu 24.04)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Keep LF line endings
+        shell: powershell
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          # git, node and npm from the distro: without them the tests would
+          # reach the Windows ones through WSL's path sharing.
+          additional-packages: build-essential curl ca-certificates git nodejs npm
+
+      - name: This is a WSL 2 kernel
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          uname -r
+          cat /proc/version
+          grep -qi microsoft /proc/version
+          # WSL 1 has no Linux kernel of its own: no namespaces, no Landlock.
+          uname -r | grep -qi 'microsoft-standard'
+
+      # People use WSL as an ordinary user, and root changes what the
+      # sandbox can and cannot do, so everything below runs as one.
+      - name: Copy the source off the Windows drive and install Rust
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          id dev >/dev/null 2>&1 || useradd -m -s /bin/bash dev
+          rm -rf /home/dev/src
+          mkdir -p /home/dev/src
+          cp -r . /home/dev/src/
+          chown -R dev:dev /home/dev/src
+          su - dev -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable'
+          su - dev -c '. "$HOME/.cargo/env" && rustc --version && git --version && node --version'
+
+      - name: Build
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          su - dev -c '. "$HOME/.cargo/env" && cd "$HOME/src/harness" && cargo build --locked --bin buildwithnexus'
+
+      - name: Commands are confined, and by which backend
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          su - dev -c 'cd "$HOME/src/harness" && NEXUS_HOME="$HOME/bwn-home" ../target/debug/buildwithnexus doctor 2>&1 || true' > /tmp/doctor.txt
+          grep ' sandbox ' /tmp/doctor.txt
+          grep ' sandbox ' /tmp/doctor.txt | grep -q 'commands confined'
+
+      # The library tests find the backend themselves, as a session does.
+      # The integration suite is told which one that was, the way the other
+      # cells tell it, so a test for what Landlock alone does not claim
+      # (a read-only .git) is left out here as it is in the landlock cell.
+      - name: Invariant tests
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          if grep ' sandbox ' /tmp/doctor.txt | grep -q 'namespace+'; then backend=userns; else backend=landlock; fi
+          echo "backend: $backend"
+          su - dev -c '. "$HOME/.cargo/env" && cd "$HOME/src/harness" && cargo test --locked --lib -- invariant_'
+          su - dev -c ". \"\$HOME/.cargo/env\" && cd \"\$HOME/src/harness\" && BWN_TEST_SANDBOX_BACKEND=$backend cargo test --locked --test integration -- invariant_"

@@ -1539,7 +1539,7 @@ mod tests {
         assert!(md.contains("- updated: 1970-01-02 14:05 UTC"), "{md}");
         assert!(md.contains("## You\n\nfix the parser\n"));
         assert!(
-            md.contains("## bwn\n\nLooking.\n\n- read_file src/parser.rs\n"),
+            md.contains("## bwn\n\nLooking.\n\n- read src/parser.rs\n"),
             "{md}"
         );
         assert!(md.contains("## bwn note\n\n[harness] You called finish"));

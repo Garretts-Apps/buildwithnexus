@@ -142,6 +142,9 @@ struct CliOptions {
     /// order. Commands with options of their own (`mcp add --url`) read
     /// them; every other command refuses them as a usage error.
     unknown_flags: Vec<String>,
+    /// Our own options found inside an unquoted bare task, which is sent
+    /// word for word: named in a note, since they did not apply.
+    options_in_task: Vec<String>,
     /// `--worktree <name>`: run the session in .bwn/worktrees/<name> on
     /// branch bwn/<name>.
     worktree: Option<String>,
@@ -243,9 +246,11 @@ const SUBCOMMANDS: &[&str] = &[
     "mcp",
 ];
 
-/// A lone word one edit from a command (two, for a word of six letters or
-/// more) is a typo of it (`docter`), not a one-word task. Anything further away, or longer than a word, is a
-/// task as before.
+/// A lone word is a typo of a command, not a one-word task, when it is the
+/// command with two neighbouring letters swapped (`rnu`), or within one
+/// edit (two, for a word of six letters or more) of a command of six
+/// letters or more (`docter`). Short commands have real words one letter
+/// away (`run`: sun, fun, rub), so for those only the swap counts.
 fn near_subcommand(word: &str) -> Option<&'static str> {
     if word.len() < 3
         || SUBCOMMANDS.contains(&word)
@@ -253,9 +258,19 @@ fn near_subcommand(word: &str) -> Option<&'static str> {
     {
         return None;
     }
+    let swapped = |c: &str| {
+        let (w, c) = (word.as_bytes(), c.as_bytes());
+        w.len() == c.len()
+            && (0..w.len().saturating_sub(1)).any(|i| {
+                w[i] == c[i + 1] && w[i + 1] == c[i] && w[..i] == c[..i] && w[i + 2..] == c[i + 2..]
+            })
+    };
+    if let Some(c) = SUBCOMMANDS.iter().find(|c| c.len() >= 3 && swapped(c)) {
+        return Some(c);
+    }
     SUBCOMMANDS
         .iter()
-        .filter(|c| c.len() >= 3)
+        .filter(|c| c.len() >= 6)
         .map(|c| (tools::levenshtein(word, c), *c))
         .filter(|(d, _)| *d == 1 || (*d == 2 && word.len() >= 6))
         .min()
@@ -377,10 +392,19 @@ fn parse_cli_options(args: Vec<String>) -> Result<(CliOptions, Vec<String>), Str
                 // `bwn explain what --plain does`: once a task has started,
                 // the rest of the line is the task, word for word.
                 let task_word = rest.is_empty() && named && !SUBCOMMANDS.contains(&arg.as_str());
+                // `bwn "fix the test" --model big`: a task given as one
+                // quoted argument is whole, so what follows are options.
+                let whole_task = task_word && arg.contains(char::is_whitespace);
                 rest.push(arg);
-                if task_word {
+                if task_word && !whole_task {
                     literal_from = Some(rest.len());
                     rest.extend(it);
+                    // Sent word for word, so say when one of them is ours.
+                    opts.options_in_task = rest[1..]
+                        .iter()
+                        .map(|a| a.split('=').next().unwrap_or(a).to_string())
+                        .filter(|a| CLI_OPTIONS.contains(&a.as_str()))
+                        .collect();
                     break;
                 }
                 // `mcp add <name> npx -y pkg --model m`: the server's own
@@ -784,6 +808,11 @@ pub fn run() {
             std::process::exit(2);
         }
         _ if !args.is_empty() => {
+            if let Some(flag) = opts.options_in_task.first() {
+                eprintln!(
+                    "buildwithnexus: {flag} is inside the task, so it was sent as text and not applied. Put options first, or quote the task: bwn \"<task>\" {flag} ..."
+                );
+            }
             interactive(opts.prompt.clone().or_else(|| Some(args.join(" "))), opts)
         }
         other => {

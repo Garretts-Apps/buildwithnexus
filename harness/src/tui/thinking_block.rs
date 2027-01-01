@@ -9,6 +9,15 @@ pub(super) enum LineKind {
     Normal,
     ThinkHeader(u32),
     ThinkBody(u32),
+    /// A line that may be rewritten later (`marks::amend_marked`).
+    Mark(u32),
+    /// The invisible start of a run of lines that goes away when answered.
+    Fence(u32),
+    /// Taken back: an answered prompt's legend and echo.
+    Gone,
+    /// The one line a folded run of command output shows, and its lines.
+    OutHead(u32),
+    OutBody(u32),
 }
 
 // A block is found by its id on the transcript's lines, never by a line
@@ -30,6 +39,10 @@ pub(super) struct ThinkingState {
     next_id: u32,
     // Alt+t: finished blocks stay open instead of folding to one line.
     show_all: bool,
+    // Folded command output: each run's id and line count, and whether
+    // Alt+o has them open.
+    pub out_blocks: Vec<(u32, usize)>,
+    pub out_open: bool,
 }
 
 impl ThinkingState {
@@ -40,6 +53,8 @@ impl ThinkingState {
             open: None,
             next_id: 0,
             show_all: false,
+            out_blocks: Vec::new(),
+            out_open: false,
         }
     }
 
@@ -49,9 +64,10 @@ impl ThinkingState {
         self.collapsed.clear();
         self.blocks.clear();
         self.open = None;
+        self.out_blocks.clear();
     }
 
-    fn alloc_id(&mut self) -> u32 {
+    pub(super) fn alloc_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         id
@@ -211,7 +227,8 @@ pub fn toggle_thinking_collapse() -> bool {
 
 pub(super) fn line_visible(kind: LineKind, collapsed: &HashSet<u32>) -> bool {
     match kind {
-        LineKind::ThinkBody(id) => !collapsed.contains(&id),
+        LineKind::ThinkBody(id) | LineKind::OutBody(id) => !collapsed.contains(&id),
+        LineKind::Fence(_) | LineKind::Gone => false,
         _ => true,
     }
 }

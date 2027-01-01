@@ -224,6 +224,14 @@ pub const COMMANDS: &[SlashCommand] = &[
     ),
     cmd(
         MODES,
+        "/posture",
+        &[],
+        "",
+        "what this session can reach, row by row",
+        &[],
+    ),
+    cmd(
+        MODES,
         "/model",
         &[],
         "[name | <url> <model>]",
@@ -1809,6 +1817,10 @@ pub(super) fn read_line_raw_prefill(
             // The same fold key as while the agent works (`typeahead_event`).
             KeyCode::Char('t') if alt => {
                 toggle_thinking_collapse();
+                redraw(prompt, start, &buf, cursor, &mut scroll);
+            }
+            KeyCode::Char('o') if alt => {
+                toggle_output_fold();
                 redraw(prompt, start, &buf, cursor, &mut scroll);
             }
             KeyCode::Up if alt => {
